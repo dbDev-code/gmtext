@@ -65,6 +65,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-c", CopySelection, Some("TextViewport")),
         KeyBinding::new("ctrl-c", CopySelection, Some("MarkdownView")),
         KeyBinding::new("ctrl-a", SelectAll, Some("TextViewport")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("MarkdownView")),
         KeyBinding::new("up", MoveLineUp, Some("TextViewport")),
         KeyBinding::new("down", MoveLineDown, Some("TextViewport")),
         KeyBinding::new("pageup", PageUp, Some("TextViewport")),
@@ -72,5 +73,30 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-home", ScrollToTop, Some("TextViewport")),
         KeyBinding::new("ctrl-end", ScrollToBottom, Some("TextViewport")),
         KeyBinding::new("f5", ReloadFile, None),
+    ]);
+
+    // macOS uses Command for the shortcuts that are Ctrl on Windows and Linux.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenFile, None),
+        KeyBinding::new("cmd-shift-o", OpenFolder, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-tab", NextTab, None),
+        KeyBinding::new("cmd-shift-tab", PrevTab, None),
+        KeyBinding::new("cmd-f", ToggleSearch, None),
+        KeyBinding::new("cmd-g", OpenGotoLine, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-1", ModeSource, None),
+        KeyBinding::new("cmd-2", ModePreview, None),
+        KeyBinding::new("cmd-3", ModeSplit, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("cmd-c", CopySelection, Some("TextViewport")),
+        KeyBinding::new("cmd-c", CopySelection, Some("MarkdownView")),
+        KeyBinding::new("cmd-a", SelectAll, Some("TextViewport")),
+        KeyBinding::new("cmd-a", SelectAll, Some("MarkdownView")),
     ]);
 }

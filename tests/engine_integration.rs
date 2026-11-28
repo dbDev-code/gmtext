@@ -7,8 +7,8 @@ use std::time::Instant;
 use encoding_rs::{GB18030, SHIFT_JIS};
 use gmtext::engine::{Document, MAX_DISPLAY_LINE_BYTES, SearchJob, SearchOptions, TextEncoding};
 use gmtext::markdown::{
-    HUGE_MD_PREVIEW_THRESHOLD, MdBlock, ScrollSyncGuard, SyncOrigin, block_to_source_line,
-    parse_markdown, source_line_to_block,
+    HUGE_MD_PREVIEW_THRESHOLD, MdBlock, ResolvedImage, ScrollSyncGuard, SyncOrigin,
+    block_to_source_line, parse_markdown, source_line_to_block,
 };
 use tempfile::tempdir;
 
@@ -129,7 +129,9 @@ fn huge_single_line_json_protection() {
 fn markdown_end_to_end_parse_images_and_sync() {
     let dir = tempdir().unwrap();
     let img_file = dir.path().join("arch.png");
-    fs::write(&img_file, b"PNG").unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([8, 8, 8, 255]))
+        .save(&img_file)
+        .unwrap();
 
     let md_path = dir.path().join("guide.md");
     let md_content = "\
@@ -175,8 +177,8 @@ fn main() {
         .iter()
         .find(|b| matches!(b, MdBlock::Image { .. }))
         .expect("image block missing");
-    if let MdBlock::Image { resolved_path, .. } = img_block {
-        assert_eq!(resolved_path.as_deref(), Some(img_file.as_path()));
+    if let MdBlock::Image { source, .. } = img_block {
+        assert_eq!(source, &ResolvedImage::Local(img_file));
     }
 
     let code_block_idx = parsed

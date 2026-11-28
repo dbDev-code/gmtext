@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-11-28
+
+### Fixed
+- Markdown preview no longer hands corrupt, empty, or oversized local images to GPUI. A 0×0 decode panics image layout, and a bitmap past the GPU limit can abort the process; those files now show a placeholder instead.
+- Local images resolve relative paths, Windows drive paths, backslashes, `file://` URLs, percent-encoding, HTML `<img>`, wiki `![[...]]` embeds, and images inside lists and quotes.
+- Remote `http`/`https` images are not downloaded. The preview shows an explicit placeholder; clicking it opens the URL in the browser.
+- A Markdown link to a missing file shows an error. It is not passed to the system opener, and it does not panic. A link to another Markdown file opens in the app and scrolls to a heading anchor when the link has one.
+- Deeply nested Markdown stops at a fixed depth instead of overflowing the stack. A parser panic becomes a preview error instead of killing the process.
+- Tail-follow keeps scrolling until background indexing reaches the real end of files larger than 4 MB, instead of stopping at the first indexed prefix.
+- When a memory-mapped file shrinks on disk, the tab reloads immediately so the view does not keep reading the stale mapping.
+- Preview `Ctrl+A` / `Cmd+A` selects the preview text. macOS Command shortcuts are registered alongside Ctrl.
+
+### Changed
+- The package version in `Cargo.toml` now matches the newest changelog section. `0.1.1` was already documented while the manifest still said `0.1.0`.
+
 ## [0.1.1] - 2026-11-28
 
 ### Fixed

@@ -1867,7 +1867,7 @@ dependencies = [
 
 [[package]]
 name = "gmtext"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "chardetng",
@@ -1877,6 +1877,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "lru",
  "memchr",
  "memmap2",

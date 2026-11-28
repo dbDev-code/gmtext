@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui::StyledImage as _;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, FocusHandle,
     Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, InteractiveText,
@@ -26,12 +27,13 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{IconName, Sizable as _};
 
-use crate::actions::CopySelection;
+use crate::actions::{CopySelection, SelectAll};
+use crate::engine::MAX_COPY_BYTES;
 use crate::engine::{LineSpan, floor_char_boundary, highlight_code_block, word_range_at};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
-    MarkdownDoc, MdBlock, MdListItem, MdSpan, TableAlign, normalize_heading_slug,
-    resolve_local_file_link,
+    LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan, ResolvedImage, TableAlign, classify_link,
+    normalize_heading_slug,
 };
 
 type ScrollBlockCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
@@ -40,8 +42,15 @@ type CodeHighlightCache = Rc<RefCell<HashMap<(usize, bool), Arc<Vec<LineSpan>>>>
 /// Events emitted by [`MarkdownView`] to parent [`super::tab_session::TabSession`].
 #[derive(Debug, Clone)]
 pub enum MarkdownViewEvent {
-    OpenLocalFile(PathBuf),
-    CopyFeedback { chars: usize },
+    OpenLocalFile {
+        path: PathBuf,
+        fragment: Option<String>,
+    },
+    OpenLocalDirectory(PathBuf),
+    LocalLinkMissing(PathBuf),
+    CopyFeedback {
+        chars: usize,
+    },
 }
 
 impl gpui::EventEmitter<MarkdownViewEvent> for MarkdownView {}
@@ -72,6 +81,7 @@ pub struct MarkdownView {
     selected_range: Option<Range<usize>>,
     anchor_idx: usize,
     dragging: bool,
+    preview_select_all: bool,
     on_scroll_block: Option<ScrollBlockCallback>,
     last_top_block: usize,
 }
@@ -109,6 +119,7 @@ impl MarkdownView {
             selected_range: None,
             anchor_idx: 0,
             dragging: false,
+            preview_select_all: false,
             on_scroll_block: None,
             last_top_block: 0,
         }
@@ -130,6 +141,7 @@ impl MarkdownView {
         self.rendered_texts.borrow_mut().clear();
         self.selected_text_id = None;
         self.selected_range = None;
+        self.preview_select_all = false;
         cx.notify();
     }
 
@@ -152,6 +164,14 @@ impl MarkdownView {
         self.on_scroll_block = Some(Box::new(cb));
     }
 
+    pub fn scroll_to_anchor(&mut self, fragment: &str, cx: &mut Context<Self>) -> bool {
+        let Some(block_idx) = find_anchor_block(&self.doc, fragment) else {
+            return false;
+        };
+        self.scroll_to_block(block_idx, cx);
+        true
+    }
+
     pub fn scroll_to_block(&mut self, block_idx: usize, cx: &mut Context<Self>) {
         if self.doc.blocks.is_empty() {
             return;
@@ -169,24 +189,24 @@ impl MarkdownView {
     }
 
     fn navigate_link(&mut self, url: &str, cx: &mut Context<Self>) {
-        let trimmed = url.trim();
-        if let Some(fragment) = trimmed.strip_prefix('#') {
-            let target_slug = normalize_heading_slug(fragment);
-            if let Some(toc_hit) = self.doc.toc.iter().find(|item| {
-                normalize_heading_slug(&item.title) == target_slug
-                    || item.title.eq_ignore_ascii_case(fragment)
-            }) {
-                self.scroll_to_block(toc_hit.block_idx, cx);
-                return;
+        match classify_link(url, self.base_dir.as_deref()) {
+            LinkTarget::Anchor(fragment) => {
+                self.scroll_to_anchor(&fragment, cx);
             }
+            LinkTarget::LocalFile { path, fragment } => {
+                cx.emit(MarkdownViewEvent::OpenLocalFile { path, fragment });
+            }
+            LinkTarget::LocalDirectory(path) => {
+                cx.emit(MarkdownViewEvent::OpenLocalDirectory(path));
+            }
+            LinkTarget::Missing(path) => {
+                cx.emit(MarkdownViewEvent::LocalLinkMissing(path));
+            }
+            LinkTarget::Remote(url) | LinkTarget::External(url) => {
+                let _ = open::that(url);
+            }
+            LinkTarget::Ignored => {}
         }
-
-        if let Some(local_path) = resolve_local_file_link(trimmed, self.base_dir.as_deref()) {
-            cx.emit(MarkdownViewEvent::OpenLocalFile(local_path));
-            return;
-        }
-
-        let _ = open::that(trimmed);
     }
 
     fn hit_test_text(&self, pos: Point<Pixels>) -> Option<(String, usize, String)> {
@@ -217,6 +237,7 @@ impl MarkdownView {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        self.preview_select_all = false;
         if let Some((text_id, col, full_text)) = self.hit_test_text(ev.position) {
             if ev.click_count >= 3 {
                 self.selected_text_id = Some(text_id);
@@ -285,7 +306,28 @@ impl MarkdownView {
         self.dragging = false;
     }
 
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.preview_select_all = true;
+        self.selected_text_id = None;
+        self.selected_range = None;
+        cx.notify();
+    }
+
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.preview_select_all {
+            let (mut text, capped) = self.doc.plain_text(MAX_COPY_BYTES);
+            if capped {
+                let end = floor_char_boundary(&text, MAX_COPY_BYTES.min(text.len()));
+                text.truncate(end);
+            }
+            if text.is_empty() {
+                return;
+            }
+            let chars = text.chars().count();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.emit(MarkdownViewEvent::CopyFeedback { chars });
+            return;
+        }
         let (Some(sel_id), Some(range)) = (&self.selected_text_id, &self.selected_range) else {
             return;
         };
@@ -311,6 +353,10 @@ impl MarkdownView {
 
     fn act_copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
         self.copy_selection(cx);
+    }
+
+    fn act_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_all_text(cx);
     }
 }
 
@@ -354,6 +400,7 @@ impl Render for MarkdownView {
         let rendered_texts = Rc::clone(&self.rendered_texts);
         let selected_text_id = self.selected_text_id.clone();
         let selected_range = self.selected_range.clone();
+        let preview_select_all = self.preview_select_all;
 
         if doc.blocks.is_empty() {
             return div()
@@ -388,6 +435,7 @@ impl Render for MarkdownView {
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_action(cx.listener(Self::act_copy))
+            .on_action(cx.listener(Self::act_select_all))
             .child(
                 gpui::list(self.list_state.clone(), move |ix, _window, cx| {
                     let Some(block) = doc.blocks.get(ix) else {
@@ -406,6 +454,7 @@ impl Render for MarkdownView {
                         rendered_texts: Rc::clone(&rendered_texts),
                         selected_text_id: selected_text_id.clone(),
                         selected_range: selected_range.clone(),
+                        preview_select_all,
                     };
                     let prefix = format!("md-{ix}");
                     div()
@@ -444,6 +493,7 @@ struct MdRenderCtx {
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
     selected_text_id: Option<String>,
     selected_range: Option<Range<usize>>,
+    preview_select_all: bool,
 }
 
 fn render_block(
@@ -495,8 +545,11 @@ fn render_block(
                 if let Some(hit) = cache.get(&(cache_ix, ctx.is_dark)) {
                     Arc::clone(hit)
                 } else {
-                    let computed =
-                        Arc::new(highlight_code_block(lang.as_deref(), code, ctx.is_dark));
+                    let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        highlight_code_block(lang.as_deref(), code, ctx.is_dark)
+                    }))
+                    .unwrap_or_default();
+                    let computed = Arc::new(computed);
                     cache.insert((cache_ix, ctx.is_dark), Arc::clone(&computed));
                     computed
                 }
@@ -523,21 +576,17 @@ fn render_block(
                 })
                 .collect();
 
-            if ctx.selected_text_id.as_deref() == Some(code_text_id.as_str())
-                && let Some(sel) = &ctx.selected_range
-                && !sel.is_empty()
-                && sel.end <= code.len()
-                && code.is_char_boundary(sel.start)
-                && code.is_char_boundary(sel.end)
-            {
-                highlights.push((
-                    sel.clone(),
-                    HighlightStyle {
-                        background_color: Some(ctx.colors.selection),
-                        ..Default::default()
-                    },
-                ));
-            }
+            highlights = overlay_selection(
+                highlights,
+                selection_range(
+                    ctx.preview_select_all,
+                    ctx.selected_text_id.as_deref(),
+                    &code_text_id,
+                    ctx.selected_range.as_ref(),
+                    code.len(),
+                ),
+                ctx.colors.selection,
+            );
 
             let code_for_copy = code.clone();
             let view_entity = ctx.view_entity.clone();
@@ -664,60 +713,7 @@ fn render_block(
             ..
         } => render_table(id_prefix, alignments, headers, rows, ctx),
 
-        MdBlock::Image {
-            alt,
-            url,
-            resolved_path,
-            ..
-        } => {
-            if let Some(path) = resolved_path {
-                div()
-                    .w_full()
-                    .my_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        img(path.clone())
-                            .max_w(px(820.0))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(ctx.colors.border.opacity(0.5)),
-                    )
-                    .when(!alt.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(ctx.colors.muted_foreground)
-                                .child(alt.clone()),
-                        )
-                    })
-                    .into_any_element()
-            } else {
-                div()
-                    .w_full()
-                    .my_1p5()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(ctx.colors.border)
-                    .bg(ctx.colors.muted.opacity(0.35))
-                    .text_size(px(12.5))
-                    .text_color(ctx.colors.muted_foreground)
-                    .child(format!(
-                        "{}: {} ({})",
-                        s.image_missing,
-                        if alt.is_empty() {
-                            "image"
-                        } else {
-                            alt.as_str()
-                        },
-                        url
-                    ))
-                    .into_any_element()
-            }
-        }
+        MdBlock::Image { alt, source, .. } => render_image(id_prefix, alt, source, ctx),
 
         MdBlock::ThematicBreak { .. } => div()
             .w_full()
@@ -957,21 +953,17 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
         }
     }
 
-    if ctx.selected_text_id.as_deref() == Some(text_id)
-        && let Some(sel) = &ctx.selected_range
-        && !sel.is_empty()
-        && sel.end <= full.len()
-        && full.is_char_boundary(sel.start)
-        && full.is_char_boundary(sel.end)
-    {
-        highlights.push((
-            sel.clone(),
-            HighlightStyle {
-                background_color: Some(ctx.colors.selection),
-                ..Default::default()
-            },
-        ));
-    }
+    highlights = overlay_selection(
+        highlights,
+        selection_range(
+            ctx.preview_select_all,
+            ctx.selected_text_id.as_deref(),
+            text_id,
+            ctx.selected_range.as_ref(),
+            full.len(),
+        ),
+        ctx.colors.selection,
+    );
 
     let prepainted_bounds = Rc::new(Cell::new(None));
     let bounds_writer = Rc::clone(&prepainted_bounds);
@@ -1017,6 +1009,226 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
             .size_full(),
         )
         .into_any_element()
+}
+
+fn render_image(
+    id_prefix: &str,
+    alt: &str,
+    source: &ResolvedImage,
+    ctx: &MdRenderCtx,
+) -> AnyElement {
+    let s = strings(ctx.locale);
+    let caption = if alt.is_empty() { None } else { Some(alt) };
+    match source {
+        ResolvedImage::Local(path) => {
+            let fallback_detail = path.display().to_string();
+            let fallback_label = s.image_unsupported.to_string();
+            let muted = ctx.colors.muted_foreground;
+            let border = ctx.colors.border;
+            let bg = ctx.colors.muted;
+            div()
+                .w_full()
+                .my_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    img(path.clone())
+                        .id(ElementId::Name(format!("{id_prefix}-img").into()))
+                        .max_w(px(820.0))
+                        .max_h(px(720.0))
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .rounded_md()
+                        .with_fallback(move || {
+                            image_notice(
+                                fallback_label.clone(),
+                                fallback_detail.clone(),
+                                muted,
+                                border,
+                                bg,
+                            )
+                        }),
+                )
+                .when_some(caption, |d, alt| {
+                    d.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(ctx.colors.muted_foreground)
+                            .child(alt.to_string()),
+                    )
+                })
+                .into_any_element()
+        }
+        ResolvedImage::Remote(remote) => {
+            let remote_url = remote.clone();
+            let detail = truncate_middle(remote, 180);
+            div()
+                .id(ElementId::Name(format!("{id_prefix}-remote").into()))
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = open::that(&remote_url);
+                })
+                .child(image_notice(
+                    s.image_remote.to_string(),
+                    detail,
+                    ctx.colors.link,
+                    ctx.colors.border,
+                    ctx.colors.muted,
+                ))
+                .into_any_element()
+        }
+        ResolvedImage::Missing(detail) => image_notice(
+            s.image_missing.to_string(),
+            truncate_middle(detail, 180),
+            ctx.colors.muted_foreground,
+            ctx.colors.border,
+            ctx.colors.muted,
+        ),
+        ResolvedImage::Unsupported(detail) => image_notice(
+            s.image_unsupported.to_string(),
+            truncate_middle(detail, 180),
+            ctx.colors.muted_foreground,
+            ctx.colors.border,
+            ctx.colors.muted,
+        ),
+        ResolvedImage::TooLarge(detail) => image_notice(
+            s.image_too_large.to_string(),
+            truncate_middle(detail, 180),
+            ctx.colors.muted_foreground,
+            ctx.colors.border,
+            ctx.colors.muted,
+        ),
+    }
+}
+
+fn image_notice(message: String, detail: String, fg: Hsla, border: Hsla, bg: Hsla) -> AnyElement {
+    div()
+        .w_full()
+        .my_1p5()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(bg.opacity(0.35))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .text_size(px(12.5))
+        .text_color(fg)
+        .child(message)
+        .child(detail)
+        .into_any_element()
+}
+
+fn truncate_middle(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(1) / 2;
+    let start: String = text.chars().take(keep).collect();
+    let end: String = text
+        .chars()
+        .rev()
+        .take(keep)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{start}…{end}")
+}
+
+fn find_anchor_block(doc: &MarkdownDoc, fragment: &str) -> Option<usize> {
+    let fragment = fragment.trim();
+    if fragment.is_empty() {
+        return None;
+    }
+    let decoded = crate::markdown::paths::percent_decode(fragment);
+    let slug = normalize_heading_slug(&decoded);
+    doc.toc.iter().find_map(|item| {
+        let matches = item.anchor.eq_ignore_ascii_case(&decoded)
+            || item.title.eq_ignore_ascii_case(&decoded)
+            || (!slug.is_empty()
+                && (normalize_heading_slug(&item.anchor) == slug
+                    || normalize_heading_slug(&item.title) == slug
+                    || item.anchor.eq_ignore_ascii_case(&slug)));
+        matches.then_some(item.block_idx)
+    })
+}
+
+fn selection_range(
+    select_all: bool,
+    selected_id: Option<&str>,
+    text_id: &str,
+    selected: Option<&Range<usize>>,
+    text_len: usize,
+) -> Option<Range<usize>> {
+    if select_all && text_len > 0 {
+        return Some(0..text_len);
+    }
+    let range = selected?;
+    if selected_id != Some(text_id) || range.is_empty() || range.end > text_len {
+        return None;
+    }
+    Some(range.clone())
+}
+
+/// Paints a selection without overlapping highlight ranges.
+///
+/// GPUI's styled text panics when highlight ranges overlap or are unsorted.
+fn overlay_selection(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    selection: Option<Range<usize>>,
+    background: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(sel) = selection else {
+        return highlights;
+    };
+    if sel.start >= sel.end {
+        return highlights;
+    }
+    let background_only = HighlightStyle {
+        background_color: Some(background),
+        ..Default::default()
+    };
+    let mut before = Vec::new();
+    let mut middle = Vec::new();
+    let mut tails = Vec::new();
+    let mut after = Vec::new();
+    let mut sel_cursor = sel.start;
+    for (range, style) in highlights {
+        if range.end <= sel.start {
+            before.push((range, style));
+        } else if range.start >= sel.end {
+            after.push((range, style));
+        } else {
+            if range.start < sel.start {
+                before.push((range.start..sel.start, style));
+            }
+            let overlap = range.start.max(sel.start)..range.end.min(sel.end);
+            if sel_cursor < overlap.start {
+                middle.push((sel_cursor..overlap.start, background_only));
+            }
+            if overlap.start < overlap.end {
+                let mut overlapped = style;
+                overlapped.background_color = Some(background);
+                middle.push((overlap.clone(), overlapped));
+                sel_cursor = overlap.end;
+            }
+            if range.end > sel.end {
+                tails.push((sel.end..range.end, style));
+            }
+        }
+    }
+    if sel_cursor < sel.end {
+        middle.push((sel_cursor..sel.end, background_only));
+    }
+    before.extend(middle);
+    before.extend(tails);
+    before.extend(after);
+    before
 }
 
 fn stable_hash_str(s: &str) -> usize {

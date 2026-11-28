@@ -77,6 +77,12 @@ pub fn render_welcome<V: 'static>(
                         )
                         .child(
                             div()
+                                .text_size(px(12.0))
+                                .text_color(colors.muted_foreground)
+                                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        )
+                        .child(
+                            div()
                                 .text_size(px(12.5))
                                 .text_color(colors.muted_foreground.opacity(0.85))
                                 .child(s.welcome_drop_hint),

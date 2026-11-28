@@ -18,7 +18,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::config::DefaultMdMode;
-use crate::engine::{Document, SearchJob, TextEncoding, ViewportHighlighter};
+use crate::engine::{Document, SearchJob, TextEncoding, ViewportHighlighter, mapped_file_shrank};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
     MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem, block_to_source_line,
@@ -43,8 +43,16 @@ pub enum MarkdownLoadState {
 #[derive(Debug, Clone)]
 pub enum TabSessionEvent {
     TitleOrStatusChanged,
-    CopyFeedback { chars: usize, capped: bool },
-    OpenLocalFile(PathBuf),
+    CopyFeedback {
+        chars: usize,
+        capped: bool,
+    },
+    OpenLocalFile {
+        path: PathBuf,
+        fragment: Option<String>,
+    },
+    OpenLocalDirectory(PathBuf),
+    LocalLinkMissing(PathBuf),
 }
 
 impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
@@ -82,6 +90,8 @@ pub struct TabSession {
     externally_modified: bool,
     last_mtime: Option<SystemTime>,
     last_len: u64,
+    pending_anchor: Option<String>,
+    tail_follow: TailFollow,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -159,6 +169,8 @@ impl TabSession {
             externally_modified: false,
             last_mtime,
             last_len,
+            pending_anchor: None,
+            tail_follow: TailFollow::default(),
             _subs: vec![search_sub, md_sub],
         };
 
@@ -248,8 +260,17 @@ impl TabSession {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            MarkdownViewEvent::OpenLocalFile(path) => {
-                cx.emit(TabSessionEvent::OpenLocalFile(path.clone()));
+            MarkdownViewEvent::OpenLocalFile { path, fragment } => {
+                cx.emit(TabSessionEvent::OpenLocalFile {
+                    path: path.clone(),
+                    fragment: fragment.clone(),
+                });
+            }
+            MarkdownViewEvent::OpenLocalDirectory(path) => {
+                cx.emit(TabSessionEvent::OpenLocalDirectory(path.clone()));
+            }
+            MarkdownViewEvent::LocalLinkMissing(path) => {
+                cx.emit(TabSessionEvent::LocalLinkMissing(path.clone()));
             }
             MarkdownViewEvent::CopyFeedback { chars } => {
                 cx.emit(TabSessionEvent::CopyFeedback {
@@ -311,6 +332,25 @@ impl TabSession {
                     .update(cx, |this, cx| {
                         let still_indexing = !this.doc.is_indexing_complete();
                         let still_searching = this.search_bar.read(cx).is_running();
+                        if this.auto_reload {
+                            let (next, jump) = this
+                                .tail_follow
+                                .on_poll(!still_indexing, this.doc.total_lines());
+                            this.tail_follow = next;
+                            if let Some(line) = jump {
+                                this.text_viewport.update(cx, |tv, cx| {
+                                    tv.scroll_to_line(
+                                        line,
+                                        ScrollStrategy::Bottom,
+                                        false,
+                                        None,
+                                        cx,
+                                    );
+                                });
+                            }
+                        } else {
+                            this.tail_follow = TailFollow::default();
+                        }
                         this.text_viewport.update(cx, |_, cx| cx.notify());
                         this.search_bar.update(cx, |_, cx| cx.notify());
                         cx.emit(TabSessionEvent::TitleOrStatusChanged);
@@ -341,7 +381,20 @@ impl TabSession {
                 .spawn(async move {
                     let text = doc.full_text_if_within(128 * 1024 * 1024);
                     match text {
-                        Some(raw) => Ok(Arc::new(parse_markdown(&raw, doc.path().parent()))),
+                        Some(raw) => {
+                            let parent = doc.path().parent().map(std::path::PathBuf::from);
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    parse_markdown(&raw, parent.as_deref())
+                                }));
+                            match result {
+                                Ok(doc) => Ok(Arc::new(doc)),
+                                Err(_) => {
+                                    Err("Markdown preview stopped after an internal parser error"
+                                        .to_string())
+                                }
+                            }
+                        }
                         None => Err("File exceeds 128 MB Markdown preview cap".to_string()),
                     }
                 })
@@ -359,11 +412,60 @@ impl TabSession {
                         this.md_state = MarkdownLoadState::Error(err);
                     }
                 }
+                this.apply_pending_anchor(cx);
                 cx.emit(TabSessionEvent::TitleOrStatusChanged);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn reveal_anchor(&mut self, fragment: &str, cx: &mut Context<Self>) {
+        let fragment = fragment.trim();
+        if fragment.is_empty() {
+            return;
+        }
+        self.pending_anchor = Some(fragment.to_string());
+        if !self.doc.is_markdown() {
+            self.pending_anchor = None;
+            return;
+        }
+        if matches!(
+            self.md_state,
+            MarkdownLoadState::DeferredHuge | MarkdownLoadState::NotMarkdown
+        ) {
+            self.start_markdown_parse(cx);
+            return;
+        }
+        self.apply_pending_anchor(cx);
+    }
+
+    fn apply_pending_anchor(&mut self, cx: &mut Context<Self>) {
+        let Some(fragment) = self.pending_anchor.clone() else {
+            return;
+        };
+        let MarkdownLoadState::Ready(md) = &self.md_state else {
+            return;
+        };
+        let slug_hit = md.toc.iter().find(|item| {
+            item.anchor.eq_ignore_ascii_case(&fragment)
+                || item.title.eq_ignore_ascii_case(&fragment)
+                || crate::markdown::normalize_heading_slug(&item.anchor)
+                    .eq_ignore_ascii_case(&crate::markdown::normalize_heading_slug(&fragment))
+                || crate::markdown::normalize_heading_slug(&item.title)
+                    .eq_ignore_ascii_case(&crate::markdown::normalize_heading_slug(&fragment))
+        });
+        let Some(item) = slug_hit.cloned() else {
+            self.pending_anchor = None;
+            return;
+        };
+        self.pending_anchor = None;
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.scroll_to_line(item.source_line, ScrollStrategy::Top, true, None, cx);
+        });
+        self.markdown_view.update(cx, |mv, cx| {
+            mv.scroll_to_block(item.block_idx, cx);
+        });
     }
 
     pub fn document(&self) -> &Arc<Document> {
@@ -404,6 +506,11 @@ impl TabSession {
     ) -> anyhow::Result<()> {
         if new_mtime == self.last_mtime && new_len == self.last_len {
             return Ok(());
+        }
+        // A truncated mmap can SIGBUS the process the next time a line is read.
+        // Reload before that read, even when tail-follow is off.
+        if mapped_file_shrank(self.doc.is_mapped(), self.doc.file_size(), new_len) {
+            return self.reload_from_disk_with_tail(self.auto_reload, cx);
         }
         if self.auto_reload {
             self.reload_from_disk_with_tail(true, cx)?;
@@ -512,9 +619,14 @@ impl TabSession {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.select_all(cx);
-        });
+        if self.view_mode == MarkdownViewMode::Preview {
+            self.markdown_view
+                .update(cx, |mv, cx| mv.select_all_text(cx));
+        } else {
+            self.text_viewport.update(cx, |tv, cx| {
+                tv.select_all(cx);
+            });
+        }
     }
 
     pub fn set_encoding(&mut self, enc: TextEncoding, cx: &mut Context<Self>) {
@@ -554,6 +666,11 @@ impl TabSession {
         let new_hl = Arc::new(ViewportHighlighter::for_path(new_doc.path()));
         self.doc = new_doc;
         self.highlighter = new_hl;
+        self.tail_follow = if tail_to_bottom {
+            TailFollow::on_reload(self.doc.is_indexing_complete())
+        } else {
+            TailFollow::default()
+        };
         self.text_viewport.update(cx, |tv, cx| {
             tv.set_document(Arc::clone(&self.doc), Arc::clone(&self.highlighter), cx);
             if tail_to_bottom {
@@ -805,6 +922,36 @@ impl Render for TabSession {
     }
 }
 
+/// Keeps the viewport pinned to the growing end of a file while indexing is unfinished.
+///
+/// Opening or reloading only indexes the first 4 MB synchronously. Scrolling to
+/// `total_lines()` at that moment stops at the indexed prefix. While this is
+/// active, later polls jump again until the real end is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TailFollow {
+    active: bool,
+}
+
+impl TailFollow {
+    fn on_reload(indexing_complete: bool) -> Self {
+        Self {
+            active: !indexing_complete,
+        }
+    }
+
+    fn on_poll(self, indexing_complete: bool, total_lines: usize) -> (Self, Option<usize>) {
+        if !self.active || total_lines == 0 {
+            return (Self { active: false }, None);
+        }
+        (
+            Self {
+                active: !indexing_complete,
+            },
+            Some(total_lines - 1),
+        )
+    }
+}
+
 fn read_file_stamp(path: &std::path::Path, fallback_len: u64) -> (Option<SystemTime>, u64) {
     match fs::metadata(path) {
         Ok(m) => (m.modified().ok(), m.len()),
@@ -814,3 +961,26 @@ fn read_file_stamp(path: &std::path::Path, fallback_len: u64) -> (Option<SystemT
 
 #[allow(dead_code)]
 fn _unused_range(_: Range<usize>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::TailFollow;
+
+    #[test]
+    fn tail_follow_waits_for_the_real_end() {
+        let follow = TailFollow::on_reload(false);
+        assert!(follow.active);
+        let (follow, jump) = follow.on_poll(false, 100);
+        assert_eq!(jump, Some(99));
+        assert!(follow.active);
+        let (follow, jump) = follow.on_poll(true, 5_000);
+        assert_eq!(jump, Some(4_999));
+        assert!(!follow.active);
+        let (_, jump) = follow.on_poll(true, 5_000);
+        assert_eq!(jump, None);
+
+        let done = TailFollow::on_reload(true);
+        assert!(!done.active);
+        assert_eq!(done.on_poll(true, 10).1, None);
+    }
+}

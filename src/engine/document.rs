@@ -87,7 +87,7 @@ impl Document {
     /// Opens a file on disk, detects encoding, synchronously indexes the first 4 MB,
     /// and spawns a cancellable background indexer for the remainder.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Arc<Self>> {
-        let path = path.as_ref().to_path_buf();
+        let path = crate::pathnorm::normalize_user_path(path.as_ref());
         let meta =
             fs::metadata(&path).with_context(|| format!("Failed to stat file {:?}", path))?;
         let file_size = meta.len();
@@ -276,6 +276,15 @@ impl Document {
         self.store.as_bytes()
     }
 
+    fn bytes_in(&self, range: Range<usize>) -> Option<&[u8]> {
+        let bytes = self.store.as_bytes();
+        if range.start > range.end || range.end > bytes.len() {
+            None
+        } else {
+            Some(&bytes[range])
+        }
+    }
+
     /// Maps an arbitrary raw byte offset to its 0-based line index.
     pub fn byte_offset_to_line(&self, byte_offset: usize) -> usize {
         self.index
@@ -293,7 +302,7 @@ impl Document {
     /// Reads and decodes line `line_idx`, applying [`MAX_DISPLAY_LINE_BYTES`] protection.
     pub fn read_line(&self, line_idx: usize) -> Option<DecodedLine> {
         let range = self.line_byte_range(line_idx)?;
-        let raw = &self.store.as_bytes()[range.clone()];
+        let raw = self.bytes_in(range.clone())?;
         let enc = self.encoding();
 
         let original_byte_len = raw.len();
@@ -351,13 +360,14 @@ impl Document {
         let mut out = String::new();
         let mut capped = false;
         let enc = self.encoding();
-        let bytes = self.store.as_bytes();
 
         for line_idx in s_line..=e_line {
             let Some(range) = self.line_byte_range(line_idx) else {
                 break;
             };
-            let line_raw = &bytes[range];
+            let Some(line_raw) = self.bytes_in(range) else {
+                break;
+            };
             // Cap decoding per huge line to MAX_COPY_BYTES remaining budget.
             let remaining_budget = MAX_COPY_BYTES.saturating_sub(out.len());
             if remaining_budget == 0 {
@@ -422,6 +432,14 @@ impl Document {
     }
 }
 
+/// A mapped file that shrank on disk must be reopened before the next read.
+///
+/// Touching a page past the new end of a read-only mmap raises SIGBUS on Unix
+/// and an in-page error on Windows. Files at or below 4 MB are not mapped.
+pub fn mapped_file_shrank(is_mapped: bool, mapped_len: u64, new_len: u64) -> bool {
+    is_mapped && new_len < mapped_len
+}
+
 /// Returns `true` if `path` has a Markdown file extension.
 pub fn is_markdown_path(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
@@ -459,6 +477,14 @@ mod tests {
         let (text, capped) = doc.extract_range(0, 2, 2, 3).unwrap();
         assert!(!capped);
         assert_eq!(text, "pha\nbeta\ngam");
+    }
+
+    #[test]
+    fn mapped_shrink_is_the_only_reload_trigger() {
+        assert!(mapped_file_shrank(true, 8_000_000, 100));
+        assert!(!mapped_file_shrank(true, 8_000_000, 8_000_000));
+        assert!(!mapped_file_shrank(true, 8_000_000, 9_000_000));
+        assert!(!mapped_file_shrank(false, 8_000_000, 100));
     }
 
     #[test]
