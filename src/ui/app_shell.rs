@@ -45,6 +45,7 @@ pub struct GmtextApp {
     goto_modal: Entity<GotoLineModal>,
     settings_modal: Entity<SettingsModal>,
     encoding_picker_open: bool,
+    last_window_title: String,
     focus_handle: FocusHandle,
     toast_message: Option<(String, bool, Instant)>,
     _subs: Vec<gpui::Subscription>,
@@ -95,6 +96,7 @@ impl GmtextApp {
             goto_modal,
             settings_modal,
             encoding_picker_open: false,
+            last_window_title: String::new(),
             focus_handle: cx.focus_handle(),
             toast_message: None,
             _subs: vec![sub_sidebar, sub_goto, sub_settings],
@@ -610,18 +612,30 @@ impl GmtextApp {
         let is_maximized = window.is_maximized();
 
         let drag_spacer = |id: &'static str| {
-            div()
+            let d = div()
                 .id(id)
                 .flex_1()
                 .h_full()
                 .when(!cfg!(target_family = "wasm"), |d| {
                     d.window_control_area(WindowControlArea::Drag)
-                })
-                .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                    if ev.click_count >= 2 {
-                        window.zoom_window();
-                    }
-                })
+                });
+            // On Windows, `WindowControlArea::Drag` (`HTCAPTION`) lets DefWindowProc
+            // toggle Maximize <-> Restore natively on `WM_NCLBUTTONDBLCLK`. Calling
+            // `window.zoom_window()` here on Windows would force `SW_MAXIMIZE` even when
+            // already maximized. Only handle double-click manually on macOS / Linux.
+            #[cfg(target_os = "macos")]
+            let d = d.on_mouse_down(MouseButton::Left, |ev, window, _| {
+                if ev.click_count >= 2 {
+                    window.titlebar_double_click();
+                }
+            });
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+            let d = d.on_mouse_down(MouseButton::Left, |ev, window, _| {
+                if ev.click_count >= 2 {
+                    window.zoom_window();
+                }
+            });
+            d
         };
 
         div()
@@ -909,6 +923,15 @@ impl Render for GmtextApp {
             )
         });
 
+        let desired_title = match self.active_session() {
+            Some(tab) => format!("{} - {}", tab.read(cx).document().file_name(), s.app_name),
+            None => s.app_name.to_string(),
+        };
+        if self.last_window_title != desired_title {
+            self.last_window_title = desired_title.clone();
+            window.set_window_title(&desired_title);
+        }
+
         let header_bar = self.render_header_bar(active_meta.map(|m| m.0), window, cx);
 
         // --- TabBar ---
@@ -919,6 +942,8 @@ impl Render for GmtextApp {
             let app_entity = cx.entity().clone();
             let mut bar = TabBar::new("doc-tabs")
                 .small()
+                .menu(true)
+                .max_width(px(220.0))
                 .selected_index(active_ix)
                 .on_click(cx.listener(|this, ix, _, cx| {
                     this.active_tab = Some(*ix);
@@ -950,12 +975,22 @@ impl Render for GmtextApp {
                 let e_close = app_entity.clone();
                 bar = bar.child(
                     Tab::new()
+                        .prefix(
+                            div()
+                                .pl_2()
+                                .flex()
+                                .items_center()
+                                .text_color(colors.muted_foreground)
+                                .child(
+                                    Icon::new(if is_md {
+                                        LucideIcon::BookOpen
+                                    } else {
+                                        LucideIcon::FileText
+                                    })
+                                    .xsmall(),
+                                ),
+                        )
                         .label(name)
-                        .icon(if is_md {
-                            LucideIcon::BookOpen
-                        } else {
-                            LucideIcon::FileText
-                        })
                         .suffix(
                             Button::new(("close-tab", ix))
                                 .xsmall()

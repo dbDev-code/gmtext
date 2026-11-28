@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, FocusHandle, Focusable, FontStyle,
-    FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollStrategy,
-    SharedString, Styled, StyledText, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement,
+    ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Rgba, ScrollStrategy, SharedString, Styled, StyledText,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
@@ -246,14 +246,19 @@ impl TextViewport {
     fn position_from_mouse(&self, pos: Point<Pixels>) -> TextPosition {
         let bounds = self.last_viewport_bounds;
         let row_h = f32::from(self.row_height()).max(1.0);
-        let scroll_y =
-            f32::from((-self.scroll_handle.0.borrow().base_handle.offset().y).max(px(0.)));
+        let (scroll_x, scroll_y) = {
+            let offset = self.scroll_handle.0.borrow().base_handle.offset();
+            (
+                f32::from((-offset.x).max(px(0.))),
+                f32::from((-offset.y).max(px(0.))),
+            )
+        };
         let local_y = (f32::from(pos.y - bounds.origin.y) + scroll_y).max(0.0);
         let max_line = self.doc.total_lines().saturating_sub(1);
         let line_idx = ((local_y / row_h).floor() as usize).min(max_line);
 
         let gutter_w = f32::from(self.gutter_width());
-        let local_x = (f32::from(pos.x - bounds.origin.x) - gutter_w - 12.0).max(0.0);
+        let local_x = (f32::from(pos.x - bounds.origin.x) + scroll_x - gutter_w - 12.0).max(0.0);
         let col_idx = byte_col_at_x(
             &self
                 .doc
@@ -565,21 +570,21 @@ impl Render for TextViewport {
                         let text_el = if highlights.is_empty() {
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .when(word_wrap, |d| d.min_w_0())
+                                .when(!word_wrap, |d| d.flex_shrink_0().whitespace_nowrap())
                                 .pl_3()
-                                .pr_4()
+                                .pr_6()
                                 .line_height(row_h)
-                                .when(!word_wrap, |d| d.whitespace_nowrap())
                                 .child(SharedString::from(display_text))
                                 .into_any_element()
                         } else {
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .when(word_wrap, |d| d.min_w_0())
+                                .when(!word_wrap, |d| d.flex_shrink_0().whitespace_nowrap())
                                 .pl_3()
-                                .pr_4()
+                                .pr_6()
                                 .line_height(row_h)
-                                .when(!word_wrap, |d| d.whitespace_nowrap())
                                 .child(
                                     StyledText::new(SharedString::from(display_text))
                                         .with_highlights(highlights),
@@ -609,9 +614,15 @@ impl Render for TextViewport {
                     rows
                 })
                 .size_full()
+                .with_horizontal_sizing_behavior(if word_wrap {
+                    ListHorizontalSizingBehavior::FitList
+                } else {
+                    ListHorizontalSizingBehavior::Unconstrained
+                })
                 .track_scroll(&self.scroll_handle),
             )
             .vertical_scrollbar(&self.scroll_handle)
+            .when(!word_wrap, |d| d.horizontal_scrollbar(&self.scroll_handle))
     }
 }
 
