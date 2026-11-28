@@ -1,9 +1,12 @@
 //! Per-tab document session managing text engine, background MD parsing,
-//! view mode switching, floating search bar, and split-view scroll sync.
+//! view mode switching, floating search bar, split-view scroll sync,
+//! binary-file guard, and external change / tail monitoring.
 
+use std::fs;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, ScrollStrategy,
@@ -21,7 +24,7 @@ use crate::markdown::{
     MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem, block_to_source_line,
     parse_markdown, source_line_to_block,
 };
-use crate::ui::markdown_view::MarkdownView;
+use crate::ui::markdown_view::{MarkdownView, MarkdownViewEvent};
 use crate::ui::search_bar::{SearchBar, SearchBarEvent};
 use crate::ui::split_view::render_split_view;
 use crate::ui::text_viewport::{TextViewport, TextViewportPrefs};
@@ -36,11 +39,12 @@ pub enum MarkdownLoadState {
     Error(String),
 }
 
-/// Event emitted to parent `GmtextApp` for status bar / sidebar updates.
+/// Event emitted to parent `GmtextApp` for status bar / sidebar / tab updates.
 #[derive(Debug, Clone)]
 pub enum TabSessionEvent {
     TitleOrStatusChanged,
     CopyFeedback { chars: usize, capped: bool },
+    OpenLocalFile(PathBuf),
 }
 
 impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
@@ -73,6 +77,11 @@ pub struct TabSession {
     md_huge_threshold_bytes: u64,
     locale: Locale,
     polling_active: bool,
+    force_open_binary: bool,
+    auto_reload: bool,
+    externally_modified: bool,
+    last_mtime: Option<SystemTime>,
+    last_len: u64,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -85,6 +94,9 @@ impl TabSession {
     ) -> Self {
         let s = strings(prefs.locale);
         let highlighter = Arc::new(ViewportHighlighter::for_path(doc.path()));
+        let base_dir = doc.path().parent().map(PathBuf::from);
+        let (last_mtime, last_len) = read_file_stamp(doc.path(), doc.file_size());
+
         let text_viewport = cx.new(|cx| {
             TextViewport::new(
                 Arc::clone(&doc),
@@ -102,6 +114,7 @@ impl TabSession {
         let markdown_view = cx.new(|cx| {
             MarkdownView::new(
                 Arc::new(MarkdownDoc::default()),
+                base_dir,
                 prefs.font_size,
                 prefs.line_height,
                 prefs.md_max_width,
@@ -127,6 +140,7 @@ impl TabSession {
         };
 
         let search_sub = cx.subscribe_in(&search_bar, window, Self::on_search_event);
+        let md_sub = cx.subscribe_in(&markdown_view, window, Self::on_markdown_event);
         let mut session = Self {
             doc,
             highlighter,
@@ -140,7 +154,12 @@ impl TabSession {
             md_huge_threshold_bytes: threshold_bytes,
             locale: prefs.locale,
             polling_active: false,
-            _subs: vec![search_sub],
+            force_open_binary: false,
+            auto_reload: false,
+            externally_modified: false,
+            last_mtime,
+            last_len,
+            _subs: vec![search_sub, md_sub],
         };
 
         session.wire_callbacks(cx);
@@ -167,13 +186,20 @@ impl TabSession {
                     this.on_source_scrolled(top_line, cx);
                 });
             });
+
+            let e3 = self_entity.clone();
+            tv.set_on_active_line_change(move |_, _, cx| {
+                e3.update(cx, |_, cx| {
+                    cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                });
+            });
         });
 
         let self_entity2 = cx.entity().clone();
         self.markdown_view.update(cx, |mv, _| {
-            mv.set_on_scroll(move |top_block, _, cx| {
+            mv.set_on_scroll(move |top_block, window, cx| {
                 self_entity2.update(cx, |this, cx| {
-                    this.on_preview_scrolled(top_block, cx);
+                    this.on_preview_scrolled(top_block, window, cx);
                 });
             });
         });
@@ -194,7 +220,12 @@ impl TabSession {
         }
     }
 
-    fn on_preview_scrolled(&mut self, top_block: usize, cx: &mut Context<Self>) {
+    fn on_preview_scrolled(
+        &mut self,
+        top_block: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.sync_scroll_enabled || self.view_mode != MarkdownViewMode::Split {
             return;
         }
@@ -204,8 +235,28 @@ impl TabSession {
             }
             let target_line = block_to_source_line(&md_doc.blocks, top_block);
             self.text_viewport.update(cx, |tv, cx| {
-                tv.scroll_to_line(target_line, ScrollStrategy::Top, false, cx);
+                tv.scroll_to_line(target_line, ScrollStrategy::Top, false, Some(window), cx);
             });
+        }
+    }
+
+    fn on_markdown_event(
+        &mut self,
+        _mv: &Entity<MarkdownView>,
+        ev: &MarkdownViewEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            MarkdownViewEvent::OpenLocalFile(path) => {
+                cx.emit(TabSessionEvent::OpenLocalFile(path.clone()));
+            }
+            MarkdownViewEvent::CopyFeedback { chars } => {
+                cx.emit(TabSessionEvent::CopyFeedback {
+                    chars: *chars,
+                    capped: false,
+                });
+            }
         }
     }
 
@@ -213,7 +264,7 @@ impl TabSession {
         &mut self,
         _bar: &Entity<SearchBar>,
         ev: &SearchBarEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match ev {
@@ -222,7 +273,7 @@ impl TabSession {
                 let active = Some((m.line_idx, m.col_byte_start..m.col_byte_end));
                 self.text_viewport.update(cx, |tv, cx| {
                     tv.set_search_state(job, active, cx);
-                    tv.scroll_to_line(m.line_idx, ScrollStrategy::Center, false, cx);
+                    tv.scroll_to_line(m.line_idx, ScrollStrategy::Center, false, Some(window), cx);
                 });
             }
             SearchBarEvent::ResultsUpdated => {
@@ -283,6 +334,7 @@ impl TabSession {
     pub fn start_markdown_parse(&mut self, cx: &mut Context<Self>) {
         self.md_state = MarkdownLoadState::Loading;
         let doc = Arc::clone(&self.doc);
+        let base_dir = doc.path().parent().map(PathBuf::from);
         cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_executor()
@@ -299,7 +351,7 @@ impl TabSession {
                 match parsed {
                     Ok(md_doc) => {
                         this.markdown_view.update(cx, |mv, cx| {
-                            mv.set_document(Arc::clone(&md_doc), cx);
+                            mv.set_document(Arc::clone(&md_doc), base_dir, cx);
                         });
                         this.md_state = MarkdownLoadState::Ready(md_doc);
                     }
@@ -320,6 +372,47 @@ impl TabSession {
 
     pub fn view_mode(&self) -> MarkdownViewMode {
         self.view_mode
+    }
+
+    pub fn is_auto_reload(&self) -> bool {
+        self.auto_reload
+    }
+
+    pub fn toggle_auto_reload(&mut self, cx: &mut Context<Self>) {
+        self.auto_reload = !self.auto_reload;
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+        cx.notify();
+    }
+
+    pub fn is_externally_modified(&self) -> bool {
+        self.externally_modified
+    }
+
+    pub fn is_wrap_capped(&self, cx: &App) -> bool {
+        self.text_viewport.read(cx).is_wrap_capped()
+    }
+
+    pub fn file_stamp(&self) -> (Option<SystemTime>, u64) {
+        (self.last_mtime, self.last_len)
+    }
+
+    pub fn on_external_metadata(
+        &mut self,
+        new_mtime: Option<SystemTime>,
+        new_len: u64,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if new_mtime == self.last_mtime && new_len == self.last_len {
+            return Ok(());
+        }
+        if self.auto_reload {
+            self.reload_from_disk_with_tail(true, cx)?;
+        } else if !self.externally_modified {
+            self.externally_modified = true;
+            cx.emit(TabSessionEvent::TitleOrStatusChanged);
+            cx.notify();
+        }
+        Ok(())
     }
 
     pub fn set_view_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
@@ -343,18 +436,35 @@ impl TabSession {
         }
     }
 
-    pub fn jump_to_toc(&mut self, item: &TocItem, cx: &mut Context<Self>) {
+    pub fn jump_to_toc(&mut self, item: &TocItem, window: &mut Window, cx: &mut Context<Self>) {
         self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(item.source_line, ScrollStrategy::Top, true, cx);
+            tv.scroll_to_line(
+                item.source_line,
+                ScrollStrategy::Top,
+                true,
+                Some(window),
+                cx,
+            );
         });
         self.markdown_view.update(cx, |mv, cx| {
             mv.scroll_to_block(item.block_idx, cx);
         });
     }
 
-    pub fn jump_to_line(&mut self, zero_based_line: usize, cx: &mut Context<Self>) {
+    pub fn jump_to_line(
+        &mut self,
+        zero_based_line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(zero_based_line, ScrollStrategy::Center, true, cx);
+            tv.scroll_to_line(
+                zero_based_line,
+                ScrollStrategy::Center,
+                true,
+                Some(window),
+                cx,
+            );
         });
         if let MarkdownLoadState::Ready(md) = &self.md_state {
             let block_idx = source_line_to_block(&md.blocks, zero_based_line);
@@ -390,9 +500,15 @@ impl TabSession {
     }
 
     pub fn copy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.copy_selection(window, cx);
-        });
+        if self.view_mode == MarkdownViewMode::Preview {
+            self.markdown_view.update(cx, |mv, cx| {
+                mv.copy_selection(cx);
+            });
+        } else {
+            self.text_viewport.update(cx, |tv, cx| {
+                tv.copy_selection(window, cx);
+            });
+        }
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -407,7 +523,10 @@ impl TabSession {
         }
         self.doc.set_encoding(enc);
         self.highlighter.clear_cache();
-        self.text_viewport.update(cx, |_, cx| cx.notify());
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.clear_caches();
+            cx.notify();
+        });
         self.ensure_background_poll(cx);
         if self.doc.is_markdown() && !matches!(self.md_state, MarkdownLoadState::DeferredHuge) {
             self.start_markdown_parse(cx);
@@ -417,12 +536,30 @@ impl TabSession {
     }
 
     pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        self.reload_from_disk_with_tail(false, cx)
+    }
+
+    fn reload_from_disk_with_tail(
+        &mut self,
+        tail_to_bottom: bool,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         let new_doc = Document::open(self.doc.path())?;
+        let (mtime, len) = read_file_stamp(new_doc.path(), new_doc.file_size());
+        self.last_mtime = mtime;
+        self.last_len = len;
+        self.externally_modified = false;
+        self.force_open_binary = false;
+
         let new_hl = Arc::new(ViewportHighlighter::for_path(new_doc.path()));
         self.doc = new_doc;
         self.highlighter = new_hl;
         self.text_viewport.update(cx, |tv, cx| {
             tv.set_document(Arc::clone(&self.doc), Arc::clone(&self.highlighter), cx);
+            if tail_to_bottom {
+                let last = self.doc.total_lines().saturating_sub(1);
+                tv.scroll_to_line(last, ScrollStrategy::Bottom, false, None, cx);
+            }
         });
         self.search_bar.update(cx, |sb, cx| {
             sb.set_document(Arc::clone(&self.doc), cx);
@@ -490,6 +627,76 @@ impl Render for TabSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+
+        if self.doc.is_binary() && !self.force_open_binary {
+            return div()
+                .size_full()
+                .bg(colors.background)
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_8()
+                .child(
+                    div()
+                        .w(px(440.0))
+                        .p_6()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.popover)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .text_center()
+                        .child(
+                            div()
+                                .p_3()
+                                .rounded_full()
+                                .bg(colors.warning.opacity(0.16))
+                                .text_color(colors.warning)
+                                .child(
+                                    gpui_component::Icon::new(LucideIcon::TriangleAlert).large(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(colors.foreground)
+                                .child(s.binary_file_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(colors.muted_foreground)
+                                .child(format!(
+                                    "{} ({} bytes)",
+                                    self.doc.file_name(),
+                                    self.doc.file_size()
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(colors.muted_foreground)
+                                .child(s.binary_file_desc),
+                        )
+                        .child(
+                            div().pt_2().child(
+                                Button::new("binary-open-anyway")
+                                    .small()
+                                    .outline()
+                                    .label(s.binary_open_anyway)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.force_open_binary = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                )
+                .into_any_element();
+        }
 
         let show_huge_banner = matches!(self.md_state, MarkdownLoadState::DeferredHuge);
         let is_md_loading = matches!(self.md_state, MarkdownLoadState::Loading)
@@ -595,6 +802,13 @@ impl Render for TabSession {
                     }),
             )
             .into_any_element()
+    }
+}
+
+fn read_file_stamp(path: &std::path::Path, fallback_len: u64) -> (Option<SystemTime>, u64) {
+    match fs::metadata(path) {
+        Ok(m) => (m.modified().ok(), m.len()),
+        Err(_) => (None, fallback_len),
     }
 }
 

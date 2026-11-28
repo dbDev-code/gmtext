@@ -3,26 +3,30 @@
 //! Encoding Picker popover, interactive StatusBar, async native file dialogs,
 //! drag-and-drop file loading, and preference persistence.
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, WindowControlArea, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathPromptOptions, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, WindowBounds,
+    WindowControlArea, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_component::resizable::{h_resizable, resizable_panel};
+use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::status_bar::StatusBar;
 use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName as ComponentIcon};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::actions::*;
-use crate::config::{AppConfig, ConfigStore, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::config::{
+    AppConfig, ConfigStore, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, WindowGeometry,
+};
 use crate::engine::{Document, TextEncoding};
 use crate::i18n::strings;
 use crate::markdown::MarkdownViewMode;
@@ -35,16 +39,23 @@ use crate::ui::welcome::{WelcomeProps, render_welcome};
 
 const HEADER_HEIGHT: f32 = 38.0;
 
+struct TabEntry {
+    session: Entity<TabSession>,
+    _sub: gpui::Subscription,
+}
+
 /// Root application view inside `gpui_component::Root`.
 pub struct GmtextApp {
     config_store: ConfigStore,
     config: AppConfig,
-    tabs: Vec<Entity<TabSession>>,
+    tabs: Vec<TabEntry>,
     active_tab: Option<usize>,
     sidebar: Entity<Sidebar>,
     goto_modal: Entity<GotoLineModal>,
     settings_modal: Entity<SettingsModal>,
     encoding_picker_open: bool,
+    loading_path: Option<PathBuf>,
+    tab_context_menu: Option<(usize, Point<Pixels>)>,
     last_window_title: String,
     focus_handle: FocusHandle,
     toast_message: Option<(String, bool, Instant)>,
@@ -96,11 +107,40 @@ impl GmtextApp {
             goto_modal,
             settings_modal,
             encoding_picker_open: false,
+            loading_path: None,
+            tab_context_menu: None,
             last_window_title: String::new(),
             focus_handle: cx.focus_handle(),
             toast_message: None,
             _subs: vec![sub_sidebar, sub_goto, sub_settings],
         };
+
+        // Ensure global shortcuts (`Ctrl+O`, `Ctrl+,`, ...) work immediately on launch.
+        app.focus_handle.focus(window, cx);
+
+        // Save window geometry cleanly when the window is closed.
+        let app_entity = cx.entity().clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let bounds = match window.window_bounds() {
+                WindowBounds::Windowed(b)
+                | WindowBounds::Maximized(b)
+                | WindowBounds::Fullscreen(b) => b,
+            };
+            let geom = WindowGeometry {
+                x: f32::from(bounds.origin.x),
+                y: f32::from(bounds.origin.y),
+                width: f32::from(bounds.size.width),
+                height: f32::from(bounds.size.height),
+                maximized: window.is_maximized(),
+            };
+            app_entity.update(cx, |this, _| {
+                this.config.window_state = Some(geom);
+                this.save_config();
+            });
+            true
+        });
+
+        app.start_external_file_watcher(cx);
 
         for p in initial_paths {
             if p.is_file() {
@@ -111,6 +151,58 @@ impl GmtextApp {
         }
 
         app
+    }
+
+    fn start_external_file_watcher(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let probe = this
+                    .read_with(cx, |app, cx| {
+                        app.active_session().map(|sess| {
+                            let s = sess.read(cx);
+                            (
+                                sess.clone(),
+                                s.document().path().to_path_buf(),
+                                s.file_stamp(),
+                            )
+                        })
+                    })
+                    .ok()
+                    .flatten();
+
+                let Some((tab_entity, path, (old_mtime, old_len))) = probe else {
+                    if this.read_with(cx, |_, _| ()).is_err() {
+                        break;
+                    }
+                    continue;
+                };
+
+                let meta: Option<(Option<SystemTime>, u64)> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        fs::metadata(&path)
+                            .ok()
+                            .map(|m| (m.modified().ok(), m.len()))
+                    })
+                    .await;
+
+                if let Some((new_mtime, new_len)) = meta
+                    && (new_mtime != old_mtime || new_len != old_len)
+                {
+                    let _ = this.update(cx, |app, cx| {
+                        if app.active_session() == Some(&tab_entity) {
+                            let _ = tab_entity.update(cx, |sess, cx| {
+                                sess.on_external_metadata(new_mtime, new_len, cx)
+                            });
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn save_config(&self) {
@@ -125,7 +217,9 @@ impl GmtextApp {
     }
 
     fn active_session(&self) -> Option<&Entity<TabSession>> {
-        self.active_tab.and_then(|ix| self.tabs.get(ix))
+        self.active_tab
+            .and_then(|ix| self.tabs.get(ix))
+            .map(|entry| &entry.session)
     }
 
     fn current_viewer_prefs(&self) -> ViewerPrefs {
@@ -161,35 +255,67 @@ impl GmtextApp {
         if let Some(existing_ix) = self
             .tabs
             .iter()
-            .position(|t| t.read(cx).document().path() == path)
+            .position(|t| t.session.read(cx).document().path() == path)
         {
             self.active_tab = Some(existing_ix);
             self.encoding_picker_open = false;
+            self.tab_context_menu = None;
             self.sync_sidebar_toc(cx);
             cx.notify();
             return;
         }
 
-        match Document::open(path) {
-            Ok(doc) => {
-                let prefs = self.current_viewer_prefs();
-                let session = cx.new(|cx| TabSession::new(doc, prefs, window, cx));
-                let sub = cx.subscribe(&session, Self::on_tab_event);
-                self._subs.push(sub);
-                self.tabs.push(session);
-                self.active_tab = Some(self.tabs.len() - 1);
-                self.encoding_picker_open = false;
+        let target = path.to_path_buf();
+        self.loading_path = Some(target.clone());
+        cx.notify();
 
-                self.config.push_recent_file(path.to_path_buf());
-                self.save_config();
-                self.sync_sidebar_toc(cx);
-                cx.notify();
-            }
-            Err(err) => {
-                let prefix = strings(self.config.locale).err_open_failed;
-                self.set_toast(format!("{prefix}: {err}"), true, cx);
-            }
-        }
+        let target_bg = target.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { Document::open(&target_bg) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.loading_path.as_ref() == Some(&target) {
+                    this.loading_path = None;
+                }
+                if let Some(existing_ix) = this
+                    .tabs
+                    .iter()
+                    .position(|t| t.session.read(cx).document().path() == target)
+                {
+                    this.active_tab = Some(existing_ix);
+                    this.encoding_picker_open = false;
+                    this.tab_context_menu = None;
+                    this.sync_sidebar_toc(cx);
+                    cx.notify();
+                    return;
+                }
+
+                match res {
+                    Ok(doc) => {
+                        let prefs = this.current_viewer_prefs();
+                        let session = cx.new(|cx| TabSession::new(doc, prefs, window, cx));
+                        let sub = cx.subscribe_in(&session, window, Self::on_tab_event);
+                        this.tabs.push(TabEntry { session, _sub: sub });
+                        this.active_tab = Some(this.tabs.len() - 1);
+                        this.encoding_picker_open = false;
+                        this.tab_context_menu = None;
+
+                        this.config.push_recent_file(target);
+                        this.save_config();
+                        this.sync_sidebar_toc(cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        let prefix = strings(this.config.locale).err_open_failed;
+                        this.set_toast(format!("{prefix}: {err}"), true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_folder_path(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
@@ -206,8 +332,10 @@ impl GmtextApp {
         if idx >= self.tabs.len() {
             return;
         }
+        // Dropping `TabEntry` automatically drops its subscription (`_sub`), preventing leaks.
         self.tabs.remove(idx);
         self.encoding_picker_open = false;
+        self.tab_context_menu = None;
         if self.tabs.is_empty() {
             self.active_tab = None;
         } else if let Some(active) = self.active_tab {
@@ -221,11 +349,34 @@ impl GmtextApp {
         cx.notify();
     }
 
+    fn close_other_tabs(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
+        if keep_idx >= self.tabs.len() {
+            return;
+        }
+        let kept = self.tabs.swap_remove(keep_idx);
+        self.tabs.clear();
+        self.tabs.push(kept);
+        self.active_tab = Some(0);
+        self.encoding_picker_open = false;
+        self.tab_context_menu = None;
+        self.sync_sidebar_toc(cx);
+        cx.notify();
+    }
+
+    fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        self.tabs.clear();
+        self.active_tab = None;
+        self.encoding_picker_open = false;
+        self.tab_context_menu = None;
+        self.sync_sidebar_toc(cx);
+        cx.notify();
+    }
+
     fn apply_preferences_to_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = self.current_viewer_prefs();
 
         for tab in &self.tabs {
-            tab.update(cx, |sess, cx| {
+            tab.session.update(cx, |sess, cx| {
                 sess.apply_preferences(prefs, window, cx);
             });
         }
@@ -303,7 +454,7 @@ impl GmtextApp {
             SidebarEvent::OpenFolderRequested => self.open_folder_dialog(window, cx),
             SidebarEvent::JumpToToc(item) => {
                 if let Some(tab) = self.active_session().cloned() {
-                    tab.update(cx, |sess, cx| sess.jump_to_toc(item, cx));
+                    tab.update(cx, |sess, cx| sess.jump_to_toc(item, window, cx));
                 }
             }
         }
@@ -313,13 +464,13 @@ impl GmtextApp {
         &mut self,
         _modal: &Entity<GotoLineModal>,
         ev: &GotoLineEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let GotoLineEvent::JumpToLine(line) = ev
             && let Some(tab) = self.active_session().cloned()
         {
-            tab.update(cx, |sess, cx| sess.jump_to_line(*line, cx));
+            tab.update(cx, |sess, cx| sess.jump_to_line(*line, window, cx));
         }
     }
 
@@ -333,13 +484,17 @@ impl GmtextApp {
         match ev {
             SettingsEvent::ConfigChanged(new_cfg) => {
                 let theme_changed = self.config.theme_mode != new_cfg.theme_mode
-                    || self.config.color_scheme != new_cfg.color_scheme;
+                    || self.config.color_scheme != new_cfg.color_scheme
+                    || self.config.mono_font_family != new_cfg.mono_font_family
+                    || self.config.ui_font_family != new_cfg.ui_font_family;
                 self.config = new_cfg.clone();
                 self.save_config();
                 if theme_changed {
                     apply_theme(
                         self.config.theme_mode,
                         self.config.color_scheme,
+                        self.config.mono_font_family.as_deref(),
+                        self.config.ui_font_family.as_deref(),
                         Some(window),
                         cx,
                     );
@@ -357,6 +512,8 @@ impl GmtextApp {
                 apply_theme(
                     self.config.theme_mode,
                     self.config.color_scheme,
+                    self.config.mono_font_family.as_deref(),
+                    self.config.ui_font_family.as_deref(),
                     Some(window),
                     cx,
                 );
@@ -370,13 +527,14 @@ impl GmtextApp {
 
     fn on_tab_event(
         &mut self,
-        tab: Entity<TabSession>,
+        tab: &Entity<TabSession>,
         ev: &TabSessionEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match ev {
             TabSessionEvent::TitleOrStatusChanged => {
-                if self.active_session() == Some(&tab) {
+                if self.active_session() == Some(tab) {
                     self.sync_sidebar_toc(cx);
                 }
                 cx.notify();
@@ -389,6 +547,9 @@ impl GmtextApp {
                     format!("{} ({chars})", s.status_copied_chars)
                 };
                 self.set_toast(msg, *capped, cx);
+            }
+            TabSessionEvent::OpenLocalFile(path) => {
+                self.open_file_path(path, window, cx);
             }
         }
     }
@@ -457,6 +618,10 @@ impl GmtextApp {
     }
 
     fn act_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.settings_modal.read(cx).is_visible() {
             self.settings_modal.update(cx, |sm, cx| sm.close(cx));
             return;
@@ -573,6 +738,8 @@ impl GmtextApp {
         apply_theme(
             self.config.theme_mode,
             self.config.color_scheme,
+            self.config.mono_font_family.as_deref(),
+            self.config.ui_font_family.as_deref(),
             Some(window),
             cx,
         );
@@ -920,6 +1087,9 @@ impl Render for GmtextApp {
                 doc.encoding(),
                 doc.is_indexing_complete(),
                 doc.indexing_progress(),
+                sess.is_wrap_capped(cx),
+                sess.is_auto_reload(),
+                sess.is_externally_modified(),
             )
         });
 
@@ -948,6 +1118,7 @@ impl Render for GmtextApp {
                 .on_click(cx.listener(|this, ix, _, cx| {
                     this.active_tab = Some(*ix);
                     this.encoding_picker_open = false;
+                    this.tab_context_menu = None;
                     this.sync_sidebar_toc(cx);
                     cx.notify();
                 }))
@@ -964,17 +1135,33 @@ impl Render for GmtextApp {
                     ),
                 );
 
-            for (ix, tab_entity) in self.tabs.iter().enumerate() {
-                let name: SharedString = tab_entity
-                    .read(cx)
-                    .document()
-                    .file_name()
-                    .to_string()
-                    .into();
-                let is_md = tab_entity.read(cx).document().is_markdown();
+            for (ix, tab_entry) in self.tabs.iter().enumerate() {
+                let doc = tab_entry.session.read(cx).document();
+                let name: SharedString = doc.file_name().to_string().into();
+                let full_path_tip: SharedString = doc.path().display().to_string().into();
+                let is_md = doc.is_markdown();
                 let e_close = app_entity.clone();
+                let e_mid = app_entity.clone();
+                let e_right = app_entity.clone();
                 bar = bar.child(
                     Tab::new()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(full_path_tip.clone()).build(window, cx)
+                        })
+                        .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                            cx.stop_propagation();
+                            e_mid.update(cx, |this, cx| {
+                                this.close_tab_at(ix, cx);
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let pos = ev.position;
+                            e_right.update(cx, |this, cx| {
+                                this.tab_context_menu = Some((ix, pos));
+                                cx.notify();
+                            });
+                        })
                         .prefix(
                             div()
                                 .pl_2()
@@ -1036,6 +1223,15 @@ impl Render for GmtextApp {
                 .size_full()
                 .child(
                     h_resizable("main-layout")
+                        .on_resize(cx.listener(|this, state: &Entity<ResizableState>, _, cx| {
+                            if let Some(&w) = state.read(cx).sizes().first() {
+                                let new_w = f32::from(w).clamp(160.0, 520.0);
+                                if (new_w - this.config.sidebar_width).abs() >= 1.0 {
+                                    this.config.sidebar_width = new_w;
+                                    this.save_config();
+                                }
+                            }
+                        }))
                         .child(
                             resizable_panel()
                                 .size(px(self.config.sidebar_width))
@@ -1053,7 +1249,19 @@ impl Render for GmtextApp {
         let mut status_bar = StatusBar::new();
         let active_encoding = active_meta.map(|m| m.4);
 
-        if let Some((mode, line, total_lines, file_size, enc, indexed_ok, progress)) = active_meta {
+        if let Some((
+            mode,
+            line,
+            total_lines,
+            file_size,
+            enc,
+            indexed_ok,
+            progress,
+            wrap_capped,
+            auto_reload,
+            externally_modified,
+        )) = active_meta
+        {
             let pos_text = format!(
                 "{} {} / {} {}",
                 s.status_line_col,
@@ -1076,6 +1284,26 @@ impl Render for GmtextApp {
             if !indexed_ok {
                 status_bar =
                     status_bar.left(format!("{}: {:.0}%", s.indexing_label, progress * 100.0));
+            }
+            if self.loading_path.is_some() {
+                status_bar = status_bar.left(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.primary)
+                        .child(s.status_loading_file),
+                );
+            }
+            if externally_modified {
+                status_bar = status_bar.left(
+                    Button::new("sb-ext-modified")
+                        .xsmall()
+                        .outline()
+                        .icon(LucideIcon::RefreshCw)
+                        .label(s.status_file_changed)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.act_reload(&ReloadFile, window, cx);
+                        })),
+                );
             }
             if let Some((toast, is_err, _)) = &self.toast_message {
                 status_bar = status_bar.left(
@@ -1102,6 +1330,26 @@ impl Render for GmtextApp {
                         .child(format_bytes(file_size)),
                 )
                 .right(
+                    Button::new("sb-tail")
+                        .xsmall()
+                        .with_variant(if auto_reload {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .label(if auto_reload {
+                            s.status_tail_on
+                        } else {
+                            s.status_tail_off
+                        })
+                        .tooltip(s.status_tail_tip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(tab) = this.active_session().cloned() {
+                                tab.update(cx, |sess, cx| sess.toggle_auto_reload(cx));
+                            }
+                        })),
+                )
+                .right(
                     Button::new("sb-encoding")
                         .xsmall()
                         .with_variant(if self.encoding_picker_open {
@@ -1120,7 +1368,9 @@ impl Render for GmtextApp {
                     Button::new("sb-wrap")
                         .xsmall()
                         .ghost()
-                        .label(if self.config.word_wrap {
+                        .label(if wrap_capped {
+                            s.status_wrap_capped
+                        } else if self.config.word_wrap {
                             s.status_wrap_on
                         } else {
                             s.status_wrap_off
@@ -1149,12 +1399,13 @@ impl Render for GmtextApp {
                         .child(mode_label),
                 );
         } else {
-            status_bar = status_bar.left(
-                div()
-                    .px_1p5()
-                    .text_color(colors.muted_foreground)
-                    .child(s.status_ready),
-            );
+            status_bar = status_bar.left(div().px_1p5().text_color(colors.muted_foreground).child(
+                if self.loading_path.is_some() {
+                    s.status_loading_file
+                } else {
+                    s.status_ready
+                },
+            ));
             if let Some((toast, is_err, _)) = &self.toast_message {
                 status_bar = status_bar.left(
                     div()
@@ -1181,9 +1432,15 @@ impl Render for GmtextApp {
 
         let show_goto = self.goto_modal.read(cx).is_visible();
         let show_settings = self.settings_modal.read(cx).is_visible();
+        let tab_ctx_menu = self.tab_context_menu.and_then(|(ix, pos)| {
+            self.tabs
+                .get(ix)
+                .map(|t| (ix, pos, t.session.read(cx).document().path().to_path_buf()))
+        });
 
         div()
             .id("gmtext-root")
+            .role(gpui::Role::Application)
             .track_focus(&self.focus_handle)
             .key_context("GmtextApp")
             .size_full()
@@ -1323,6 +1580,133 @@ impl Render for GmtextApp {
                     .when(show_settings, |d| d.child(self.settings_modal.clone())),
             )
             .child(status_bar)
+            .when_some(tab_ctx_menu, |d, (tab_ix, pos, path)| {
+                let path_str = path.display().to_string();
+                let parent_dir = path.parent().map(PathBuf::from);
+                d.child(
+                    div()
+                        .id("tab-context-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.tab_context_menu = None;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.tab_context_menu = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .id("tab-context-card")
+                                .absolute()
+                                .left(pos.x)
+                                .top(pos.y)
+                                .w(px(196.0))
+                                .p_1()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.popover)
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .id("ctx-tab-close")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.close_tab_at(tab_ix, cx);
+                                        }))
+                                        .child(s.close_tab),
+                                )
+                                .child(
+                                    div()
+                                        .id("ctx-tab-close-others")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.close_other_tabs(tab_ix, cx);
+                                        }))
+                                        .child(s.tab_close_others),
+                                )
+                                .child(
+                                    div()
+                                        .id("ctx-tab-close-all")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_all_tabs(cx);
+                                        }))
+                                        .child(s.tab_close_all),
+                                )
+                                .child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                                .child(
+                                    div()
+                                        .id("ctx-tab-copy-path")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                path_str.clone(),
+                                            ));
+                                            this.tab_context_menu = None;
+                                            this.set_toast(
+                                                strings(this.config.locale).copied,
+                                                false,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(s.tab_copy_path),
+                                )
+                                .child(
+                                    div()
+                                        .id("ctx-tab-reveal")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(dir) = &parent_dir {
+                                                let _ = open::that(dir);
+                                            }
+                                            this.tab_context_menu = None;
+                                            cx.notify();
+                                        }))
+                                        .child(s.tab_reveal_in_explorer),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

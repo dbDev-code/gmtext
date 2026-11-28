@@ -11,7 +11,7 @@ pub use document::{
     DecodedLine, Document, IN_MEMORY_THRESHOLD, MAX_COPY_BYTES, MAX_DISPLAY_LINE_BYTES,
     is_markdown_path,
 };
-pub use encoding::TextEncoding;
+pub use encoding::{TextEncoding, floor_char_boundary, is_likely_binary};
 pub use highlighter::{LineSpan, ViewportHighlighter, highlight_code_block};
 pub use line_index::{CHECKPOINT_STRIDE, SparseLineIndex};
 pub use search::{MAX_CACHED_MATCHES, SearchJob, SearchMatch, SearchOptions, SearchSnapshot};

@@ -2,7 +2,7 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement, Render, Styled, Window, div, px,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -77,7 +77,7 @@ impl GotoLineModal {
         self.locale = locale;
         let placeholder = strings(locale).goto_line_placeholder;
         self.input_state.update(cx, |state, cx| {
-            *state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_placeholder(placeholder, window, cx);
         });
         cx.notify();
     }
@@ -135,6 +135,7 @@ impl Render for GotoLineModal {
             .child(
                 div()
                     .id("goto-line-card")
+                    .role(gpui::Role::Dialog)
                     .w(px(380.0))
                     .p_3()
                     .rounded_lg()

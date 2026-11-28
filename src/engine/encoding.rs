@@ -177,6 +177,34 @@ fn sniff_bomless_utf16(probe: &[u8]) -> Option<TextEncoding> {
     None
 }
 
+/// Heuristically detects whether a leading byte sample is binary (non-text) data.
+pub fn is_likely_binary(sample: &[u8]) -> bool {
+    let probe = &sample[..sample.len().min(8192)];
+    if probe.is_empty() {
+        return false;
+    }
+    if probe.starts_with(&[0xEF, 0xBB, 0xBF])
+        || probe.starts_with(&[0xFF, 0xFE])
+        || probe.starts_with(&[0xFE, 0xFF])
+    {
+        return false;
+    }
+    if sniff_bomless_utf16(probe).is_some() {
+        return false;
+    }
+    if probe.contains(&0) {
+        return true;
+    }
+    let ctrl_count = probe
+        .iter()
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x1B))
+        .count();
+    if ctrl_count * 10 > probe.len() {
+        return true;
+    }
+    false
+}
+
 /// Decodes a single line byte slice into UTF-8 text.
 ///
 /// For valid UTF-8, returns `Cow::Borrowed` with zero allocation.
@@ -273,5 +301,21 @@ mod tests {
         let be: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
         assert_eq!(decode_line(&le, TextEncoding::Utf16Le), text);
         assert_eq!(decode_line(&be, TextEncoding::Utf16Be), text);
+    }
+
+    #[test]
+    fn detects_binary_vs_text_samples() {
+        assert!(!is_likely_binary(b""));
+        assert!(!is_likely_binary("你好世界\nHello world\t!\n".as_bytes()));
+        assert!(!is_likely_binary(b"\xFF\xFEh\x00i\x00"));
+        let (gbk, _, _) = GB18030.encode("中文文本测试内容，不是二进制文件。");
+        assert!(!is_likely_binary(&gbk));
+
+        // PNG / ELF / ZIP-like headers with NUL or control bytes
+        assert!(is_likely_binary(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"));
+        assert!(is_likely_binary(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00"));
+        let mut ctrl = vec![0x01u8; 64];
+        ctrl.extend_from_slice(b"abc");
+        assert!(is_likely_binary(&ctrl));
     }
 }

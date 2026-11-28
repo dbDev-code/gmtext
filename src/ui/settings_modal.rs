@@ -9,9 +9,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -53,6 +53,7 @@ pub struct SettingsModal {
     config: AppConfig,
     config_path: PathBuf,
     feedback: Option<SharedString>,
+    confirm_reset: bool,
 }
 
 impl SettingsModal {
@@ -63,6 +64,7 @@ impl SettingsModal {
             config,
             config_path,
             feedback: None,
+            confirm_reset: false,
         }
     }
 
@@ -73,6 +75,7 @@ impl SettingsModal {
     pub fn open(&mut self, config: AppConfig, cx: &mut Context<Self>) {
         self.config = config;
         self.feedback = None;
+        self.confirm_reset = false;
         self.visible = true;
         cx.notify();
     }
@@ -81,6 +84,7 @@ impl SettingsModal {
         if self.visible {
             self.visible = false;
             self.feedback = None;
+            self.confirm_reset = false;
             cx.emit(SettingsEvent::Closed);
             cx.notify();
         }
@@ -94,6 +98,7 @@ impl SettingsModal {
     fn emit_change(&mut self, cx: &mut Context<Self>) {
         self.config.sanitize();
         self.feedback = None;
+        self.confirm_reset = false;
         cx.emit(SettingsEvent::ConfigChanged(self.config.clone()));
         cx.notify();
     }
@@ -153,9 +158,11 @@ impl Render for SettingsModal {
             .child(
                 div()
                     .id("settings-modal-card")
+                    .role(gpui::Role::Dialog)
                     .w(px(740.0))
                     .h(px(530.0))
-                    .max_w(px(780.0))
+                    .max_w(relative(0.92))
+                    .max_h(relative(0.90))
                     .rounded_xl()
                     .border_1()
                     .border_color(colors.border)
@@ -247,6 +254,7 @@ impl Render for SettingsModal {
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.section = sec;
                                                     this.feedback = None;
+                                                    this.confirm_reset = false;
                                                     cx.notify();
                                                 }))
                                                 .flex()
@@ -554,6 +562,37 @@ impl SettingsModal {
                     this.emit_change(cx);
                 }),
             ))
+            // Monospace font family
+            .child(setting_row(
+                s.settings_mono_font,
+                s.settings_mono_font_desc,
+                &colors,
+                {
+                    let presets: &[(&str, Option<&str>)] = &[
+                        (s.settings_font_system_default, None),
+                        ("Consolas", Some("Consolas")),
+                        ("Cascadia Code", Some("Cascadia Code")),
+                        ("JetBrains Mono", Some("JetBrains Mono")),
+                        ("Fira Code", Some("Fira Code")),
+                        ("Sarasa Mono SC", Some("Sarasa Mono SC")),
+                    ];
+                    div().flex().flex_wrap().items_center().gap_1p5().children(
+                        presets.iter().enumerate().map(|(ix, &(label, val))| {
+                            let active = self.config.mono_font_family.as_deref() == val;
+                            let val_owned = val.map(ToOwned::to_owned);
+                            Button::new(("set-mono-font", ix))
+                                .small()
+                                .when(active, |b| b.primary())
+                                .when(!active, |b| b.outline())
+                                .label(label.to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.config.mono_font_family = val_owned.clone();
+                                    this.emit_change(cx);
+                                }))
+                        }),
+                    )
+                },
+            ))
             // Line Numbers
             .child(setting_inline_switch(
                 "set-line-numbers",
@@ -750,16 +789,51 @@ impl SettingsModal {
                     )
                     .child(
                         div()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(colors.border)
-                            .bg(colors.muted.opacity(0.35))
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .text_color(colors.muted_foreground)
-                            .child(self.config_path.display().to_string()),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.muted.opacity(0.35))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_size(px(11.5))
+                                    .text_color(colors.muted_foreground)
+                                    .truncate()
+                                    .child(self.config_path.display().to_string()),
+                            )
+                            .child(
+                                Button::new("set-copy-cfg-path")
+                                    .small()
+                                    .outline()
+                                    .icon(LucideIcon::Copy)
+                                    .tooltip(s.settings_copy_path)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let p = this.config_path.display().to_string();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(p));
+                                        this.feedback =
+                                            Some(strings(this.config.locale).copied.into());
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("set-open-cfg-dir")
+                                    .small()
+                                    .outline()
+                                    .icon(LucideIcon::FolderOpen)
+                                    .tooltip(s.settings_open_config_dir)
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        if let Some(parent) = this.config_path.parent() {
+                                            let _ = open::that(parent);
+                                        }
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -789,8 +863,18 @@ impl SettingsModal {
                                     .small()
                                     .danger()
                                     .icon(LucideIcon::RotateCcw)
-                                    .label(s.settings_reset_defaults)
+                                    .label(if self.confirm_reset {
+                                        s.settings_confirm_reset
+                                    } else {
+                                        s.settings_reset_defaults
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.confirm_reset {
+                                            this.confirm_reset = true;
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.confirm_reset = false;
                                         this.config.reset_defaults();
                                         this.feedback = Some(
                                             strings(this.config.locale).settings_reset_done.into(),

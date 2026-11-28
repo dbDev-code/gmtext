@@ -20,6 +20,7 @@ pub fn parse_markdown(text: &str, base_dir: Option<&Path>) -> MarkdownDoc {
     let mut parser = Parser::new_ext(text, options).into_offset_iter();
     let mut blocks = Vec::new();
     let mut toc = Vec::new();
+    let mut extra_blocks = Vec::new();
 
     while let Some((event, range)) = parser.next() {
         if let Some(block) = parse_top_event(
@@ -30,14 +31,19 @@ pub fn parse_markdown(text: &str, base_dir: Option<&Path>) -> MarkdownDoc {
             base_dir,
             blocks.len(),
             &mut toc,
+            &mut extra_blocks,
         ) {
             blocks.push(block);
+            if !extra_blocks.is_empty() {
+                blocks.append(&mut extra_blocks);
+            }
         }
     }
 
     MarkdownDoc { blocks, toc }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_top_event<'a, I>(
     event: Event<'a>,
     range: Range<usize>,
@@ -46,6 +52,7 @@ fn parse_top_event<'a, I>(
     base_dir: Option<&Path>,
     current_block_idx: usize,
     toc: &mut Vec<TocItem>,
+    extra_blocks: &mut Vec<MdBlock>,
 ) -> Option<MdBlock>
 where
     I: Iterator<Item = (Event<'a>, Range<usize>)>,
@@ -89,7 +96,7 @@ where
             let mut end_byte = range.end;
             let mut spans = Vec::new();
             let mut style = InlineStyle::default();
-            let mut standalone_image: Option<(String, String)> = None;
+            let mut images: Vec<(String, String)> = Vec::new();
             let mut saw_non_image_content = false;
 
             while let Some((ev, r)) = parser.next() {
@@ -107,22 +114,23 @@ where
                                 _ => {}
                             }
                         }
-                        if !saw_non_image_content && standalone_image.is_none() {
-                            standalone_image = Some((alt.clone(), url.clone()));
-                        } else {
-                            saw_non_image_content = true;
-                            push_span(
-                                &mut spans,
-                                if alt.is_empty() {
-                                    url.clone()
-                                } else {
-                                    format!("[Image: {alt}]")
-                                },
-                                &InlineStyle {
-                                    link_url: Some(url),
-                                    ..style.clone()
-                                },
-                            );
+                        images.push((alt.clone(), url.clone()));
+                        if resolve_local_image(&url, base_dir).is_none() {
+                            // Keep external/missing inline images as clickable labels in mixed paragraphs.
+                            if images.len() > 1 || saw_non_image_content {
+                                push_span(
+                                    &mut spans,
+                                    if alt.is_empty() {
+                                        url.clone()
+                                    } else {
+                                        format!("[Image: {alt}]")
+                                    },
+                                    &InlineStyle {
+                                        link_url: Some(url),
+                                        ..style.clone()
+                                    },
+                                );
+                            }
                         }
                     }
                     other => {
@@ -138,7 +146,8 @@ where
             let end_line = byte_to_line(line_starts, end_byte.saturating_sub(1)) + 1;
             let source_lines = start_line..end_line.max(start_line + 1);
 
-            if !saw_non_image_content && let Some((alt, url)) = standalone_image {
+            if !saw_non_image_content && images.len() == 1 {
+                let (alt, url) = images.remove(0);
                 let resolved_path = resolve_local_image(&url, base_dir);
                 return Some(MdBlock::Image {
                     alt,
@@ -148,10 +157,17 @@ where
                 });
             }
 
-            if let Some((alt, url)) = standalone_image {
-                spans.insert(
-                    0,
-                    MdSpan {
+            // Mixed paragraph with local images (or multi-image gallery): append resolved images cleanly.
+            for (alt, url) in images {
+                if let Some(resolved) = resolve_local_image(&url, base_dir) {
+                    extra_blocks.push(MdBlock::Image {
+                        alt,
+                        url,
+                        resolved_path: Some(resolved),
+                        source_lines: source_lines.clone(),
+                    });
+                } else if !saw_non_image_content || spans.is_empty() {
+                    spans.push(MdSpan {
                         text: if alt.is_empty() {
                             "[Image] ".to_string()
                         } else {
@@ -162,8 +178,8 @@ where
                         strikethrough: false,
                         code: false,
                         link_url: Some(url),
-                    },
-                );
+                    });
+                }
             }
 
             Some(MdBlock::Paragraph {
@@ -217,6 +233,7 @@ where
             let mut end_byte = range.end;
             let mut inner_blocks = Vec::new();
             let mut dummy_toc = Vec::new();
+            let mut dummy_extra = Vec::new();
             while let Some((ev, r)) = parser.next() {
                 end_byte = end_byte.max(r.end);
                 match ev {
@@ -230,8 +247,10 @@ where
                             base_dir,
                             current_block_idx,
                             &mut dummy_toc,
+                            &mut dummy_extra,
                         ) {
                             inner_blocks.push(b);
+                            inner_blocks.append(&mut dummy_extra);
                         }
                     }
                 }
@@ -393,6 +412,7 @@ where
                         Event::Start(Tag::CodeBlock(_))
                         | Event::Start(Tag::BlockQuote(_))
                         | Event::Start(Tag::Table(_)) => {
+                            let mut child_extra = Vec::new();
                             if let Some(b) = parse_top_event(
                                 iev,
                                 ir,
@@ -401,8 +421,10 @@ where
                                 base_dir,
                                 0,
                                 &mut dummy_toc,
+                                &mut child_extra,
                             ) {
                                 children.push(b);
+                                children.append(&mut child_extra);
                             }
                         }
                         Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {
@@ -526,6 +548,58 @@ fn byte_to_line(line_starts: &[usize], byte_offset: usize) -> usize {
     }
 }
 
+/// Normalized GitHub-style heading anchor slug (used for `#section` in-document links).
+pub fn normalize_heading_slug(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut prev_dash = false;
+    for ch in title.trim().chars() {
+        let lower = ch.to_lowercase();
+        for lc in lower {
+            if lc.is_alphanumeric() || lc == '_' {
+                out.push(lc);
+                prev_dash = false;
+            } else if (lc.is_whitespace() || lc == '-') && !out.is_empty() && !prev_dash {
+                out.push('-');
+                prev_dash = true;
+            }
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Decodes `%XX` UTF-8 percent-escapes in local Markdown links or image paths.
+pub fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+#[inline]
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Resolves a Markdown image URL to an existing local file path if applicable.
 pub fn resolve_local_image(url: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let trimmed = url.trim();
@@ -537,13 +611,14 @@ pub fn resolve_local_image(url: &str, base_dir: Option<&Path>) -> Option<PathBuf
         return None;
     }
 
-    let stripped = trimmed
+    let decoded = percent_decode(trimmed);
+    let stripped = decoded
         .strip_prefix("file:///")
-        .or_else(|| trimmed.strip_prefix("file://"));
+        .or_else(|| decoded.strip_prefix("file://"));
     let candidate = if let Some(rest) = stripped {
         PathBuf::from(rest)
     } else {
-        let p = Path::new(trimmed);
+        let p = Path::new(&decoded);
         if p.is_absolute() {
             p.to_path_buf()
         } else if let Some(dir) = base_dir {
@@ -554,6 +629,40 @@ pub fn resolve_local_image(url: &str, base_dir: Option<&Path>) -> Option<PathBuf
     };
 
     candidate.exists().then_some(candidate)
+}
+
+/// Resolves a relative or local `.md`/text file link against `base_dir`.
+pub fn resolve_local_file_link(url: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("mailto:")
+    {
+        return None;
+    }
+    // Strip optional `#fragment` anchor before checking local file path.
+    let path_part = trimmed.split('#').next().unwrap_or(trimmed);
+    if path_part.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(path_part);
+    let stripped = decoded
+        .strip_prefix("file:///")
+        .or_else(|| decoded.strip_prefix("file://"));
+    let candidate = if let Some(rest) = stripped {
+        PathBuf::from(rest)
+    } else {
+        let p = Path::new(&decoded);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            let dir = base_dir?;
+            dir.join(p)
+        }
+    };
+    candidate.is_file().then_some(candidate)
 }
 
 #[cfg(test)]
@@ -621,5 +730,22 @@ fn hi() {}
             other => panic!("expected Image block, got {:?}", other),
         }
         assert!(matches!(doc.blocks[8], MdBlock::ThematicBreak { .. }));
+    }
+
+    #[test]
+    fn percent_decodes_local_images_and_normalizes_slugs() {
+        let dir = tempdir().unwrap();
+        let img = dir.path().join("my diagram 1.png");
+        std::fs::write(&img, b"png").unwrap();
+
+        assert_eq!(
+            resolve_local_image("./my%20diagram%201.png", Some(dir.path())),
+            Some(img)
+        );
+        assert_eq!(
+            normalize_heading_slug("Hello, World! 2.0"),
+            "hello-world-20"
+        );
+        assert_eq!(normalize_heading_slug("一、快速开始"), "一快速开始");
     }
 }

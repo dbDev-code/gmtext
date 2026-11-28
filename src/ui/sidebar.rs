@@ -1,8 +1,8 @@
 //! Collapsible left sidebar with two tabs:
-//! 1. **Files**: lazy-loaded directory tree (`gpui_component::tree::Tree`).
+//! 1. **Files**: async-cached lazy directory tree (`gpui_component::tree::Tree`).
 //! 2. **Outline (TOC)**: Markdown headings outline with click-to-jump.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,11 +15,14 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::list::ListItem;
+use gpui_component::scroll::ScrollbarHandle as _;
 use gpui_component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, strings};
 use crate::markdown::TocItem;
+
+const PLACEHOLDER_PREFIX: &str = "__placeholder__:";
 
 /// Active sidebar panel mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,12 +42,22 @@ pub enum SidebarEvent {
 
 impl gpui::EventEmitter<SidebarEvent> for Sidebar {}
 
+#[derive(Debug, Clone)]
+struct DirEntryMeta {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    has_children: bool,
+}
+
 /// Left sidebar entity hosting the file tree and Markdown outline.
 pub struct Sidebar {
     active_tab: SidebarTab,
     root_folder: Option<PathBuf>,
     tree_state: Entity<TreeState>,
-    loaded_dirs: HashSet<PathBuf>,
+    expanded_dirs: HashSet<PathBuf>,
+    dir_cache: HashMap<PathBuf, Vec<DirEntryMeta>>,
+    folder_generation: u64,
     toc: Vec<TocItem>,
     is_markdown: bool,
     locale: Locale,
@@ -60,7 +73,9 @@ impl Sidebar {
             active_tab: SidebarTab::Files,
             root_folder: None,
             tree_state,
-            loaded_dirs: HashSet::new(),
+            expanded_dirs: HashSet::new(),
+            dir_cache: HashMap::new(),
+            folder_generation: 0,
             toc: Vec::new(),
             is_markdown: false,
             locale,
@@ -90,28 +105,118 @@ impl Sidebar {
     }
 
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.folder_generation = self.folder_generation.wrapping_add(1);
+        let expected_gen = self.folder_generation;
         self.root_folder = Some(folder.clone());
-        self.loaded_dirs.clear();
-        let items = read_dir_items(&folder, 1, &mut self.loaded_dirs);
-        self.tree_state.update(cx, |state, cx| {
-            state.set_items(items, cx);
-        });
+        self.expanded_dirs.clear();
+        self.expanded_dirs.insert(folder.clone());
+        self.dir_cache.clear();
         self.active_tab = SidebarTab::Files;
+
+        let target = folder.clone();
+        cx.spawn(async move |this, cx| {
+            let root_entries = cx
+                .background_executor()
+                .spawn(async move { scan_dir_entries(&target) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.folder_generation != expected_gen {
+                    return;
+                }
+                this.dir_cache.insert(folder, root_entries);
+                this.rebuild_tree_preserving_scroll(cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
-    fn on_tree_event(&mut self, _tree: Entity<TreeState>, ev: &TreeEvent, cx: &mut Context<Self>) {
-        if let TreeEvent::Expanded(id) = ev {
-            let dir_path = PathBuf::from(id.as_ref());
-            if dir_path.is_dir() && !self.loaded_dirs.contains(&dir_path) {
-                self.loaded_dirs.insert(dir_path.clone());
-                // Rebuild items starting from root_folder preserving expanded directories.
-                if let Some(root) = &self.root_folder.clone() {
-                    let items = rebuild_tree_with_loaded(root, &self.loaded_dirs);
-                    self.tree_state.update(cx, |state, cx| {
-                        state.set_items(items, cx);
-                    });
+    pub fn refresh_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root_folder.clone() else {
+            return;
+        };
+        self.folder_generation = self.folder_generation.wrapping_add(1);
+        let expected_gen = self.folder_generation;
+        self.dir_cache.clear();
+        let dirs_to_reload: Vec<PathBuf> = std::iter::once(root.clone())
+            .chain(self.expanded_dirs.iter().cloned())
+            .collect();
+
+        cx.spawn(async move |this, cx| {
+            let scanned = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut map = HashMap::with_capacity(dirs_to_reload.len());
+                    for dir in dirs_to_reload {
+                        if dir.is_dir() {
+                            map.insert(dir.clone(), scan_dir_entries(&dir));
+                        }
+                    }
+                    map
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.folder_generation != expected_gen {
+                    return;
                 }
+                this.dir_cache.extend(scanned);
+                this.rebuild_tree_preserving_scroll(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn rebuild_tree_preserving_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = &self.root_folder else {
+            return;
+        };
+        let items = build_tree_items(root, &self.dir_cache, &self.expanded_dirs);
+        self.tree_state.update(cx, |state, cx| {
+            let prev_offset = state.scroll_handle().offset();
+            state.set_items(items, cx);
+            state.scroll_handle().set_offset(prev_offset);
+        });
+    }
+
+    fn on_tree_event(&mut self, _tree: Entity<TreeState>, ev: &TreeEvent, cx: &mut Context<Self>) {
+        match ev {
+            TreeEvent::Expanded(id) => {
+                if id.as_ref().starts_with(PLACEHOLDER_PREFIX) {
+                    return;
+                }
+                let dir_path = PathBuf::from(id.as_ref());
+                if !dir_path.is_dir() {
+                    return;
+                }
+                self.expanded_dirs.insert(dir_path.clone());
+                if self.dir_cache.contains_key(&dir_path) {
+                    self.rebuild_tree_preserving_scroll(cx);
+                    return;
+                }
+                let expected_gen = self.folder_generation;
+                let scan_target = dir_path.clone();
+                cx.spawn(async move |this, cx| {
+                    let entries = cx
+                        .background_executor()
+                        .spawn(async move { scan_dir_entries(&scan_target) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.folder_generation != expected_gen {
+                            return;
+                        }
+                        this.dir_cache.insert(dir_path, entries);
+                        this.rebuild_tree_preserving_scroll(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            TreeEvent::Collapsed(id) => {
+                let dir_path = PathBuf::from(id.as_ref());
+                self.expanded_dirs.remove(&dir_path);
             }
         }
     }
@@ -124,6 +229,8 @@ impl Render for Sidebar {
         let sidebar_entity = cx.entity().clone();
 
         div()
+            .id("gmtext-sidebar")
+            .role(gpui::Role::Region)
             .size_full()
             .bg(colors.sidebar)
             .text_color(colors.sidebar_foreground)
@@ -192,17 +299,38 @@ impl Render for Sidebar {
                                 .child(
                                     div()
                                         .px_3()
-                                        .py_1p5()
-                                        .text_size(px(11.5))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(colors.muted_foreground)
-                                        .truncate()
-                                        .child(folder_name),
+                                        .py_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(11.5))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.muted_foreground)
+                                                .truncate()
+                                                .child(folder_name),
+                                        )
+                                        .child(
+                                            Button::new("sidebar-refresh-folder")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(LucideIcon::RefreshCw)
+                                                .tooltip(s.sidebar_refresh)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.refresh_folder(cx);
+                                                })),
+                                        ),
                                 )
                                 .child(div().flex_1().min_h_0().child(tree(
                                     &self.tree_state,
                                     move |ix, entry: &TreeEntry, selected, _window, cx| {
-                                        let path = PathBuf::from(entry.item().id.as_ref());
+                                        let raw_id = entry.item().id.as_ref();
+                                        let is_placeholder = raw_id.starts_with(PLACEHOLDER_PREFIX);
+                                        let path = PathBuf::from(raw_id);
                                         let is_dir = entry.is_folder();
                                         let depth = entry.depth();
                                         let label = entry.item().label.clone();
@@ -246,7 +374,7 @@ impl Render for Sidebar {
                                                     ),
                                             );
 
-                                        if !is_dir {
+                                        if !is_dir && !is_placeholder {
                                             item.on_click(move |_, _, cx| {
                                                 let p = path.clone();
                                                 sidebar_entity.update(cx, |_, cx| {
@@ -361,8 +489,7 @@ fn should_skip_dir(name: &str) -> bool {
     )
 }
 
-fn read_dir_items(dir: &Path, depth_budget: usize, loaded: &mut HashSet<PathBuf>) -> Vec<TreeItem> {
-    loaded.insert(dir.to_path_buf());
+fn scan_dir_entries(dir: &Path) -> Vec<DirEntryMeta> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -375,83 +502,66 @@ fn read_dir_items(dir: &Path, depth_budget: usize, loaded: &mut HashSet<PathBuf>
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             if !should_skip_dir(&name) {
-                dirs.push((name, path));
+                let has_children = fs::read_dir(&path)
+                    .map(|mut rd| rd.next().is_some())
+                    .unwrap_or(false);
+                dirs.push(DirEntryMeta {
+                    name,
+                    path,
+                    is_dir: true,
+                    has_children,
+                });
             }
         } else {
-            files.push((name, path));
+            files.push(DirEntryMeta {
+                name,
+                path,
+                is_dir: false,
+                has_children: false,
+            });
         }
     }
 
-    dirs.sort_by_key(|a| a.0.to_lowercase());
-    files.sort_by_key(|a| a.0.to_lowercase());
+    dirs.sort_by_key(|a| a.name.to_lowercase());
+    files.sort_by_key(|a| a.name.to_lowercase());
+    dirs.extend(files);
+    dirs
+}
 
-    let mut out = Vec::with_capacity(dirs.len() + files.len());
-    for (name, path) in dirs {
-        let mut item = TreeItem::new(path.to_string_lossy().to_string(), name);
-        if depth_budget > 0 {
-            let children = read_dir_items(&path, depth_budget - 1, loaded);
-            item = item.children(children);
-        } else {
-            // Check if directory has at least one child so Tree shows an expand chevron.
-            if let Ok(mut rd) = fs::read_dir(&path)
-                && rd.next().is_some()
-            {
+fn build_tree_items(
+    dir: &Path,
+    cache: &HashMap<PathBuf, Vec<DirEntryMeta>>,
+    expanded: &HashSet<PathBuf>,
+) -> Vec<TreeItem> {
+    let Some(entries) = cache.get(dir) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut item = TreeItem::new(entry.path.to_string_lossy().to_string(), entry.name.clone());
+        if entry.is_dir {
+            if let Some(children) = cache.get(&entry.path) {
+                let child_items = build_tree_items(&entry.path, cache, expanded);
+                if expanded.contains(&entry.path) {
+                    item = item.expanded(true);
+                }
+                if !children.is_empty() {
+                    item = item.children(child_items);
+                } else if entry.has_children {
+                    item = item.child(TreeItem::new(
+                        format!("{PLACEHOLDER_PREFIX}{}", entry.path.display()),
+                        "...",
+                    ));
+                }
+            } else if entry.has_children {
                 item = item.child(TreeItem::new(
-                    format!("__placeholder__:{}", path.display()),
+                    format!("{PLACEHOLDER_PREFIX}{}", entry.path.display()),
                     "...",
                 ));
             }
         }
         out.push(item);
-    }
-
-    for (name, path) in files {
-        out.push(TreeItem::new(path.to_string_lossy().to_string(), name));
-    }
-
-    out
-}
-
-fn rebuild_tree_with_loaded(dir: &Path, loaded: &HashSet<PathBuf>) -> Vec<TreeItem> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            if !should_skip_dir(&name) {
-                dirs.push((name, path));
-            }
-        } else {
-            files.push((name, path));
-        }
-    }
-    dirs.sort_by_key(|a| a.0.to_lowercase());
-    files.sort_by_key(|a| a.0.to_lowercase());
-
-    let mut out = Vec::with_capacity(dirs.len() + files.len());
-    for (name, path) in dirs {
-        let mut item = TreeItem::new(path.to_string_lossy().to_string(), name);
-        if loaded.contains(&path) {
-            item = item.expanded(true);
-            item = item.children(rebuild_tree_with_loaded(&path, loaded));
-        } else if let Ok(mut rd) = fs::read_dir(&path)
-            && rd.next().is_some()
-        {
-            item = item.child(TreeItem::new(
-                format!("__placeholder__:{}", path.display()),
-                "...",
-            ));
-        }
-        out.push(item);
-    }
-
-    for (name, path) in files {
-        out.push(TreeItem::new(path.to_string_lossy().to_string(), name));
     }
     out
 }

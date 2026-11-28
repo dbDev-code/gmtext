@@ -12,7 +12,9 @@ use anyhow::Context;
 use memmap2::Mmap;
 use parking_lot::RwLock;
 
-use crate::engine::encoding::{TextEncoding, decode_line, detect_encoding, floor_char_boundary};
+use crate::engine::encoding::{
+    TextEncoding, decode_line, detect_encoding, floor_char_boundary, is_likely_binary,
+};
 use crate::engine::line_index::{BG_CHUNK_BYTES, INITIAL_SYNC_BYTES, SparseLineIndex};
 
 /// Files up to 4 MB are loaded into `Arc<[u8]>` so external truncation cannot cause SIGBUS.
@@ -57,6 +59,7 @@ pub struct Document {
     file_name: String,
     file_size: u64,
     is_markdown: bool,
+    is_binary: bool,
     store: BackingStore,
     encoding: RwLock<TextEncoding>,
     index: Arc<RwLock<SparseLineIndex>>,
@@ -135,13 +138,15 @@ impl Document {
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| path.display().to_string());
-        let is_markdown = is_markdown_path(&path);
+        let is_binary = is_likely_binary(&bytes[..bytes.len().min(8192)]);
+        let is_markdown = !is_binary && is_markdown_path(&path);
 
         Arc::new(Self {
             path,
             file_name,
             file_size,
             is_markdown,
+            is_binary,
             store,
             encoding: RwLock::new(encoding),
             index: Arc::new(RwLock::new(index)),
@@ -163,24 +168,25 @@ impl Document {
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    let next_target = {
+                    let params = {
                         let guard = doc.index.read();
-                        if guard.is_complete() {
-                            return;
-                        }
-                        (guard.indexed_bytes() as usize)
-                            .saturating_add(BG_CHUNK_BYTES)
-                            .min(bytes.len())
+                        guard.next_chunk_params(bytes.len(), BG_CHUNK_BYTES)
                     };
-                    {
-                        let mut guard = doc.index.write();
-                        if guard.is_complete() {
-                            return;
-                        }
-                        guard.advance_to(bytes, next_target);
-                        if guard.is_complete() {
-                            return;
-                        }
+                    let Some((start, target, base_nl, bom_len, enc)) = params else {
+                        return;
+                    };
+                    let chunk =
+                        SparseLineIndex::scan_chunk(bytes, start, target, base_nl, bom_len, enc);
+                    let mut guard = doc.index.write();
+                    if guard.is_complete() {
+                        return;
+                    }
+                    if !guard.apply_scanned_chunk(bytes, chunk) {
+                        // Encoding changed mid-chunk; loop reads updated state cleanly.
+                        continue;
+                    }
+                    if guard.is_complete() {
+                        return;
                     }
                 }
             })
@@ -208,6 +214,10 @@ impl Document {
 
     pub fn is_markdown(&self) -> bool {
         self.is_markdown
+    }
+
+    pub fn is_binary(&self) -> bool {
+        self.is_binary
     }
 
     pub fn is_mapped(&self) -> bool {

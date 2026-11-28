@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -38,6 +38,7 @@ pub struct SearchBar {
     use_regex: bool,
     job: SearchJob,
     current_idx: usize,
+    search_generation: u64,
     locale: Locale,
     debounce_task: Option<Task<()>>,
     _subs: Vec<gpui::Subscription>,
@@ -70,6 +71,7 @@ impl SearchBar {
             use_regex: false,
             job: SearchJob::empty(),
             current_idx: 0,
+            search_generation: 0,
             locale,
             debounce_task: None,
             _subs: vec![sub],
@@ -77,6 +79,7 @@ impl SearchBar {
     }
 
     pub fn set_document(&mut self, doc: Arc<Document>, cx: &mut Context<Self>) {
+        self.search_generation = self.search_generation.wrapping_add(1);
         self.job.cancel();
         self.job = SearchJob::empty();
         self.doc = doc;
@@ -94,7 +97,7 @@ impl SearchBar {
         self.locale = locale;
         let placeholder = strings(locale).search_placeholder;
         self.input_state.update(cx, |state, cx| {
-            *state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_placeholder(placeholder, window, cx);
         });
         cx.notify();
     }
@@ -112,6 +115,7 @@ impl SearchBar {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
         self.debounce_task = None;
         self.job.cancel();
         self.job = SearchJob::empty();
@@ -196,6 +200,8 @@ impl SearchBar {
     }
 
     fn launch_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_generation = self.search_generation.wrapping_add(1);
+        let expected_gen = self.search_generation;
         self.job.cancel();
         self.current_idx = 0;
         if query.is_empty() {
@@ -214,13 +220,16 @@ impl SearchBar {
         cx.emit(SearchBarEvent::ResultsUpdated);
         cx.notify();
 
-        // Jump to first match automatically once search produces a hit.
+        // Jump to first match automatically once search produces a hit (if not superseded).
         let job = self.job.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 let (total, _, running, _) = job.summary();
                 if total > 0 {
                     let _ = this.update(cx, |this, cx| {
+                        if this.search_generation != expected_gen || !this.visible {
+                            return;
+                        }
                         if let Some(first) = this.job.get_match(0) {
                             this.current_idx = 0;
                             cx.emit(SearchBarEvent::FocusMatch(first));
@@ -253,26 +262,33 @@ impl Render for SearchBar {
         let (total, truncated, running, err) = self.job.summary();
         let query_empty = self.input_state.read(cx).value().is_empty();
 
+        let progress_pct = (self.job.snapshot().progress * 100.0).round() as u32;
         let status_label: SharedString = if let Some(err_msg) = err {
             let _ = err_msg;
             s.search_invalid_regex.into()
         } else if query_empty {
             "".into()
         } else if running && total == 0 {
-            s.search_searching.into()
+            format!("{} ({progress_pct}%)", s.search_searching).into()
         } else if total == 0 {
             s.search_no_matches.into()
         } else {
             let shown_cur = (self.current_idx + 1).min(self.job.stored_len().max(1));
-            if truncated {
-                format!("{shown_cur} / {total}+").into()
+            let suffix = if running {
+                format!(" · {progress_pct}%")
             } else {
-                format!("{shown_cur} / {total}").into()
+                String::new()
+            };
+            if truncated {
+                format!("{shown_cur} / {total}+{suffix}").into()
+            } else {
+                format!("{shown_cur} / {total}{suffix}").into()
             }
         };
 
         div()
             .id("floating-search-bar")
+            .role(gpui::Role::Search)
             .track_focus(&self.focus_handle)
             .px_2p5()
             .py_1p5()

@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Gmtext desktop application entry point.
 
 mod actions;
@@ -7,7 +8,7 @@ pub use gmtext::{config, engine, i18n, markdown};
 
 use std::path::PathBuf;
 
-use gpui::{AppContext as _, Bounds, WindowOptions, px, size};
+use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::{Root, TitleBar};
 use gpui_kit_assets::AllAssets;
 
@@ -21,7 +22,7 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("gmtext=info,warn")),
         )
         .init();
 
@@ -34,11 +35,29 @@ fn main() {
     app.run(move |cx| {
         gpui_component::init(cx);
         register_keybindings(cx);
-        apply_theme(config.theme_mode, config.color_scheme, None, cx);
+        apply_theme(
+            config.theme_mode,
+            config.color_scheme,
+            config.mono_font_family.as_deref(),
+            config.ui_font_family.as_deref(),
+            None,
+            cx,
+        );
 
-        let window_bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+        let initial_bounds = match &config.window_state {
+            Some(ws) => {
+                let rect =
+                    Bounds::new(point(px(ws.x), px(ws.y)), size(px(ws.width), px(ws.height)));
+                if ws.maximized {
+                    WindowBounds::Maximized(rect)
+                } else {
+                    WindowBounds::Windowed(rect)
+                }
+            }
+            None => WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(820.0)), cx)),
+        };
         let options = WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(window_bounds)),
+            window_bounds: Some(initial_bounds),
             window_min_size: Some(size(px(760.0), px(520.0))),
             ..TitleBar::window_options()
         };
@@ -52,6 +71,8 @@ fn main() {
             apply_theme(
                 config_clone.theme_mode,
                 config_clone.color_scheme,
+                config_clone.mono_font_family.as_deref(),
+                config_clone.ui_font_family.as_deref(),
                 Some(window),
                 cx,
             );

@@ -5,10 +5,13 @@ use gpui_component::{Theme, ThemeColor, ThemeMode};
 
 use crate::config::{ColorScheme, ThemePreference};
 
-/// Applies dark/light/system mode followed by the curated [`ColorScheme`] palette.
+/// Applies dark/light/system mode followed by the curated [`ColorScheme`] palette
+/// and optional custom font families.
 pub fn apply_theme(
     pref: ThemePreference,
     scheme: ColorScheme,
+    mono_font_family: Option<&str>,
+    ui_font_family: Option<&str>,
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
@@ -23,6 +26,21 @@ pub fn apply_theme(
     // Must run in a separate `Theme::update` after `Theme::change` so `Theme::tokens`
     // and `gpui_base` reconcile against the updated colors cleanly.
     Theme::update(cx, |theme| {
+        if let Some(mono) = mono_font_family
+            && !mono.trim().is_empty()
+        {
+            theme.mono_font_family = mono.to_string().into();
+        } else {
+            theme.mono_font_family = default_mono_font().into();
+        }
+        if let Some(ui) = ui_font_family
+            && !ui.trim().is_empty()
+        {
+            theme.font_family = ui.to_string().into();
+        } else {
+            theme.font_family = default_ui_font().into();
+        }
+
         let c = &mut theme.colors;
         match (is_dark, scheme) {
             (true, ColorScheme::Charcoal) => apply_charcoal_dark(c),
@@ -33,6 +51,36 @@ pub fn apply_theme(
             (false, ColorScheme::Paper) => apply_paper_light(c),
         }
     });
+}
+
+fn default_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        "DejaVu Sans Mono"
+    }
+}
+
+fn default_ui_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        ".SystemUIFont"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI"
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        "sans-serif"
+    }
 }
 
 fn hex(v: u32) -> Hsla {

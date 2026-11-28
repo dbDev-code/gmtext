@@ -18,6 +18,17 @@ pub const INITIAL_SYNC_BYTES: usize = 4 * 1024 * 1024;
 /// Background indexing chunk size.
 pub const BG_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Lock-free scan result produced for a contiguous byte range before merging into [`SparseLineIndex`].
+#[derive(Debug, Clone)]
+pub struct ChunkScanResult {
+    pub expected_start_byte: u64,
+    pub end_byte: u64,
+    pub encoding: TextEncoding,
+    pub new_checkpoints: Vec<u64>,
+    pub new_newlines: usize,
+    pub ended_with_newline: bool,
+}
+
 /// Incremental sparse line index over a byte slice.
 #[derive(Debug, Clone)]
 pub struct SparseLineIndex {
@@ -69,6 +80,128 @@ impl SparseLineIndex {
         let mut idx = Self::new(data.len() as u64, bom_len, encoding);
         idx.advance_to(data, data.len());
         idx
+    }
+
+    /// Parameters needed to scan the next chunk lock-free on a background thread.
+    pub fn next_chunk_params(
+        &self,
+        data_len: usize,
+        chunk_bytes: usize,
+    ) -> Option<(usize, usize, usize, usize, TextEncoding)> {
+        if self.is_complete {
+            return None;
+        }
+        let start = self.indexed_bytes as usize;
+        let target = start.saturating_add(chunk_bytes).min(data_len);
+        Some((
+            start,
+            target,
+            self.newline_count,
+            self.bom_len,
+            self.encoding,
+        ))
+    }
+
+    /// Scans `[start_byte..target_byte]` without holding any lock so UI reads stay unblocked.
+    pub fn scan_chunk(
+        data: &[u8],
+        start_byte: usize,
+        target_byte: usize,
+        base_newline_count: usize,
+        bom_len: usize,
+        encoding: TextEncoding,
+    ) -> ChunkScanResult {
+        let target = target_byte.min(data.len());
+        let file_len = data.len() as u64;
+        let mut start = start_byte;
+        let mut newline_count = base_newline_count;
+        let mut ended_with_newline = false;
+        let mut new_checkpoints = Vec::new();
+
+        let end_byte = if start >= target {
+            target
+        } else if encoding.is_utf16() {
+            let rel = start.saturating_sub(bom_len);
+            if !rel.is_multiple_of(2) && start > bom_len {
+                start -= 1;
+            }
+            let end_aligned = bom_len + ((target.saturating_sub(bom_len)) / 2) * 2;
+            if end_aligned > start {
+                let slice = &data[start..end_aligned];
+                let le = encoding == TextEncoding::Utf16Le;
+                let (pairs, _) = slice.as_chunks::<2>();
+                for (i, pair) in pairs.iter().enumerate() {
+                    let is_lf = if le {
+                        pair[0] == 0x0A && pair[1] == 0x00
+                    } else {
+                        pair[0] == 0x00 && pair[1] == 0x0A
+                    };
+                    if is_lf {
+                        let abs_after_nl = (start + i * 2 + 2) as u64;
+                        newline_count += 1;
+                        ended_with_newline = abs_after_nl >= file_len;
+                        if newline_count.is_multiple_of(CHECKPOINT_STRIDE)
+                            && abs_after_nl < file_len
+                        {
+                            new_checkpoints.push(abs_after_nl);
+                        }
+                    }
+                }
+                end_aligned
+            } else {
+                target
+            }
+        } else {
+            let slice = &data[start..target];
+            for rel_pos in memchr_iter(b'\n', slice) {
+                let abs_after_nl = (start + rel_pos + 1) as u64;
+                newline_count += 1;
+                ended_with_newline = abs_after_nl >= file_len;
+                if newline_count.is_multiple_of(CHECKPOINT_STRIDE) && abs_after_nl < file_len {
+                    new_checkpoints.push(abs_after_nl);
+                }
+            }
+            target
+        };
+
+        ChunkScanResult {
+            expected_start_byte: start_byte as u64,
+            end_byte: end_byte as u64,
+            encoding,
+            new_checkpoints,
+            new_newlines: newline_count - base_newline_count,
+            ended_with_newline,
+        }
+    }
+
+    /// Merges a pre-scanned chunk into `self` under a microsecond-scale write lock.
+    pub fn apply_scanned_chunk(&mut self, data: &[u8], chunk: ChunkScanResult) -> bool {
+        if self.is_complete
+            || self.indexed_bytes != chunk.expected_start_byte
+            || self.encoding != chunk.encoding
+        {
+            return false;
+        }
+        if chunk.new_newlines > 0 {
+            self.ended_with_newline = chunk.ended_with_newline;
+        }
+        self.newline_count += chunk.new_newlines;
+        for cp in chunk.new_checkpoints {
+            self.checkpoints.push(cp);
+        }
+        self.indexed_bytes = chunk.end_byte.max(self.indexed_bytes);
+
+        if self.indexed_bytes >= data.len() as u64 {
+            self.finalize(data);
+        } else {
+            self.total_lines = if self.ended_with_newline {
+                self.newline_count
+            } else {
+                self.newline_count + 1
+            }
+            .max(1);
+        }
+        true
     }
 
     /// Advances the index up to `target_byte` (clamped to `data.len()`).

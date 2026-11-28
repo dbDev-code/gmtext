@@ -187,7 +187,7 @@ fn run_search_worker(
     if enc.is_utf8_compatible() {
         let bom = enc.bom_len(data);
         if !opts.use_regex && opts.case_sensitive {
-            search_utf8_memmem(&doc, data, bom, opts.query.as_bytes(), &snapshot, &cancel);
+            search_utf8_memmem(data, bom, opts.query.as_bytes(), &snapshot, &cancel);
         } else {
             let pattern = if opts.use_regex {
                 opts.query.clone()
@@ -199,7 +199,7 @@ fn run_search_worker(
                 .multi_line(true)
                 .build()
             {
-                Ok(re) => search_utf8_regex(&doc, data, bom, &re, &snapshot, &cancel),
+                Ok(re) => search_utf8_regex(data, bom, &re, &snapshot, &cancel),
                 Err(err) => {
                     let mut g = snapshot.write();
                     g.error = Some(err.to_string());
@@ -216,8 +216,41 @@ fn run_search_worker(
     g.progress = 1.0;
 }
 
+/// Tracks exact line index and line-start byte offset monotonically across raw UTF-8 bytes,
+/// independent of whether background `SparseLineIndex` indexing has finished.
+struct LineCursor {
+    pos: usize,
+    line_idx: usize,
+    line_start: usize,
+}
+
+impl LineCursor {
+    fn new(start_offset: usize) -> Self {
+        Self {
+            pos: start_offset,
+            line_idx: 0,
+            line_start: start_offset,
+        }
+    }
+
+    #[inline]
+    fn locate(&mut self, data: &[u8], abs_start: usize, abs_end: usize) -> (usize, usize, usize) {
+        if abs_start > self.pos {
+            for nl in memchr::memchr_iter(b'\n', &data[self.pos..abs_start]) {
+                self.line_idx += 1;
+                self.line_start = self.pos + nl + 1;
+            }
+            self.pos = abs_start;
+        }
+        (
+            self.line_idx,
+            abs_start.saturating_sub(self.line_start),
+            abs_end.saturating_sub(self.line_start),
+        )
+    }
+}
+
 fn search_utf8_memmem(
-    doc: &Document,
     data: &[u8],
     start_offset: usize,
     needle: &[u8],
@@ -228,6 +261,7 @@ fn search_utf8_memmem(
         return;
     }
     let finder = Finder::new(needle);
+    let mut cursor = LineCursor::new(start_offset);
     let mut batch = Vec::with_capacity(256);
     let mut last_flush = 0usize;
     let flush_step = 4 * 1024 * 1024;
@@ -239,17 +273,13 @@ fn search_utf8_memmem(
         }
         let abs_start = start_offset + rel;
         let abs_end = abs_start + needle.len();
-        let line_idx = doc.byte_offset_to_line(abs_start);
-        let line_start = doc
-            .line_byte_range(line_idx)
-            .map(|r| r.start)
-            .unwrap_or(abs_start);
+        let (line_idx, col_byte_start, col_byte_end) = cursor.locate(data, abs_start, abs_end);
 
         batch.push(SearchMatch {
             byte_range: abs_start..abs_end,
             line_idx,
-            col_byte_start: abs_start.saturating_sub(line_start),
-            col_byte_end: abs_end.saturating_sub(line_start),
+            col_byte_start,
+            col_byte_end,
         });
 
         if batch.len() >= 512 || abs_start.saturating_sub(last_flush) >= flush_step {
@@ -261,7 +291,6 @@ fn search_utf8_memmem(
 }
 
 fn search_utf8_regex(
-    doc: &Document,
     data: &[u8],
     start_offset: usize,
     re: &regex::bytes::Regex,
@@ -271,6 +300,7 @@ fn search_utf8_regex(
     if start_offset >= data.len() {
         return;
     }
+    let mut cursor = LineCursor::new(start_offset);
     let mut batch = Vec::with_capacity(256);
     let mut last_flush = 0usize;
     let flush_step = 4 * 1024 * 1024;
@@ -301,17 +331,13 @@ fn search_utf8_regex(
             }
             let abs_start = pos + m.start();
             let abs_end = pos + m.end();
-            let line_idx = doc.byte_offset_to_line(abs_start);
-            let line_start = doc
-                .line_byte_range(line_idx)
-                .map(|r| r.start)
-                .unwrap_or(abs_start);
+            let (line_idx, col_byte_start, col_byte_end) = cursor.locate(data, abs_start, abs_end);
 
             batch.push(SearchMatch {
                 byte_range: abs_start..abs_end,
                 line_idx,
-                col_byte_start: abs_start.saturating_sub(line_start),
-                col_byte_end: abs_end.saturating_sub(line_start),
+                col_byte_start,
+                col_byte_end,
             });
 
             if batch.len() >= 512 || abs_start.saturating_sub(last_flush) >= flush_step {
@@ -465,5 +491,27 @@ mod tests {
         let snap = job.snapshot();
         assert!(snap.error.is_some());
         assert!(!snap.is_running);
+    }
+
+    #[test]
+    fn search_line_numbers_accurate_even_beyond_4mb_sync_index() {
+        // Build ~5 MB text so initial sync index stops at 4 MB while target is near end.
+        let mut buf = "padding-line-0123456789abcdef\n".repeat(170_000);
+        buf.push_str("  NEEDLE_AT_TAIL_170000\n");
+        let doc = Document::from_bytes("big.log", buf.into_bytes());
+        // Search immediately without calling `wait_for_indexing()`.
+        let job = SearchJob::start(
+            Arc::clone(&doc),
+            SearchOptions {
+                query: "NEEDLE_AT_TAIL_170000".into(),
+                case_sensitive: true,
+                use_regex: false,
+            },
+        );
+        job.wait();
+        let snap = job.snapshot();
+        assert_eq!(snap.total_count, 1);
+        assert_eq!(snap.matches[0].line_idx, 170_000);
+        assert_eq!(snap.matches[0].col_byte_start, 2);
     }
 }

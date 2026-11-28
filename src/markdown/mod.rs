@@ -8,5 +8,5 @@ pub use blocks::{
     HUGE_MD_PREVIEW_THRESHOLD, MarkdownDoc, MarkdownViewMode, MdBlock, MdListItem, MdSpan,
     TableAlign, TocItem,
 };
-pub use parser::parse_markdown;
+pub use parser::{normalize_heading_slug, parse_markdown, resolve_local_file_link};
 pub use sync::{ScrollSyncGuard, SyncOrigin, block_to_source_line, source_line_to_block};

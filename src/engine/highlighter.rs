@@ -149,6 +149,62 @@ impl ViewportHighlighter {
         arc
     }
 
+    /// Pre-highlights an entire visible line range with a single `HighlightLines` pass,
+    /// avoiding O(N * lookback) redundant re-parses when scrolling uncached blocks.
+    pub fn highlight_range(&self, doc: &Document, range: Range<usize>, is_dark: bool) {
+        let Some(syntax) = self.syntax else {
+            return;
+        };
+        if range.is_empty() {
+            return;
+        }
+
+        // Fast check: skip parser setup completely if every line in range is already cached.
+        {
+            let guard = self.cache.lock();
+            if (range.clone()).all(|ix| guard.contains(&(ix, is_dark))) {
+                return;
+            }
+        }
+
+        let assets = &*SYNTAX_ASSETS;
+        let theme = if is_dark {
+            &assets.dark_theme
+        } else {
+            &assets.light_theme
+        };
+        let mut hl = HighlightLines::new(syntax, theme);
+
+        let warmup_start = range.start.saturating_sub(WARMUP_LOOKBACK_LINES);
+        for prev_idx in warmup_start..range.start {
+            if let Some(prev) = doc.read_line(prev_idx)
+                && prev.text.len() <= 8 * 1024
+            {
+                let _ = hl.highlight_line(&prev.text, &assets.syntaxes);
+            }
+        }
+
+        let mut computed: Vec<(usize, Arc<Vec<LineSpan>>)> = Vec::with_capacity(range.len());
+        for line_idx in range {
+            let Some(line) = doc.read_line(line_idx) else {
+                continue;
+            };
+            if line.text.is_empty() || line.text.len() > 8 * 1024 {
+                continue;
+            }
+            let spans = match hl.highlight_line(&line.text, &assets.syntaxes) {
+                Ok(ranges) => convert_styles(&line.text, &ranges),
+                Err(_) => Vec::new(),
+            };
+            computed.push((line_idx, Arc::new(spans)));
+        }
+
+        let mut guard = self.cache.lock();
+        for (line_idx, spans) in computed {
+            guard.put((line_idx, is_dark), spans);
+        }
+    }
+
     /// Clears cached line spans (e.g., after encoding change).
     pub fn clear_cache(&self) {
         self.cache.lock().clear();
@@ -224,6 +280,13 @@ mod tests {
 
         let spans = hl.highlight_line(&doc, 1, "    let x = 42;", true);
         assert!(!spans.is_empty());
+
+        let hl2 = ViewportHighlighter::for_path(doc.path());
+        hl2.highlight_range(&doc, 0..3, true);
+        assert!(
+            !hl2.highlight_line(&doc, 1, "    let x = 42;", true)
+                .is_empty()
+        );
 
         let block_spans = highlight_code_block(Some("rust"), "let a = \"hi\";\n", true);
         assert!(!block_spans.is_empty());

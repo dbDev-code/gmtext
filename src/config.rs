@@ -84,6 +84,29 @@ pub enum DefaultMdMode {
     Split,
 }
 
+/// Persisted desktop window position, dimensions, and maximized state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            x: 120.0,
+            y: 80.0,
+            width: 1280.0,
+            height: 820.0,
+            maximized: false,
+        }
+    }
+}
+
 /// Persisted application preferences and MRU history.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -93,6 +116,8 @@ pub struct AppConfig {
     pub color_scheme: ColorScheme,
     pub font_size: f32,
     pub line_height: f32,
+    pub mono_font_family: Option<String>,
+    pub ui_font_family: Option<String>,
     pub word_wrap: bool,
     pub show_line_numbers: bool,
     pub sidebar_open: bool,
@@ -103,6 +128,7 @@ pub struct AppConfig {
     pub md_max_width: u32,
     pub recent_files: Vec<PathBuf>,
     pub recent_folder: Option<PathBuf>,
+    pub window_state: Option<WindowGeometry>,
 }
 
 impl Default for AppConfig {
@@ -113,6 +139,8 @@ impl Default for AppConfig {
             color_scheme: ColorScheme::Charcoal,
             font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
+            mono_font_family: None,
+            ui_font_family: None,
             word_wrap: false,
             show_line_numbers: true,
             sidebar_open: true,
@@ -123,6 +151,7 @@ impl Default for AppConfig {
             md_max_width: DEFAULT_MD_MAX_WIDTH,
             recent_files: Vec::new(),
             recent_folder: None,
+            window_state: None,
         }
     }
 }
@@ -150,6 +179,32 @@ impl AppConfig {
             self.md_max_width = self.md_max_width.clamp(600, 2400);
         }
 
+        if let Some(mono) = &mut self.mono_font_family
+            && mono.trim().is_empty()
+        {
+            self.mono_font_family = None;
+        }
+        if let Some(ui) = &mut self.ui_font_family
+            && ui.trim().is_empty()
+        {
+            self.ui_font_family = None;
+        }
+
+        if let Some(ws) = &mut self.window_state {
+            if !ws.width.is_finite()
+                || !ws.height.is_finite()
+                || !ws.x.is_finite()
+                || !ws.y.is_finite()
+            {
+                self.window_state = None;
+            } else {
+                ws.width = ws.width.clamp(760.0, 7680.0);
+                ws.height = ws.height.clamp(520.0, 4320.0);
+                ws.x = ws.x.clamp(-3840.0, 7680.0);
+                ws.y = ws.y.clamp(-2160.0, 4320.0);
+            }
+        }
+
         // Deduplicate recent files preserving MRU order and cap length.
         let mut deduped = Vec::with_capacity(self.recent_files.len().min(MAX_RECENT_FILES));
         for path in &self.recent_files {
@@ -167,9 +222,11 @@ impl AppConfig {
     pub fn reset_defaults(&mut self) {
         let recent_files = std::mem::take(&mut self.recent_files);
         let recent_folder = self.recent_folder.take();
+        let window_state = self.window_state.take();
         *self = Self::default();
         self.recent_files = recent_files;
         self.recent_folder = recent_folder;
+        self.window_state = window_state;
     }
 
     /// Moves or inserts `path` to the front of `recent_files` and caps at [`MAX_RECENT_FILES`].
@@ -283,6 +340,8 @@ mod tests {
             color_scheme: ColorScheme::Paper,
             font_size: 48.0,
             line_height: 5.0,
+            mono_font_family: Some("Cascadia Code".into()),
+            ui_font_family: None,
             word_wrap: true,
             show_line_numbers: false,
             sidebar_open: false,
@@ -293,6 +352,13 @@ mod tests {
             md_max_width: 100,
             recent_files: vec![],
             recent_folder: Some(PathBuf::from("d:/notes")),
+            window_state: Some(WindowGeometry {
+                x: 40.0,
+                y: 50.0,
+                width: 1400.0,
+                height: 900.0,
+                maximized: true,
+            }),
         };
         cfg.push_recent_file("a.md");
         cfg.push_recent_file("b.txt");
