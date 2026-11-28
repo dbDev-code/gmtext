@@ -36,6 +36,8 @@ actions!(
         CycleLocale,
         ReloadFile,
         OpenSettings,
+        OpenQuickOpen,
+        OpenCommandPalette,
     ]
 );
 
@@ -73,6 +75,9 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-home", ScrollToTop, Some("TextViewport")),
         KeyBinding::new("ctrl-end", ScrollToBottom, Some("TextViewport")),
         KeyBinding::new("f5", ReloadFile, None),
+        KeyBinding::new("ctrl-p", OpenQuickOpen, None),
+        KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
+        KeyBinding::new("f1", OpenCommandPalette, None),
     ]);
 
     // macOS uses Command for the shortcuts that are Ctrl on Windows and Linux.
@@ -81,6 +86,8 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-p", OpenQuickOpen, None),
+        KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-tab", NextTab, None),
         KeyBinding::new("cmd-shift-tab", PrevTab, None),

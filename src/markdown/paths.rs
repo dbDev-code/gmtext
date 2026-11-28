@@ -23,7 +23,15 @@ pub const MAX_IMAGE_EDGE: u32 = 8192;
 pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// SVG files stay smaller because they are parsed again inside GPUI.
-const MAX_SVG_BYTES: u64 = 512 * 1024;
+pub const MAX_SVG_BYTES: u64 = 512 * 1024;
+
+/// Validation error when inspecting downloaded remote image bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageBytesError {
+    Empty,
+    TooLarge,
+    Unsupported,
+}
 
 /// Where a Markdown link should go. Nothing in this enum triggers a network fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,7 +273,10 @@ fn has_raster_signature(path: &Path) -> bool {
     let Ok(n) = file.read(&mut buf) else {
         return false;
     };
-    let b = &buf[..n];
+    has_raster_signature_bytes(&buf[..n])
+}
+
+fn has_raster_signature_bytes(b: &[u8]) -> bool {
     b.starts_with(&[0x89, b'P', b'N', b'G'])
         || b.starts_with(&[0xFF, 0xD8, 0xFF])
         || b.starts_with(b"GIF87a")
@@ -275,6 +286,74 @@ fn has_raster_signature(path: &Path) -> bool {
         || b.starts_with(b"II*\0")
         || b.starts_with(b"MM\0*")
         || b.starts_with(&[0x00, 0x00, 0x01, 0x00])
+}
+
+/// Validates downloaded image bytes (SVG or raster) and returns a safe canonical extension.
+pub fn validate_image_bytes(
+    bytes: &[u8],
+    url_hint: &str,
+    content_type: Option<&str>,
+) -> Result<&'static str, ImageBytesError> {
+    if bytes.is_empty() {
+        return Err(ImageBytesError::Empty);
+    }
+
+    let ct_lower = content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    let head_len = bytes.len().min(512);
+    let head_lower = String::from_utf8_lossy(&bytes[..head_len]).to_ascii_lowercase();
+    let url_no_query = strip_query(split_fragment(url_hint).0);
+    let url_is_svg = url_no_query.to_ascii_lowercase().ends_with(".svg");
+    let looks_svg_body = head_lower.contains("<svg")
+        || (head_lower.contains("<?xml") && (ct_lower.contains("svg") || url_is_svg));
+
+    if ct_lower == "image/svg+xml" || looks_svg_body {
+        if bytes.len() as u64 > MAX_SVG_BYTES {
+            return Err(ImageBytesError::TooLarge);
+        }
+        if head_lower.contains("<svg")
+            || String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])
+                .to_ascii_lowercase()
+                .contains("<svg")
+        {
+            return Ok("svg");
+        }
+        return Err(ImageBytesError::Unsupported);
+    }
+
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(ImageBytesError::TooLarge);
+    }
+
+    if !has_raster_signature_bytes(bytes) {
+        return Err(ImageBytesError::Unsupported);
+    }
+
+    let ext = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::Gif) => "gif",
+        Ok(image::ImageFormat::WebP) => "webp",
+        Ok(image::ImageFormat::Bmp) => "bmp",
+        Ok(image::ImageFormat::Tiff) => "tiff",
+        Ok(image::ImageFormat::Ico) => "ico",
+        _ => return Err(ImageBytesError::Unsupported),
+    };
+
+    let decoded = catch_unwind(AssertUnwindSafe(|| image::load_from_memory(bytes)));
+    let Ok(Ok(img)) = decoded else {
+        return Err(ImageBytesError::Unsupported);
+    };
+    if !dimensions_allowed(img.width(), img.height()) {
+        return Err(ImageBytesError::TooLarge);
+    }
+    Ok(ext)
 }
 
 fn display_path(path: &Path) -> String {
@@ -561,5 +640,38 @@ mod tests {
         assert!(!dimensions_allowed(10, 0));
         assert!(!dimensions_allowed(9000, 100));
         assert!(!dimensions_allowed(5000, 5000));
+    }
+
+    #[test]
+    fn validate_image_bytes_handles_svg_png_and_corrupt() {
+        assert_eq!(
+            validate_image_bytes(b"", "https://example.com/a.png", None),
+            Err(ImageBytesError::Empty)
+        );
+        assert_eq!(
+            validate_image_bytes(
+                br#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>"#,
+                "https://img.shields.io/badge/Rust-orange.svg",
+                Some("image/svg+xml; charset=utf-8")
+            ),
+            Ok("svg")
+        );
+        assert_eq!(
+            validate_image_bytes(
+                b"not an image",
+                "https://example.com/a.png",
+                Some("text/html")
+            ),
+            Err(ImageBytesError::Unsupported)
+        );
+
+        let dir = tempdir().unwrap();
+        let png_path = dir.path().join("tiny.png");
+        write_png(&png_path);
+        let png_bytes = fs::read(&png_path).unwrap();
+        assert_eq!(
+            validate_image_bytes(&png_bytes, "https://example.com/tiny.png", None),
+            Ok("png")
+        );
     }
 }

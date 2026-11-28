@@ -3,8 +3,10 @@
 //! Stores preferences as atomic JSON in the OS-standard config directory
 //! (e.g., `%APPDATA%\gmtext\Gmtext\config\config.json` on Windows).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use directories::ProjectDirs;
@@ -79,10 +81,32 @@ impl ColorScheme {
 #[serde(rename_all = "kebab-case")]
 pub enum DefaultMdMode {
     Source,
-    Preview,
     #[default]
+    Preview,
     Split,
 }
+
+/// Persisted open tab state for restoring the previous session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SessionTabState {
+    pub path: PathBuf,
+    pub active_line: usize,
+    pub view_mode: Option<DefaultMdMode>,
+}
+
+impl Default for SessionTabState {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            active_line: 0,
+            view_mode: None,
+        }
+    }
+}
+
+/// Maximum number of session tabs persisted across restarts.
+pub const MAX_SESSION_TABS: usize = 24;
 
 /// Persisted desktop window position, dimensions, and maximized state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -124,10 +148,16 @@ pub struct AppConfig {
     pub sidebar_width: f32,
     pub sync_scroll: bool,
     pub default_md_mode: DefaultMdMode,
+    pub load_remote_images: bool,
+    pub restore_session: bool,
+    pub close_to_tray: bool,
     pub md_huge_threshold_mb: u64,
     pub md_max_width: u32,
     pub recent_files: Vec<PathBuf>,
+    pub recent_opened_at: HashMap<String, u64>,
     pub recent_folder: Option<PathBuf>,
+    pub session_tabs: Vec<SessionTabState>,
+    pub session_active_tab: Option<usize>,
     pub window_state: Option<WindowGeometry>,
 }
 
@@ -146,11 +176,17 @@ impl Default for AppConfig {
             sidebar_open: true,
             sidebar_width: 240.0,
             sync_scroll: true,
-            default_md_mode: DefaultMdMode::Split,
+            default_md_mode: DefaultMdMode::Preview,
+            load_remote_images: true,
+            restore_session: true,
+            close_to_tray: false,
             md_huge_threshold_mb: DEFAULT_MD_THRESHOLD_MB,
             md_max_width: DEFAULT_MD_MAX_WIDTH,
             recent_files: Vec::new(),
+            recent_opened_at: HashMap::new(),
             recent_folder: None,
+            session_tabs: Vec::new(),
+            session_active_tab: None,
             window_state: None,
         }
     }
@@ -216,30 +252,74 @@ impl AppConfig {
             }
         }
         self.recent_files = deduped;
+        self.recent_opened_at.retain(|k, _| {
+            self.recent_files
+                .iter()
+                .any(|p| p.to_string_lossy() == k.as_str())
+        });
+
+        let mut deduped_tabs: Vec<SessionTabState> =
+            Vec::with_capacity(self.session_tabs.len().min(MAX_SESSION_TABS));
+        for tab in &self.session_tabs {
+            if !tab.path.as_os_str().is_empty()
+                && !deduped_tabs.iter().any(|existing| existing.path == tab.path)
+            {
+                deduped_tabs.push(tab.clone());
+                if deduped_tabs.len() >= MAX_SESSION_TABS {
+                    break;
+                }
+            }
+        }
+        self.session_tabs = deduped_tabs;
+        if let Some(active) = self.session_active_tab
+            && active >= self.session_tabs.len()
+        {
+            self.session_active_tab = if self.session_tabs.is_empty() {
+                None
+            } else {
+                Some(self.session_tabs.len() - 1)
+            };
+        }
     }
 
     /// Resets preference fields to defaults while keeping recent file history intact.
     pub fn reset_defaults(&mut self) {
         let recent_files = std::mem::take(&mut self.recent_files);
+        let recent_opened_at = std::mem::take(&mut self.recent_opened_at);
         let recent_folder = self.recent_folder.take();
+        let session_tabs = std::mem::take(&mut self.session_tabs);
+        let session_active_tab = self.session_active_tab.take();
         let window_state = self.window_state.take();
         *self = Self::default();
         self.recent_files = recent_files;
+        self.recent_opened_at = recent_opened_at;
         self.recent_folder = recent_folder;
+        self.session_tabs = session_tabs;
+        self.session_active_tab = session_active_tab;
         self.window_state = window_state;
     }
 
     /// Moves or inserts `path` to the front of `recent_files` and caps at [`MAX_RECENT_FILES`].
     pub fn push_recent_file(&mut self, path: impl Into<PathBuf>) {
         let path = path.into();
+        let key = path.to_string_lossy().into_owned();
         self.recent_files.retain(|p| p != &path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(MAX_RECENT_FILES);
+        if let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            self.recent_opened_at.insert(key, dur.as_secs());
+        }
+        self.recent_opened_at.retain(|k, _| {
+            self.recent_files
+                .iter()
+                .any(|p| p.to_string_lossy() == k.as_str())
+        });
     }
 
     /// Removes all recent files.
     pub fn clear_recent_files(&mut self) {
         self.recent_files.clear();
+        self.recent_opened_at.clear();
     }
 }
 
@@ -348,10 +428,20 @@ mod tests {
             sidebar_width: 999.0,
             sync_scroll: false,
             default_md_mode: DefaultMdMode::Preview,
+            load_remote_images: false,
+            restore_session: false,
+            close_to_tray: true,
             md_huge_threshold_mb: 999,
             md_max_width: 100,
             recent_files: vec![],
+            recent_opened_at: HashMap::new(),
             recent_folder: Some(PathBuf::from("d:/notes")),
+            session_tabs: vec![SessionTabState {
+                path: PathBuf::from("d:/notes/a.md"),
+                active_line: 42,
+                view_mode: Some(DefaultMdMode::Preview),
+            }],
+            session_active_tab: Some(0),
             window_state: Some(WindowGeometry {
                 x: 40.0,
                 y: 50.0,
@@ -382,6 +472,8 @@ mod tests {
             loaded.recent_files,
             vec![PathBuf::from("a.md"), PathBuf::from("b.txt")]
         );
+        assert!(loaded.recent_opened_at.contains_key("a.md"));
+        assert!(loaded.recent_opened_at.contains_key("b.txt"));
     }
 
     #[test]
@@ -394,7 +486,10 @@ mod tests {
         assert_eq!(cfg.locale, Locale::En);
         assert_eq!(cfg.font_size, 16.0);
         assert_eq!(cfg.color_scheme, ColorScheme::Charcoal);
-        assert_eq!(cfg.default_md_mode, DefaultMdMode::Split);
+        assert_eq!(cfg.default_md_mode, DefaultMdMode::Preview);
+        assert!(cfg.load_remote_images);
+        assert!(cfg.restore_session);
+        assert!(!cfg.close_to_tray);
     }
 
     #[test]
