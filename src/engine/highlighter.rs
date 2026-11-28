@@ -278,7 +278,8 @@ impl ViewportHighlighter {
                         && !line.text.is_empty()
                         && line.text.len() <= 8 * 1024
                     {
-                        computed.push((line_idx, Arc::new(highlight_log_line(&line.text, is_dark))));
+                        computed
+                            .push((line_idx, Arc::new(highlight_log_line(&line.text, is_dark))));
                     }
                 }
                 let mut guard = self.cache.lock();
@@ -392,10 +393,7 @@ fn detect_by_filename<'a>(
     }
 }
 
-fn detect_by_first_line<'a>(
-    line0: &str,
-    syntaxes: &'a SyntaxSet,
-) -> Option<&'a SyntaxReference> {
+fn detect_by_first_line<'a>(line0: &str, syntaxes: &'a SyntaxSet) -> Option<&'a SyntaxReference> {
     let trimmed = line0.trim();
     if let Some(shebang) = trimmed.strip_prefix("#!") {
         let lower = shebang.to_ascii_lowercase();
@@ -403,7 +401,11 @@ fn detect_by_first_line<'a>(
             &["Python", "py"][..]
         } else if lower.contains("node") || lower.contains("deno") || lower.contains("bun") {
             &["JavaScript", "js"][..]
-        } else if lower.contains("bash") || lower.contains("zsh") || lower.ends_with("/sh") || lower.contains(" sh") {
+        } else if lower.contains("bash")
+            || lower.contains("zsh")
+            || lower.ends_with("/sh")
+            || lower.contains(" sh")
+        {
             &["Bourne Again Shell (bash)", "sh"][..]
         } else if lower.contains("pwsh") || lower.contains("powershell") {
             &["PowerShell", "ps1"][..]
@@ -520,8 +522,7 @@ pub fn highlight_log_line(line: &str, is_dark: bool) -> Vec<LineSpan> {
             while end < len && bytes[end].is_ascii_alphabetic() {
                 end += 1;
             }
-            let next_ok =
-                end == len || !bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_';
+            let next_ok = end == len || !bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_';
             if prev_ok && next_ok && end - i <= 10 {
                 let word = &line[i..end];
                 if let Some((rgb, bold)) =
@@ -674,7 +675,10 @@ mod tests {
         let jsonc = ViewportHighlighter::for_path(Path::new("settings.jsonc"));
         assert!(jsonc.is_active());
 
-        let py_script = Document::from_bytes("run_task", b"#!/usr/bin/env python3\nprint('ok')\n".to_vec());
+        let py_script = Document::from_bytes(
+            "run_task",
+            b"#!/usr/bin/env python3\nprint('ok')\n".to_vec(),
+        );
         let py_hl = ViewportHighlighter::for_document(&py_script);
         assert_eq!(py_hl.language_name(), "Python");
 

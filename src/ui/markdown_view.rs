@@ -396,8 +396,8 @@ impl MarkdownView {
     ) {
         self.focus_handle.focus(window, cx);
         let pos = ev.position;
-        let has_selection = self.preview_select_all
-            || self.selected_range.as_ref().is_some_and(|r| !r.is_empty());
+        let has_selection =
+            self.preview_select_all || self.selected_range.as_ref().is_some_and(|r| !r.is_empty());
         let entity = cx.entity().clone();
         window.defer(cx, move |_, cx| {
             entity.update(cx, |_, cx| {
@@ -561,7 +561,10 @@ impl Render for MarkdownView {
             .text_color(colors.foreground)
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_right_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::handle_right_mouse_down),
+            )
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
@@ -1212,7 +1215,9 @@ fn render_local_image_element(
                         .rounded_md()
                         .with_fallback(move || {
                             let label = fallback_label.clone();
-                            let detail = fallback_url.clone().unwrap_or_else(|| fallback_detail.clone());
+                            let detail = fallback_url
+                                .clone()
+                                .unwrap_or_else(|| fallback_detail.clone());
                             image_notice(label, detail, muted, border, bg)
                         }),
                 ),

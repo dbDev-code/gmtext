@@ -1078,7 +1078,8 @@ impl TextViewport {
             720.0
         };
         let chars_per_row = (text_w / self.approx_char_width().max(4.0)).max(20.0) as f64;
-        let est_visual_lines_per_line = ((avg_bytes_per_line / 1.8) / chars_per_row).clamp(1.0, 16.0);
+        let est_visual_lines_per_line =
+            ((avg_bytes_per_line / 1.8) / chars_per_row).clamp(1.0, 16.0);
         ((chunk_size * est_visual_lines_per_line) * row_h as f64) as f32
     }
 }
@@ -1218,7 +1219,10 @@ impl Render for TextViewport {
             .text_size(font_size)
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_right_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::handle_right_mouse_down),
+            )
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_mouse_up))
@@ -1245,34 +1249,29 @@ impl Render for TextViewport {
                             return;
                         }
                         let move_entity = drag_entity.clone();
-                        window.on_mouse_event::<MouseMoveEvent>(
-                            move |ev, phase, _window, cx| {
-                                if phase != DispatchPhase::Bubble {
-                                    return;
+                        window.on_mouse_event::<MouseMoveEvent>(move |ev, phase, _window, cx| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            let ev = ev.clone();
+                            move_entity.update(cx, |tv, cx| {
+                                if !ev.dragging() {
+                                    tv.stop_dragging();
+                                } else if tv.dragging {
+                                    tv.update_drag_selection_at(ev.position, cx);
                                 }
-                                let ev = ev.clone();
-                                move_entity.update(cx, |tv, cx| {
-                                    if !ev.dragging() {
+                            });
+                        });
+                        let up_entity = drag_entity.clone();
+                        window.on_mouse_event::<MouseUpEvent>(move |ev, phase, _window, cx| {
+                            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                                up_entity.update(cx, |tv, _cx| {
+                                    if tv.dragging {
                                         tv.stop_dragging();
-                                    } else if tv.dragging {
-                                        tv.update_drag_selection_at(ev.position, cx);
                                     }
                                 });
-                            },
-                        );
-                        let up_entity = drag_entity.clone();
-                        window.on_mouse_event::<MouseUpEvent>(
-                            move |ev, phase, _window, cx| {
-                                if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left
-                                {
-                                    up_entity.update(cx, |tv, _cx| {
-                                        if tv.dragging {
-                                            tv.stop_dragging();
-                                        }
-                                    });
-                                }
-                            },
-                        );
+                            }
+                        });
                     },
                 )
                 .absolute()
@@ -1343,9 +1342,8 @@ fn merge_line_highlights(
             && text.is_char_boundary(r.end)
     };
 
-    let mut points = Vec::with_capacity(
-        (syntax.len() + search.len() + usize::from(selection.is_some())) * 2,
-    );
+    let mut points =
+        Vec::with_capacity((syntax.len() + search.len() + usize::from(selection.is_some())) * 2);
     for sp in syntax {
         if valid(&sp.byte_range) {
             points.push(sp.byte_range.start);
@@ -1505,7 +1503,11 @@ mod tests {
         for w in merged.windows(2) {
             assert!(w[0].0.end <= w[1].0.start, "overlapping ranges: {w:?}");
         }
-        assert!(merged.iter().all(|(r, _)| r.start < r.end && r.end <= line.len()));
+        assert!(
+            merged
+                .iter()
+                .all(|(r, _)| r.start < r.end && r.end <= line.len())
+        );
 
         // Slice [1..fn_end] keeps syntax foreground + gets selection background
         let selected_fn = merged

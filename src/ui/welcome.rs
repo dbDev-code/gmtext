@@ -456,11 +456,7 @@ pub fn format_recent_time(unix_secs: u64, locale: Locale) -> String {
     format_recent_time_with_now(unix_secs, now_secs, s)
 }
 
-fn format_recent_time_with_now(
-    unix_secs: u64,
-    now_secs: u64,
-    s: &crate::i18n::Strings,
-) -> String {
+fn format_recent_time_with_now(unix_secs: u64, now_secs: u64, s: &crate::i18n::Strings) -> String {
     if now_secs >= unix_secs {
         let diff = now_secs - unix_secs;
         if diff < 60 {
@@ -511,7 +507,10 @@ mod tests {
     fn recent_time_formats_relative_and_calendar_dates() {
         let s = strings(Locale::ZhCn);
         let now = 1_795_880_000u64;
-        assert_eq!(format_recent_time_with_now(now - 10, now, s), s.time_just_now);
+        assert_eq!(
+            format_recent_time_with_now(now - 10, now, s),
+            s.time_just_now
+        );
         assert_eq!(
             format_recent_time_with_now(now - 300, now, s),
             format!("5 {}", s.time_minutes_ago)

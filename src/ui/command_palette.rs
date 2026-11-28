@@ -231,12 +231,7 @@ impl CommandPaletteModal {
         }
     }
 
-    fn handle_key_down(
-        &mut self,
-        ev: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let count = self.filtered_entries(cx).len();
         if count == 0 {
             return;
@@ -549,7 +544,9 @@ impl Render for CommandPaletteModal {
                                                     .bg(colors.muted)
                                                     .border_1()
                                                     .border_color(colors.border)
-                                                    .font_family(cx.theme().mono_font_family.clone())
+                                                    .font_family(
+                                                        cx.theme().mono_font_family.clone(),
+                                                    )
                                                     .text_size(px(10.5))
                                                     .text_color(colors.muted_foreground)
                                                     .child(SharedString::from(shortcut)),

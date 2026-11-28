@@ -388,8 +388,12 @@ impl Render for Sidebar {
                                                         div()
                                                             .text_size(px(12.5))
                                                             .when(is_active_file, |d| {
-                                                                d.font_weight(gpui::FontWeight::SEMIBOLD)
-                                                                    .text_color(cx.theme().colors.primary)
+                                                                d.font_weight(
+                                                                    gpui::FontWeight::SEMIBOLD,
+                                                                )
+                                                                .text_color(
+                                                                    cx.theme().colors.primary,
+                                                                )
                                                             })
                                                             .truncate()
                                                             .child(label),

@@ -262,7 +262,9 @@ impl AppConfig {
             Vec::with_capacity(self.session_tabs.len().min(MAX_SESSION_TABS));
         for tab in &self.session_tabs {
             if !tab.path.as_os_str().is_empty()
-                && !deduped_tabs.iter().any(|existing| existing.path == tab.path)
+                && !deduped_tabs
+                    .iter()
+                    .any(|existing| existing.path == tab.path)
             {
                 deduped_tabs.push(tab.clone());
                 if deduped_tabs.len() >= MAX_SESSION_TABS {

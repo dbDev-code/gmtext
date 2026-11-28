@@ -185,7 +185,8 @@ impl ScrollbarHandle for ProportionalListScrollHandle {
             .list_state
             .bounds_for_item(self.item_count - 1)
             .is_some_and(|b| b.bottom() <= viewport_bounds.bottom() + px(1.5));
-        let scroll_y = clamp_scroll_y_for_bottom(raw_scroll_y, max_scroll, viewport_h, at_true_bottom);
+        let scroll_y =
+            clamp_scroll_y_for_bottom(raw_scroll_y, max_scroll, viewport_h, at_true_bottom);
 
         Point::new(px(0.0), px(-scroll_y))
     }
@@ -216,9 +217,9 @@ impl ScrollbarHandle for ProportionalListScrollHandle {
         } else {
             0.0
         };
-        let virtual_scroll_y =
-            (ratio * (virtual_content_height(self.item_count, self.est_item_height) - viewport_h).max(0.0) as f64)
-                as f32;
+        let virtual_scroll_y = (ratio
+            * (virtual_content_height(self.item_count, self.est_item_height) - viewport_h).max(0.0)
+                as f64) as f32;
         let (item_ix, offset_in_item) = list_pos_for_scroll_y(
             virtual_scroll_y,
             self.item_count,
@@ -259,12 +260,16 @@ mod tests {
 
         let viewport_h = 800.0;
         let thumb_ratio = viewport_h / content_h;
-        assert!(thumb_ratio < 0.01, "thumb should be tiny on huge file, got {thumb_ratio}");
+        assert!(
+            thumb_ratio < 0.01,
+            "thumb should be tiny on huge file, got {thumb_ratio}"
+        );
 
         // Midpoint round-trip
         let max_scroll = content_h - viewport_h;
         let mid_y = max_scroll * 0.5;
-        let (mid_item, mid_off) = list_pos_for_scroll_y(mid_y, chunk_count, est_chunk_h, viewport_h);
+        let (mid_item, mid_off) =
+            list_pos_for_scroll_y(mid_y, chunk_count, est_chunk_h, viewport_h);
         assert!(
             mid_item > chunk_count / 3 && mid_item < (chunk_count * 2) / 3,
             "midpoint item_ix {mid_item} should be near half of {chunk_count}"
