@@ -5,6 +5,8 @@
 
 pub mod config;
 pub mod engine;
+pub mod file_assoc;
 pub mod i18n;
 pub mod markdown;
 pub mod pathnorm;
+pub mod single_instance;

@@ -4,7 +4,7 @@
 mod actions;
 mod ui;
 
-pub use gmtext::{config, engine, i18n, markdown};
+pub use gmtext::{config, engine, file_assoc, i18n, markdown, single_instance};
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -53,6 +53,10 @@ fn main() {
         .init();
 
     let initial_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let single_instance = match gmtext::single_instance::acquire_or_forward(&initial_paths) {
+        gmtext::single_instance::InstanceRole::Primary(server) => Some(server),
+        gmtext::single_instance::InstanceRole::ForwardedToPrimary => return,
+    };
     let config_store = ConfigStore::new_default();
     let config = config_store.load();
 
@@ -102,8 +106,16 @@ fn main() {
                 Some(window),
                 cx,
             );
-            let view =
-                cx.new(|cx| GmtextApp::new(store_clone, config_clone, paths_clone, window, cx));
+            let view = cx.new(|cx| {
+                GmtextApp::new(
+                    store_clone,
+                    config_clone,
+                    paths_clone,
+                    single_instance,
+                    window,
+                    cx,
+                )
+            });
             cx.new(|cx| Root::new(view, window, cx))
         })
         .expect("Failed to open Gmtext main window");

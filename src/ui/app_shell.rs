@@ -40,6 +40,7 @@ use crate::ui::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
 use crate::ui::theme_palette::apply_theme;
 use crate::ui::tray::{TrayCommand, TrayController, hide_window, show_and_focus_window};
 use crate::ui::welcome::{RecentFileEntry, WelcomeProps, format_file_size, render_welcome};
+use gmtext::single_instance::SingleInstanceServer;
 
 const HEADER_HEIGHT: f32 = 38.0;
 
@@ -71,6 +72,7 @@ pub struct GmtextApp {
     toast_generation: u64,
     recent_entries: Vec<RecentFileEntry>,
     tray: Option<TrayController>,
+    single_instance: Option<SingleInstanceServer>,
     quitting: bool,
     _subs: Vec<gpui::Subscription>,
 }
@@ -86,6 +88,7 @@ impl GmtextApp {
         config_store: ConfigStore,
         mut config: AppConfig,
         initial_paths: Vec<PathBuf>,
+        single_instance: Option<SingleInstanceServer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -112,15 +115,24 @@ impl GmtextApp {
             p.set_root_folder(initial_folder.clone(), cx);
             p
         });
-        let language_filter_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(s_init.language_picker_placeholder));
+        let language_filter_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(s_init.language_picker_placeholder));
 
         let sub_sidebar = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
         let sub_goto = cx.subscribe_in(&goto_modal, window, Self::on_goto_event);
         let sub_settings = cx.subscribe_in(&settings_modal, window, Self::on_settings_event);
         let sub_palette = cx.subscribe_in(&command_palette, window, Self::on_palette_event);
-        let sub_lang_filter =
-            cx.subscribe_in(&language_filter_input, window, Self::on_language_filter_event);
+        let sub_lang_filter = cx.subscribe_in(
+            &language_filter_input,
+            window,
+            Self::on_language_filter_event,
+        );
+        let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.settings_modal.read(cx).is_visible() {
+                this.settings_modal
+                    .update(cx, |modal, cx| modal.refresh_integration_status(cx));
+            }
+        });
 
         let tray = match TrayController::new(locale) {
             Ok(t) => Some(t),
@@ -154,6 +166,7 @@ impl GmtextApp {
             toast_generation: 0,
             recent_entries,
             tray,
+            single_instance,
             quitting: false,
             _subs: vec![
                 sub_sidebar,
@@ -161,6 +174,7 @@ impl GmtextApp {
                 sub_settings,
                 sub_palette,
                 sub_lang_filter,
+                sub_activation,
             ],
         };
 
@@ -200,6 +214,7 @@ impl GmtextApp {
 
         app.start_external_file_watcher(cx);
         app.start_tray_poller(window, cx);
+        app.start_ipc_poller(window, cx);
 
         for p in initial_paths {
             if p.is_file() {
@@ -209,10 +224,7 @@ impl GmtextApp {
             }
         }
 
-        if !has_initial_files
-            && app.config.restore_session
-            && !app.config.session_tabs.is_empty()
-        {
+        if !has_initial_files && app.config.restore_session && !app.config.session_tabs.is_empty() {
             app.restore_saved_session(window, cx);
         }
 
@@ -304,6 +316,46 @@ impl GmtextApp {
         .detach();
     }
 
+    fn start_ipc_poller(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.single_instance.is_none() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let keep_going = this
+                    .update_in(cx, |this, window, cx| {
+                        let requests = match &this.single_instance {
+                            Some(server) => server.drain_requests(),
+                            None => return false,
+                        };
+                        for request in requests {
+                            if request.focus {
+                                show_and_focus_window(window);
+                                cx.activate(true);
+                            }
+                            for path in request.paths {
+                                let path = gmtext::pathnorm::normalize_user_path(&path);
+                                if path.is_dir() {
+                                    this.open_folder_path(path, cx);
+                                } else {
+                                    this.open_file_path(&path, window, cx);
+                                }
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn start_external_file_watcher(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -371,9 +423,7 @@ impl GmtextApp {
         let expected = self.toast_generation;
         self.toast_message = Some((msg.into(), is_error, Instant::now()));
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(3))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(3)).await;
             let _ = this.update(cx, |this, cx| {
                 if this.toast_generation == expected {
                     this.toast_message = None;
@@ -734,7 +784,15 @@ impl GmtextApp {
         let folder = self.config.recent_folder.clone();
         let has_active = self.active_tab.is_some();
         self.command_palette.update(cx, |cp, cx| {
-            cp.open(command_mode, has_active, open_tabs, recent, folder, window, cx);
+            cp.open(
+                command_mode,
+                has_active,
+                open_tabs,
+                recent,
+                folder,
+                window,
+                cx,
+            );
         });
         cx.notify();
     }

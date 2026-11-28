@@ -25,6 +25,7 @@ use crate::config::{
     AppConfig, ColorScheme, DEFAULT_FONT_SIZE, DefaultMdMode, MAX_FONT_SIZE, MIN_FONT_SIZE,
     ThemePreference,
 };
+use crate::file_assoc::IntegrationStatus;
 use crate::i18n::{Locale, Strings, strings};
 
 /// Active section inside the Settings Modal.
@@ -58,6 +59,7 @@ pub struct SettingsModal {
     config_path: PathBuf,
     feedback: Option<SharedString>,
     confirm_reset: bool,
+    integration_status: IntegrationStatus,
 }
 
 impl SettingsModal {
@@ -69,6 +71,7 @@ impl SettingsModal {
             config_path,
             feedback: None,
             confirm_reset: false,
+            integration_status: IntegrationStatus::default(),
         }
     }
 
@@ -80,6 +83,7 @@ impl SettingsModal {
         self.config = config;
         self.feedback = None;
         self.confirm_reset = false;
+        self.integration_status = crate::file_assoc::query_integration_status();
         self.visible = true;
         cx.notify();
     }
@@ -96,6 +100,82 @@ impl SettingsModal {
 
     pub fn sync_config(&mut self, config: AppConfig, cx: &mut Context<Self>) {
         self.config = config;
+        cx.notify();
+    }
+
+    /// Re-read Windows integration state, e.g. after returning from Default Apps.
+    pub fn refresh_integration_status(&mut self, cx: &mut Context<Self>) {
+        let next = crate::file_assoc::query_integration_status();
+        if next != self.integration_status {
+            self.integration_status = next;
+            cx.notify();
+        }
+    }
+
+    fn register_assoc(&mut self, open_system_settings: bool, cx: &mut Context<Self>) {
+        let s = strings(self.config.locale);
+        let result = match std::env::current_exe() {
+            Ok(exe) => crate::file_assoc::register_file_associations(&exe),
+            Err(err) => Err(err.into()),
+        };
+        match result {
+            Ok(()) => {
+                self.feedback = Some(s.assoc_feedback_registered.into());
+                if open_system_settings
+                    && let Err(err) = crate::file_assoc::open_windows_default_apps()
+                {
+                    tracing::warn!("Failed to open Windows default apps settings: {err}");
+                }
+            }
+            Err(err) => {
+                tracing::warn!("Failed to register file associations: {err}");
+                self.feedback = Some(s.assoc_feedback_failed.into());
+            }
+        }
+        self.integration_status = crate::file_assoc::query_integration_status();
+        cx.notify();
+    }
+
+    fn unregister_assoc(&mut self, cx: &mut Context<Self>) {
+        let s = strings(self.config.locale);
+        match crate::file_assoc::unregister_file_associations() {
+            Ok(()) => self.feedback = Some(s.assoc_feedback_unregistered.into()),
+            Err(err) => {
+                tracing::warn!("Failed to remove file associations: {err}");
+                self.feedback = Some(s.assoc_feedback_failed.into());
+            }
+        }
+        self.integration_status = crate::file_assoc::query_integration_status();
+        cx.notify();
+    }
+
+    fn set_context_menu(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let s = strings(self.config.locale);
+        let result = match std::env::current_exe() {
+            Ok(exe) => crate::file_assoc::set_context_menu_enabled(
+                enabled,
+                &exe,
+                s.assoc_context_menu_label,
+            ),
+            Err(err) => Err(err.into()),
+        };
+        match result {
+            Ok(()) => {
+                self.feedback = Some(
+                    if enabled {
+                        s.assoc_feedback_ctx_enabled
+                    } else {
+                        s.assoc_feedback_ctx_disabled
+                    }
+                    .into(),
+                );
+            }
+            Err(err) => {
+                tracing::warn!("Failed to toggle Explorer context menu: {err}");
+                self.feedback = Some(s.assoc_feedback_failed.into());
+            }
+        }
+        self.integration_status = crate::file_assoc::query_integration_status();
         cx.notify();
     }
 
@@ -304,11 +384,9 @@ impl Render for SettingsModal {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        div()
-                                            .text_color(colors.primary)
-                                            .child(gpui_component::Icon::new(LucideIcon::Settings).small()),
-                                    )
+                                    .child(div().text_color(colors.primary).child(
+                                        gpui_component::Icon::new(LucideIcon::Settings).small(),
+                                    ))
                                     .child(
                                         div()
                                             .text_size(px(15.0))
@@ -319,9 +397,11 @@ impl Render for SettingsModal {
                             )
                             .child(
                                 div().flex().flex_col().gap_1().children(
-                                    primary_nav.into_iter().enumerate().map(|(ix, (sec, ic, lbl))| {
-                                        self.render_nav_item(ix, sec, ic, lbl, cx)
-                                    }),
+                                    primary_nav.into_iter().enumerate().map(
+                                        |(ix, (sec, ic, lbl))| {
+                                            self.render_nav_item(ix, sec, ic, lbl, cx)
+                                        },
+                                    ),
                                 ),
                             )
                             .child(
@@ -472,7 +552,7 @@ impl SettingsModal {
             }),
         );
 
-        div()
+        let mut content = div()
             .flex()
             .flex_col()
             .gap_5()
@@ -513,8 +593,177 @@ impl SettingsModal {
                         }),
                     ),
                 ],
-            ))
-            .into_any_element()
+            ));
+
+        if self.integration_status.supported {
+            content = content.child(self.render_system_integration(s, &colors, cx));
+        }
+
+        content.into_any_element()
+    }
+
+    fn render_system_integration(
+        &self,
+        s: &Strings,
+        colors: &gpui_component::ThemeColor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = &self.integration_status;
+        let (status_text, status_color) = if status.registered {
+            (s.assoc_status_registered, colors.success)
+        } else {
+            (s.assoc_status_unregistered, colors.muted_foreground)
+        };
+
+        let pills = status
+            .extensions
+            .iter()
+            .map(|ext| {
+                let is_default = ext.is_default;
+                let text = if is_default {
+                    format!("{} · {}", ext.ext, s.assoc_status_default)
+                } else if let Some(handler) = ext.current_handler.as_deref() {
+                    format!("{} · {}", ext.ext, handler)
+                } else {
+                    ext.ext.to_string()
+                };
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if is_default {
+                        colors.primary.opacity(0.35)
+                    } else {
+                        colors.border.opacity(0.7)
+                    })
+                    .bg(if is_default {
+                        colors.primary.opacity(0.12)
+                    } else {
+                        colors.muted.opacity(0.5)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(11.0))
+                    .text_color(if is_default {
+                        colors.primary
+                    } else {
+                        colors.muted_foreground
+                    })
+                    .when(ext.ext == ".txt", |d| {
+                        d.font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .when(is_default, |d| {
+                        d.child(gpui_component::Icon::new(LucideIcon::Check).xsmall())
+                    })
+                    .child(text)
+            })
+            .collect::<Vec<_>>();
+
+        let warnings = div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .when(status.path_mismatch, |d| {
+                d.child(assoc_warning(s.assoc_path_mismatch_warn, colors))
+            })
+            .when(status.is_debug_build_path, |d| {
+                d.child(assoc_warning(s.assoc_debug_path_notice, colors))
+            });
+
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("assoc-set-default")
+                    .small()
+                    .primary()
+                    .icon(LucideIcon::ExternalLink)
+                    .label(s.assoc_open_default_apps)
+                    .on_click(cx.listener(|this, _, _, cx| this.register_assoc(true, cx))),
+            )
+            .when(status.path_mismatch, |d| {
+                d.child(
+                    Button::new("assoc-update-path")
+                        .small()
+                        .outline()
+                        .icon(LucideIcon::RefreshCw)
+                        .label(s.assoc_update_path)
+                        .on_click(cx.listener(|this, _, _, cx| this.register_assoc(false, cx))),
+                )
+            })
+            .when(status.registered, |d| {
+                d.child(
+                    Button::new("assoc-unregister")
+                        .small()
+                        .outline()
+                        .icon(LucideIcon::Trash)
+                        .label(s.assoc_unregister)
+                        .on_click(cx.listener(|this, _, _, cx| this.unregister_assoc(cx))),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("assoc-refresh")
+                    .small()
+                    .ghost()
+                    .icon(LucideIcon::RefreshCw)
+                    .tooltip(s.assoc_refresh)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.feedback = None;
+                        this.integration_status = crate::file_assoc::query_integration_status();
+                        cx.notify();
+                    })),
+            );
+
+        let has_warnings = status.path_mismatch || status.is_debug_build_path;
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(status_color)
+                    .child(status_text),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .children(pills),
+            )
+            .when(has_warnings, |d| d.child(warnings))
+            .child(actions);
+
+        settings_card(
+            Some(s.settings_grp_system_integration),
+            colors,
+            vec![
+                card_stacked_row(
+                    s.settings_file_assoc,
+                    s.settings_file_assoc_desc,
+                    colors,
+                    body,
+                ),
+                card_switch_row(
+                    "assoc-context-menu",
+                    s.settings_context_menu,
+                    s.settings_context_menu_desc,
+                    status.context_menu_enabled,
+                    colors,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_context_menu(*checked, cx);
+                    }),
+                ),
+            ],
+        )
+        .into_any_element()
     }
 
     fn render_appearance(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
@@ -636,8 +885,10 @@ impl SettingsModal {
             }),
         );
 
-        let scheme_cards = div().flex().gap_3().children(previews.into_iter().enumerate().map(
-            |(ix, pv)| {
+        let scheme_cards = div()
+            .flex()
+            .gap_3()
+            .children(previews.into_iter().enumerate().map(|(ix, pv)| {
                 let active = self.config.color_scheme == pv.scheme;
                 let scheme = pv.scheme;
                 div()
@@ -693,11 +944,7 @@ impl SettingsModal {
                                     .gap_1()
                                     .child(div().w(px(4.0)).h(px(4.0)).rounded_full().bg(pv.accent))
                                     .child(
-                                        div()
-                                            .w(px(14.0))
-                                            .h(px(3.0))
-                                            .rounded_full()
-                                            .bg(pv.line_b),
+                                        div().w(px(14.0)).h(px(3.0)).rounded_full().bg(pv.line_b),
                                     ),
                             )
                             // Mini body: sidebar + code lines
@@ -717,8 +964,19 @@ impl SettingsModal {
                                             .flex()
                                             .flex_col()
                                             .gap_1()
-                                            .child(div().h(px(2.5)).rounded_full().bg(pv.line_a.opacity(0.5)))
-                                            .child(div().h(px(2.5)).w(px(14.0)).rounded_full().bg(pv.line_b)),
+                                            .child(
+                                                div()
+                                                    .h(px(2.5))
+                                                    .rounded_full()
+                                                    .bg(pv.line_a.opacity(0.5)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(2.5))
+                                                    .w(px(14.0))
+                                                    .rounded_full()
+                                                    .bg(pv.line_b),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -728,9 +986,27 @@ impl SettingsModal {
                                             .flex_col()
                                             .justify_center()
                                             .gap_1()
-                                            .child(div().h(px(3.0)).w(px(52.0)).rounded_full().bg(pv.accent))
-                                            .child(div().h(px(3.0)).w(px(76.0)).rounded_full().bg(pv.line_a.opacity(0.65)))
-                                            .child(div().h(px(3.0)).w(px(42.0)).rounded_full().bg(pv.line_b)),
+                                            .child(
+                                                div()
+                                                    .h(px(3.0))
+                                                    .w(px(52.0))
+                                                    .rounded_full()
+                                                    .bg(pv.accent),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(3.0))
+                                                    .w(px(76.0))
+                                                    .rounded_full()
+                                                    .bg(pv.line_a.opacity(0.65)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(3.0))
+                                                    .w(px(42.0))
+                                                    .rounded_full()
+                                                    .bg(pv.line_b),
+                                            ),
                                     ),
                             ),
                     )
@@ -773,8 +1049,7 @@ impl SettingsModal {
                                 )
                             }),
                     )
-            },
-        ));
+            }));
 
         div()
             .flex()
@@ -1255,8 +1530,12 @@ impl SettingsModal {
         let mono_font = cx.theme().mono_font_family.clone();
 
         let render_col = |items: &[(&'static str, &'static str)]| {
-            div().flex_1().min_w_0().flex().flex_col().children(
-                items.iter().enumerate().map(|(ix, &(keys, desc))| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .children(items.iter().enumerate().map(|(ix, &(keys, desc))| {
                     div()
                         .when(ix > 0, |d| {
                             d.border_t_1().border_color(colors.border.opacity(0.4))
@@ -1289,8 +1568,7 @@ impl SettingsModal {
                                 .text_color(colors.foreground)
                                 .child(keys),
                         )
-                }),
-            )
+                }))
         };
 
         let shortcuts_card = settings_card(
@@ -1352,8 +1630,7 @@ impl SettingsModal {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let p = this.config_path.display().to_string();
                                 cx.write_to_clipboard(ClipboardItem::new_string(p));
-                                this.feedback =
-                                    Some(strings(this.config.locale).copied.into());
+                                this.feedback = Some(strings(this.config.locale).copied.into());
                                 cx.notify();
                             })),
                     )
@@ -1387,11 +1664,8 @@ impl SettingsModal {
                     .label(s.clear_recent)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.config.clear_recent_files();
-                        this.feedback = Some(
-                            strings(this.config.locale)
-                                .settings_cleared_recent
-                                .into(),
-                        );
+                        this.feedback =
+                            Some(strings(this.config.locale).settings_cleared_recent.into());
                         cx.emit(SettingsEvent::ClearRecentFiles);
                         cx.notify();
                     })),
@@ -1567,9 +1841,7 @@ impl SettingsModal {
                                             support_payload.clone(),
                                         ));
                                         this.feedback = Some(
-                                            strings(this.config.locale)
-                                                .about_support_copied
-                                                .into(),
+                                            strings(this.config.locale).about_support_copied.into(),
                                         );
                                         cx.notify();
                                     })),
@@ -1577,35 +1849,38 @@ impl SettingsModal {
                     )
                     .child(
                         div().w_full().flex().gap_2().children(
-                            info_tiles.into_iter().enumerate().map(|(ix, (label, val))| {
-                                div()
-                                    .flex_1()
-                                    .min_w(px(if ix == 2 { 210.0 } else { 0.0 }))
-                                    .px_2p5()
-                                    .py_2()
-                                    .rounded_lg()
-                                    .border_1()
-                                    .border_color(colors.border.opacity(0.6))
-                                    .bg(colors.muted.opacity(0.35))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(colors.muted_foreground)
-                                            .truncate()
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(colors.foreground)
-                                            .when(ix != 2, |d| d.truncate())
-                                            .child(val),
-                                    )
-                            }),
+                            info_tiles
+                                .into_iter()
+                                .enumerate()
+                                .map(|(ix, (label, val))| {
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(if ix == 2 { 210.0 } else { 0.0 }))
+                                        .px_2p5()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(colors.border.opacity(0.6))
+                                        .bg(colors.muted.opacity(0.35))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(colors.muted_foreground)
+                                                .truncate()
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.foreground)
+                                                .when(ix != 2, |d| d.truncate())
+                                                .child(val),
+                                        )
+                                }),
                         ),
                     ),
             )
@@ -1873,6 +2148,24 @@ fn card_switch_row(
     )
 }
 
+fn assoc_warning(text: &'static str, colors: &gpui_component::ThemeColor) -> AnyElement {
+    div()
+        .px_2p5()
+        .py_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(colors.warning.opacity(0.35))
+        .bg(colors.warning.opacity(0.12))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(px(11.0))
+        .text_color(colors.warning)
+        .child(gpui_component::Icon::new(LucideIcon::TriangleAlert).xsmall())
+        .child(text)
+        .into_any_element()
+}
+
 fn segmented_track<I: IntoIterator<Item = gpui::Stateful<gpui::Div>>>(
     colors: &gpui_component::ThemeColor,
     items: I,
@@ -1920,9 +2213,7 @@ fn segment_item(
         } else {
             gpui::transparent_black()
         })
-        .when(!active, |d| {
-            d.hover(|st| st.text_color(colors.foreground))
-        })
+        .when(!active, |d| d.hover(|st| st.text_color(colors.foreground)))
         .on_click(on_click)
         .flex()
         .items_center()
