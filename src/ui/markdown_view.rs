@@ -18,7 +18,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, FocusHandle,
     Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, InteractiveText,
     IntoElement, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, SharedString,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollEvent, SharedString,
     StatefulInteractiveElement as _, Styled, StyledText, TextLayout, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -27,14 +27,16 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{IconName, Sizable as _};
 
-use crate::actions::{CopySelection, SelectAll};
+use crate::actions::{CopySelection, SelectAll, ZoomIn, ZoomOut};
 use crate::engine::MAX_COPY_BYTES;
 use crate::engine::{LineSpan, floor_char_boundary, highlight_code_block, word_range_at};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
-    LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan, ResolvedImage, TableAlign, classify_link,
-    normalize_heading_slug,
+    LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan, RemoteImageState, ResolvedImage,
+    TableAlign, begin_remote_image_fetch, classify_link, fetch_remote_image_blocking,
+    lookup_remote_image, normalize_heading_slug,
 };
+use crate::ui::virtual_scrollbar::ProportionalListScrollHandle;
 
 type ScrollBlockCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type CodeHighlightCache = Rc<RefCell<HashMap<(usize, bool), Arc<Vec<LineSpan>>>>>;
@@ -50,6 +52,15 @@ pub enum MarkdownViewEvent {
     LocalLinkMissing(PathBuf),
     CopyFeedback {
         chars: usize,
+    },
+    OpenImageLightbox {
+        path: PathBuf,
+        title: String,
+        external_url: Option<String>,
+    },
+    ContextMenu {
+        position: Point<Pixels>,
+        has_selection: bool,
     },
 }
 
@@ -74,6 +85,12 @@ pub struct MarkdownView {
     line_height_ratio: f32,
     max_width: u32,
     locale: Locale,
+    load_remote_images: bool,
+    search_query: String,
+    search_case_sensitive: bool,
+    search_use_regex: bool,
+    search_regex: Option<regex::Regex>,
+    active_search_block: Option<usize>,
     copied_block: Option<(usize, Instant)>,
     code_highlight_cache: CodeHighlightCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
@@ -93,6 +110,7 @@ impl Focusable for MarkdownView {
 }
 
 impl MarkdownView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         doc: Arc<MarkdownDoc>,
         base_dir: Option<PathBuf>,
@@ -100,10 +118,11 @@ impl MarkdownView {
         line_height_ratio: f32,
         max_width: u32,
         locale: Locale,
+        load_remote_images: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let count = doc.blocks.len().max(1);
-        Self {
+        let view = Self {
             doc,
             base_dir,
             list_state: ListState::new(count, ListAlignment::Top, px(240.0)),
@@ -112,6 +131,12 @@ impl MarkdownView {
             line_height_ratio,
             max_width,
             locale,
+            load_remote_images,
+            search_query: String::new(),
+            search_case_sensitive: false,
+            search_use_regex: false,
+            search_regex: None,
+            active_search_block: None,
             copied_block: None,
             code_highlight_cache: Rc::new(RefCell::new(HashMap::new())),
             rendered_texts: Rc::new(RefCell::new(Vec::new())),
@@ -122,7 +147,11 @@ impl MarkdownView {
             preview_select_all: false,
             on_scroll_block: None,
             last_top_block: 0,
+        };
+        if view.load_remote_images {
+            view.trigger_remote_image_fetches(cx);
         }
+        view
     }
 
     pub fn set_document(
@@ -142,6 +171,9 @@ impl MarkdownView {
         self.selected_text_id = None;
         self.selected_range = None;
         self.preview_select_all = false;
+        if self.load_remote_images {
+            self.trigger_remote_image_fetches(cx);
+        }
         cx.notify();
     }
 
@@ -151,13 +183,63 @@ impl MarkdownView {
         line_height_ratio: f32,
         max_width: u32,
         locale: Locale,
+        load_remote_images: bool,
         cx: &mut Context<Self>,
     ) {
+        let enabled_remote = !self.load_remote_images && load_remote_images;
         self.font_size = font_size;
         self.line_height_ratio = line_height_ratio;
         self.max_width = max_width;
         self.locale = locale;
+        self.load_remote_images = load_remote_images;
+        if enabled_remote {
+            self.trigger_remote_image_fetches(cx);
+        }
         cx.notify();
+    }
+
+    pub fn set_search_highlight(
+        &mut self,
+        query: String,
+        case_sensitive: bool,
+        use_regex: bool,
+        active_block: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_query = query;
+        self.search_case_sensitive = case_sensitive;
+        self.search_use_regex = use_regex;
+        self.active_search_block = active_block;
+        self.search_regex = if self.search_query.is_empty() || !use_regex {
+            None
+        } else {
+            regex::RegexBuilder::new(&self.search_query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .ok()
+        };
+        cx.notify();
+    }
+
+    fn trigger_remote_image_fetches(&self, cx: &mut Context<Self>) {
+        let mut urls = Vec::new();
+        for block in &self.doc.blocks {
+            collect_remote_urls(block, &mut urls);
+        }
+        for url in urls {
+            if begin_remote_image_fetch(&url) {
+                cx.spawn(async move |this, cx| {
+                    let _ = cx
+                        .background_executor()
+                        .spawn(async move { fetch_remote_image_blocking(&url) })
+                        .await;
+                    let _ = this.update(cx, |_, cx| {
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     pub fn set_on_scroll(&mut self, cb: impl Fn(usize, &mut Window, &mut App) + 'static) {
@@ -306,6 +388,47 @@ impl MarkdownView {
         self.dragging = false;
     }
 
+    fn handle_right_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        let pos = ev.position;
+        let has_selection = self.preview_select_all
+            || self.selected_range.as_ref().is_some_and(|r| !r.is_empty());
+        let entity = cx.entity().clone();
+        window.defer(cx, move |_, cx| {
+            entity.update(cx, |_, cx| {
+                cx.emit(MarkdownViewEvent::ContextMenu {
+                    position: pos,
+                    has_selection,
+                });
+            });
+        });
+    }
+
+    fn handle_scroll_wheel(
+        &mut self,
+        ev: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ev.modifiers.control || ev.modifiers.platform {
+            let delta = ev
+                .delta
+                .pixel_delta(px((self.font_size * self.line_height_ratio).max(16.0)));
+            if delta.y > px(0.) {
+                window.dispatch_action(Box::new(ZoomIn), cx);
+                cx.stop_propagation();
+            } else if delta.y < px(0.) {
+                window.dispatch_action(Box::new(ZoomOut), cx);
+                cx.stop_propagation();
+            }
+        }
+    }
+
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.preview_select_all = true;
         self.selected_text_id = None;
@@ -401,6 +524,12 @@ impl Render for MarkdownView {
         let selected_text_id = self.selected_text_id.clone();
         let selected_range = self.selected_range.clone();
         let preview_select_all = self.preview_select_all;
+        let load_remote_images = self.load_remote_images;
+        let search_query = self.search_query.clone();
+        let search_case_sensitive = self.search_case_sensitive;
+        let search_use_regex = self.search_use_regex;
+        let search_regex = self.search_regex.clone();
+        let active_search_block = self.active_search_block;
 
         if doc.blocks.is_empty() {
             return div()
@@ -432,8 +561,10 @@ impl Render for MarkdownView {
             .text_color(colors.foreground)
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_right_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
+            .on_scroll(cx.listener(Self::handle_scroll_wheel))
             .on_action(cx.listener(Self::act_copy))
             .on_action(cx.listener(Self::act_select_all))
             .child(
@@ -448,6 +579,7 @@ impl Render for MarkdownView {
                         colors: cx.theme().colors,
                         mono_font: mono_font.clone(),
                         locale,
+                        load_remote_images,
                         copied: copied_block == Some(ix),
                         view_entity: view_entity.clone(),
                         code_cache: Rc::clone(&code_cache),
@@ -455,6 +587,11 @@ impl Render for MarkdownView {
                         selected_text_id: selected_text_id.clone(),
                         selected_range: selected_range.clone(),
                         preview_select_all,
+                        search_query: search_query.clone(),
+                        search_case_sensitive,
+                        search_use_regex,
+                        search_regex: search_regex.clone(),
+                        is_active_search_block: active_search_block == Some(ix),
                     };
                     let prefix = format!("md-{ix}");
                     div()
@@ -474,7 +611,11 @@ impl Render for MarkdownView {
                 .size_full()
                 .py_6(),
             )
-            .vertical_scrollbar(&self.list_state)
+            .vertical_scrollbar(&ProportionalListScrollHandle::new(
+                self.list_state.clone(),
+                self.doc.blocks.len(),
+                (base_fs * line_height_ratio * 2.4).max(36.0),
+            ))
             .into_any_element()
     }
 }
@@ -487,6 +628,7 @@ struct MdRenderCtx {
     colors: gpui_component::ThemeColor,
     mono_font: SharedString,
     locale: Locale,
+    load_remote_images: bool,
     copied: bool,
     view_entity: gpui::Entity<MarkdownView>,
     code_cache: CodeHighlightCache,
@@ -494,6 +636,11 @@ struct MdRenderCtx {
     selected_text_id: Option<String>,
     selected_range: Option<Range<usize>>,
     preview_select_all: bool,
+    search_query: String,
+    search_case_sensitive: bool,
+    search_use_regex: bool,
+    search_regex: Option<regex::Regex>,
+    is_active_search_block: bool,
 }
 
 fn render_block(
@@ -576,6 +723,7 @@ fn render_block(
                 })
                 .collect();
 
+            highlights = overlay_search_highlights(highlights, code, ctx);
             highlights = overlay_selection(
                 highlights,
                 selection_range(
@@ -953,6 +1101,7 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
         }
     }
 
+    highlights = overlay_search_highlights(highlights, &full, ctx);
     highlights = overlay_selection(
         highlights,
         selection_range(
@@ -1011,6 +1160,74 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
         .into_any_element()
 }
 
+fn render_local_image_element(
+    id_prefix: &str,
+    path: PathBuf,
+    title: String,
+    external_url: Option<String>,
+    caption: Option<&str>,
+    fallback_url: Option<String>,
+    ctx: &MdRenderCtx,
+) -> AnyElement {
+    let s = strings(ctx.locale);
+    let fallback_detail = path.display().to_string();
+    let fallback_label = s.image_unsupported.to_string();
+    let muted = ctx.colors.muted_foreground;
+    let border = ctx.colors.border;
+    let bg = ctx.colors.muted;
+    let view_entity = ctx.view_entity.clone();
+    let click_path = path.clone();
+    let click_title = title;
+    let click_ext = external_url;
+
+    div()
+        .w_full()
+        .my_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .id(ElementId::Name(format!("{id_prefix}-img-wrap").into()))
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let p = click_path.clone();
+                    let t = click_title.clone();
+                    let ext = click_ext.clone();
+                    view_entity.update(cx, |_, cx| {
+                        cx.emit(MarkdownViewEvent::OpenImageLightbox {
+                            path: p,
+                            title: t,
+                            external_url: ext,
+                        });
+                    });
+                })
+                .child(
+                    img(path)
+                        .id(ElementId::Name(format!("{id_prefix}-img").into()))
+                        .max_w(px(820.0))
+                        .max_h(px(720.0))
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .rounded_md()
+                        .with_fallback(move || {
+                            let label = fallback_label.clone();
+                            let detail = fallback_url.clone().unwrap_or_else(|| fallback_detail.clone());
+                            image_notice(label, detail, muted, border, bg)
+                        }),
+                ),
+        )
+        .when_some(caption, |d, alt| {
+            d.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(ctx.colors.muted_foreground)
+                    .child(alt.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
 fn render_image(
     id_prefix: &str,
     alt: &str,
@@ -1021,62 +1238,61 @@ fn render_image(
     let caption = if alt.is_empty() { None } else { Some(alt) };
     match source {
         ResolvedImage::Local(path) => {
-            let fallback_detail = path.display().to_string();
-            let fallback_label = s.image_unsupported.to_string();
-            let muted = ctx.colors.muted_foreground;
-            let border = ctx.colors.border;
-            let bg = ctx.colors.muted;
-            div()
-                .w_full()
-                .my_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    img(path.clone())
-                        .id(ElementId::Name(format!("{id_prefix}-img").into()))
-                        .max_w(px(820.0))
-                        .max_h(px(720.0))
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .rounded_md()
-                        .with_fallback(move || {
-                            image_notice(
-                                fallback_label.clone(),
-                                fallback_detail.clone(),
-                                muted,
-                                border,
-                                bg,
-                            )
-                        }),
-                )
-                .when_some(caption, |d, alt| {
-                    d.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(ctx.colors.muted_foreground)
-                            .child(alt.to_string()),
-                    )
-                })
-                .into_any_element()
+            let title = if alt.is_empty() {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image")
+                    .to_string()
+            } else {
+                alt.to_string()
+            };
+            render_local_image_element(id_prefix, path.clone(), title, None, caption, None, ctx)
         }
         ResolvedImage::Remote(remote) => {
-            let remote_url = remote.clone();
-            let detail = truncate_middle(remote, 180);
-            div()
-                .id(ElementId::Name(format!("{id_prefix}-remote").into()))
-                .cursor(CursorStyle::PointingHand)
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    let _ = open::that(&remote_url);
-                })
-                .child(image_notice(
-                    s.image_remote.to_string(),
-                    detail,
+            if !ctx.load_remote_images {
+                return clickable_remote_notice(
+                    id_prefix,
+                    s.image_remote_disabled,
+                    remote,
                     ctx.colors.link,
                     ctx.colors.border,
                     ctx.colors.muted,
-                ))
-                .into_any_element()
+                );
+            }
+            match lookup_remote_image(remote) {
+                Some(RemoteImageState::Ready(local_path)) => {
+                    let title = if alt.is_empty() {
+                        remote.clone()
+                    } else {
+                        alt.to_string()
+                    };
+                    render_local_image_element(
+                        id_prefix,
+                        local_path,
+                        title,
+                        Some(remote.clone()),
+                        caption,
+                        Some(truncate_middle(remote, 180)),
+                        ctx,
+                    )
+                }
+                Some(RemoteImageState::Failed(_)) => clickable_remote_notice(
+                    id_prefix,
+                    s.image_remote_failed,
+                    remote,
+                    ctx.colors.link,
+                    ctx.colors.border,
+                    ctx.colors.muted,
+                ),
+                Some(RemoteImageState::Loading) | None => clickable_remote_notice(
+                    id_prefix,
+                    s.image_loading,
+                    remote,
+                    ctx.colors.muted_foreground,
+                    ctx.colors.border,
+                    ctx.colors.muted,
+                ),
+            }
         }
         ResolvedImage::Missing(detail) => image_notice(
             s.image_missing.to_string(),
@@ -1100,6 +1316,27 @@ fn render_image(
             ctx.colors.muted,
         ),
     }
+}
+
+fn clickable_remote_notice(
+    id_prefix: &str,
+    message: &str,
+    remote: &str,
+    fg: Hsla,
+    border: Hsla,
+    bg: Hsla,
+) -> AnyElement {
+    let remote_url = remote.to_string();
+    let detail = truncate_middle(remote, 180);
+    div()
+        .id(ElementId::Name(format!("{id_prefix}-remote").into()))
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = open::that(&remote_url);
+        })
+        .child(image_notice(message.to_string(), detail, fg, border, bg))
+        .into_any_element()
 }
 
 fn image_notice(message: String, detail: String, fg: Hsla, border: Hsla, bg: Hsla) -> AnyElement {
@@ -1229,6 +1466,133 @@ fn overlay_selection(
     before.extend(tails);
     before.extend(after);
     before
+}
+
+fn collect_remote_urls(block: &MdBlock, out: &mut Vec<String>) {
+    match block {
+        MdBlock::Image {
+            source: ResolvedImage::Remote(url),
+            ..
+        } => {
+            if !out.contains(url) {
+                out.push(url.clone());
+            }
+        }
+        MdBlock::BlockQuote { blocks, .. } => {
+            for b in blocks {
+                collect_remote_urls(b, out);
+            }
+        }
+        MdBlock::List { items, .. } => {
+            for item in items {
+                for b in &item.children {
+                    collect_remote_urls(b, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn overlay_search_highlights(
+    mut highlights: Vec<(Range<usize>, HighlightStyle)>,
+    text: &str,
+    ctx: &MdRenderCtx,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if ctx.search_query.is_empty() || text.is_empty() {
+        return highlights;
+    }
+    let mut matches: Vec<Range<usize>> = Vec::new();
+    if ctx.search_use_regex {
+        if let Some(re) = &ctx.search_regex {
+            for m in re.find_iter(text).take(64) {
+                if m.start() < m.end()
+                    && text.is_char_boundary(m.start())
+                    && text.is_char_boundary(m.end())
+                {
+                    matches.push(m.start()..m.end());
+                }
+            }
+        }
+    } else if ctx.search_case_sensitive {
+        let mut from = 0;
+        while let Some(pos) = text[from..].find(&ctx.search_query) {
+            let start = from + pos;
+            let end = start + ctx.search_query.len();
+            matches.push(start..end);
+            from = end;
+            if matches.len() >= 64 {
+                break;
+            }
+        }
+    } else {
+        let lower_text = text.to_ascii_lowercase();
+        let lower_q = ctx.search_query.to_ascii_lowercase();
+        if !lower_q.is_empty() && lower_text.len() == text.len() {
+            let mut from = 0;
+            while let Some(pos) = lower_text[from..].find(&lower_q) {
+                let start = from + pos;
+                let end = start + lower_q.len();
+                if text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    matches.push(start..end);
+                }
+                from = end;
+                if matches.len() >= 64 {
+                    break;
+                }
+            }
+        } else {
+            let mut from = 0;
+            while let Some(pos) = text[from..].find(&ctx.search_query) {
+                let start = from + pos;
+                let end = start + ctx.search_query.len();
+                matches.push(start..end);
+                from = end;
+                if matches.len() >= 64 {
+                    break;
+                }
+            }
+        }
+    }
+
+    if matches.is_empty() {
+        return highlights;
+    }
+    let bg = if ctx.is_active_search_block {
+        if ctx.is_dark {
+            Hsla::from(Rgba {
+                r: 0.98,
+                g: 0.52,
+                b: 0.14,
+                a: 0.55,
+            })
+        } else {
+            Hsla::from(Rgba {
+                r: 0.96,
+                g: 0.48,
+                b: 0.12,
+                a: 0.52,
+            })
+        }
+    } else if ctx.is_dark {
+        Hsla::from(Rgba {
+            r: 0.92,
+            g: 0.68,
+            b: 0.16,
+            a: 0.28,
+        })
+    } else {
+        Hsla::from(Rgba {
+            r: 0.98,
+            g: 0.78,
+            b: 0.18,
+            a: 0.36,
+        })
+    };
+    for m in matches {
+        highlights = overlay_selection(highlights, Some(m), bg);
+    }
+    highlights
 }
 
 fn stable_hash_str(s: &str) -> usize {

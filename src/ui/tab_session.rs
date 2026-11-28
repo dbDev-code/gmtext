@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, ScrollStrategy,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render,
+    ScrollStrategy, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -53,6 +53,15 @@ pub enum TabSessionEvent {
     },
     OpenLocalDirectory(PathBuf),
     LocalLinkMissing(PathBuf),
+    OpenImageLightbox {
+        path: PathBuf,
+        title: String,
+        external_url: Option<String>,
+    },
+    ContextMenu {
+        position: Point<Pixels>,
+        has_selection: bool,
+    },
 }
 
 impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
@@ -66,6 +75,7 @@ pub struct ViewerPrefs {
     pub show_line_numbers: bool,
     pub sync_scroll_enabled: bool,
     pub default_md_mode: DefaultMdMode,
+    pub load_remote_images: bool,
     pub md_huge_threshold_mb: u64,
     pub md_max_width: u32,
     pub locale: Locale,
@@ -103,7 +113,7 @@ impl TabSession {
         cx: &mut Context<Self>,
     ) -> Self {
         let s = strings(prefs.locale);
-        let highlighter = Arc::new(ViewportHighlighter::for_path(doc.path()));
+        let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
         let base_dir = doc.path().parent().map(PathBuf::from);
         let (last_mtime, last_len) = read_file_stamp(doc.path(), doc.file_size());
 
@@ -129,6 +139,7 @@ impl TabSession {
                 prefs.line_height,
                 prefs.md_max_width,
                 prefs.locale,
+                prefs.load_remote_images,
                 cx,
             )
         });
@@ -205,6 +216,16 @@ impl TabSession {
                     cx.emit(TabSessionEvent::TitleOrStatusChanged);
                 });
             });
+
+            let e4 = self_entity.clone();
+            tv.set_on_context_menu(move |position, has_selection, _, cx| {
+                e4.update(cx, |_, cx| {
+                    cx.emit(TabSessionEvent::ContextMenu {
+                        position,
+                        has_selection,
+                    });
+                });
+            });
         });
 
         let self_entity2 = cx.entity().clone();
@@ -278,6 +299,26 @@ impl TabSession {
                     capped: false,
                 });
             }
+            MarkdownViewEvent::OpenImageLightbox {
+                path,
+                title,
+                external_url,
+            } => {
+                cx.emit(TabSessionEvent::OpenImageLightbox {
+                    path: path.clone(),
+                    title: title.clone(),
+                    external_url: external_url.clone(),
+                });
+            }
+            MarkdownViewEvent::ContextMenu {
+                position,
+                has_selection,
+            } => {
+                cx.emit(TabSessionEvent::ContextMenu {
+                    position: *position,
+                    has_selection: *has_selection,
+                });
+            }
         }
     }
 
@@ -288,6 +329,9 @@ impl TabSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let query = self.search_bar.read(cx).query(cx);
+        let case_sensitive = self.search_bar.read(cx).case_sensitive();
+        let use_regex = self.search_bar.read(cx).use_regex();
         match ev {
             SearchBarEvent::FocusMatch(m) => {
                 let job = self.search_bar.read(cx).job();
@@ -296,18 +340,44 @@ impl TabSession {
                     tv.set_search_state(job, active, cx);
                     tv.scroll_to_line(m.line_idx, ScrollStrategy::Center, false, Some(window), cx);
                 });
+                if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
+                    let block_idx = source_line_to_block(&md_doc.blocks, m.line_idx);
+                    self.markdown_view.update(cx, |mv, cx| {
+                        mv.set_search_highlight(
+                            query,
+                            case_sensitive,
+                            use_regex,
+                            Some(block_idx),
+                            cx,
+                        );
+                        mv.scroll_to_block(block_idx, cx);
+                    });
+                }
             }
             SearchBarEvent::ResultsUpdated => {
                 let job = self.search_bar.read(cx).job();
                 let active = self.search_bar.read(cx).active_match_coords();
+                let active_block = active.as_ref().and_then(|(line, _)| {
+                    if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
+                        Some(source_line_to_block(&md_doc.blocks, *line))
+                    } else {
+                        None
+                    }
+                });
                 self.text_viewport.update(cx, |tv, cx| {
                     tv.set_search_state(job, active, cx);
+                });
+                self.markdown_view.update(cx, |mv, cx| {
+                    mv.set_search_highlight(query, case_sensitive, use_regex, active_block, cx);
                 });
                 self.ensure_background_poll(cx);
             }
             SearchBarEvent::Closed => {
                 self.text_viewport.update(cx, |tv, cx| {
                     tv.set_search_state(SearchJob::empty(), None, cx);
+                });
+                self.markdown_view.update(cx, |mv, cx| {
+                    mv.set_search_highlight(String::new(), false, false, None, cx);
                 });
             }
         }
@@ -472,6 +542,38 @@ impl TabSession {
         &self.doc
     }
 
+    pub fn language_name(&self) -> &'static str {
+        self.highlighter.language_name()
+    }
+
+    pub fn set_language(&mut self, lang_name: &str, cx: &mut Context<Self>) {
+        let new_hl = Arc::new(ViewportHighlighter::with_language_name(lang_name));
+        self.highlighter = Arc::clone(&new_hl);
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.set_highlighter(new_hl, cx);
+        });
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+        cx.notify();
+    }
+
+    pub fn restore_position(
+        &mut self,
+        line: usize,
+        mode: Option<MarkdownViewMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(m) = mode
+            && self.doc.is_markdown()
+            && !matches!(self.md_state, MarkdownLoadState::DeferredHuge)
+        {
+            self.set_view_mode(m, cx);
+        }
+        if line > 0 {
+            self.jump_to_line(line, window, cx);
+        }
+    }
+
     pub fn view_mode(&self) -> MarkdownViewMode {
         self.view_mode
     }
@@ -583,9 +685,6 @@ impl TabSession {
     }
 
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view_mode == MarkdownViewMode::Preview {
-            self.view_mode = MarkdownViewMode::Split;
-        }
         self.search_bar.update(cx, |sb, cx| sb.open(window, cx));
         cx.notify();
     }
@@ -663,7 +762,7 @@ impl TabSession {
         self.externally_modified = false;
         self.force_open_binary = false;
 
-        let new_hl = Arc::new(ViewportHighlighter::for_path(new_doc.path()));
+        let new_hl = Arc::new(ViewportHighlighter::for_document(&new_doc));
         self.doc = new_doc;
         self.highlighter = new_hl;
         self.tail_follow = if tail_to_bottom {
@@ -724,6 +823,7 @@ impl TabSession {
                 prefs.line_height,
                 prefs.md_max_width,
                 prefs.locale,
+                prefs.load_remote_images,
                 cx,
             );
         });
@@ -866,7 +966,7 @@ impl Render for TabSession {
                                 .icon(LucideIcon::Eye)
                                 .label(s.huge_md_force_render)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.view_mode = MarkdownViewMode::Split;
+                                    this.view_mode = MarkdownViewMode::Preview;
                                     this.start_markdown_parse(cx);
                                     cx.emit(TabSessionEvent::TitleOrStatusChanged);
                                 })),
