@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-11-28
+
+### Fixed
+- Replaced `gpui_component::TitleBar` with a custom `HeaderBar` where interactive buttons sit outside `WindowControlArea::Drag`, fixing Windows `WM_NCHITTEST` (`HTCAPTION`) swallowing top-bar button clicks.
+- Replaced blocking `rfd::FileDialog` calls with GPUI's native asynchronous `cx.prompt_for_paths` for file and folder opening.
+- Mounted overlay modals (`GotoLineModal`, `SettingsModal`, `SearchBar`, `EncodingPicker`) conditionally only when visible.
+
+### Added
+- Dedicated 4-section **Settings Modal** (`Ctrl+,`) covering Appearance & Language, Reading & Typography, Markdown, and Shortcuts & Data with live preview and reset-to-defaults.
+- Three curated eye-friendly color palettes (`Charcoal`, `Midnight`, `Paper`) for both Dark and Light modes.
+- Interactive StatusBar controls (click line number to jump, click wrap to toggle, click encoding to open the Encoding Picker popover, click font size to open Settings).
+- Smart Welcome screen sidebar handling (hides empty sidebar until a folder or sidebar toggle is used) and auto-switching to Outline when opening a Markdown file without a folder.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

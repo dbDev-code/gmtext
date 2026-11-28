@@ -22,6 +22,7 @@ pub fn render_welcome<V: 'static>(
     props: WelcomeProps<'_>,
     on_open_file: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     on_open_folder: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    on_open_settings: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     on_open_recent: impl Fn(&mut V, PathBuf, &mut Window, &mut Context<V>) + Clone + 'static,
     on_clear_recent: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
@@ -36,6 +37,7 @@ pub fn render_welcome<V: 'static>(
         ("Ctrl+1 / 2 / 3", s.shortcut_modes),
         ("Alt+Z", s.shortcut_wrap),
         ("Ctrl+B", s.shortcut_sidebar),
+        ("Ctrl+,", s.shortcut_settings),
     ];
 
     div()
@@ -50,7 +52,7 @@ pub fn render_welcome<V: 'static>(
         .child(
             div()
                 .w_full()
-                .max_w(px(760.0))
+                .max_w(px(780.0))
                 .flex()
                 .flex_col()
                 .gap_6()
@@ -76,7 +78,7 @@ pub fn render_welcome<V: 'static>(
                         .child(
                             div()
                                 .text_size(px(12.5))
-                                .text_color(colors.muted_foreground.opacity(0.8))
+                                .text_color(colors.muted_foreground.opacity(0.85))
                                 .child(s.welcome_drop_hint),
                         ),
                 )
@@ -85,7 +87,7 @@ pub fn render_welcome<V: 'static>(
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap_2p5()
                         .child(
                             Button::new("welcome-open-file")
                                 .primary()
@@ -103,6 +105,15 @@ pub fn render_welcome<V: 'static>(
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     on_open_folder(this, window, cx);
                                 })),
+                        )
+                        .child(
+                            Button::new("welcome-open-settings")
+                                .ghost()
+                                .icon(LucideIcon::Settings)
+                                .label(s.settings_title)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_open_settings(this, window, cx);
+                                })),
                         ),
                 )
                 // Recent files + Shortcuts two-column grid
@@ -110,7 +121,7 @@ pub fn render_welcome<V: 'static>(
                     div()
                         .w_full()
                         .flex()
-                        .gap_6()
+                        .gap_5()
                         // Recent files
                         .child(
                             div()
@@ -120,7 +131,7 @@ pub fn render_welcome<V: 'static>(
                                 .rounded_lg()
                                 .border_1()
                                 .border_color(colors.border)
-                                .bg(colors.muted.opacity(0.2))
+                                .bg(colors.muted.opacity(0.32))
                                 .flex()
                                 .flex_col()
                                 .gap_2p5()
@@ -154,7 +165,7 @@ pub fn render_welcome<V: 'static>(
                                 .when(props.recent_files.is_empty(), |d| {
                                     d.child(
                                         div()
-                                            .py_4()
+                                            .py_6()
                                             .text_size(px(12.5))
                                             .text_color(colors.muted_foreground)
                                             .child(s.no_recent_files),
@@ -206,16 +217,16 @@ pub fn render_welcome<V: 'static>(
                         // Shortcuts card
                         .child(
                             div()
-                                .w(px(280.0))
+                                .w(px(290.0))
                                 .flex_shrink_0()
                                 .p_4()
                                 .rounded_lg()
                                 .border_1()
                                 .border_color(colors.border)
-                                .bg(colors.muted.opacity(0.2))
+                                .bg(colors.muted.opacity(0.32))
                                 .flex()
                                 .flex_col()
-                                .gap_2p5()
+                                .gap_2()
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -228,7 +239,7 @@ pub fn render_welcome<V: 'static>(
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .py_1()
+                                        .py_0p5()
                                         .text_size(px(12.0))
                                         .child(
                                             div().text_color(colors.muted_foreground).child(desc),

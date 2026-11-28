@@ -26,6 +26,16 @@ use crate::engine::{
 type CopyFeedbackCallback = Box<dyn Fn(usize, bool, &mut Window, &mut App) + 'static>;
 type ScrollLineCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 
+/// Display preferences for [`TextViewport`].
+#[derive(Debug, Clone)]
+pub struct TextViewportPrefs {
+    pub font_size: f32,
+    pub line_height_ratio: f32,
+    pub word_wrap: bool,
+    pub show_line_numbers: bool,
+    pub truncated_badge: SharedString,
+}
+
 /// Virtualized text viewport entity.
 pub struct TextViewport {
     id: ElementId,
@@ -34,6 +44,7 @@ pub struct TextViewport {
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
     font_size: f32,
+    line_height_ratio: f32,
     word_wrap: bool,
     show_line_numbers: bool,
     selection: TextSelection,
@@ -59,10 +70,7 @@ impl TextViewport {
     pub fn new(
         doc: Arc<Document>,
         highlighter: Arc<ViewportHighlighter>,
-        font_size: f32,
-        word_wrap: bool,
-        show_line_numbers: bool,
-        truncated_badge: impl Into<SharedString>,
+        prefs: TextViewportPrefs,
         cx: &mut Context<Self>,
     ) -> Self {
         let id = ElementId::Name(format!("text-viewport-{}", cx.entity_id()).into());
@@ -72,9 +80,10 @@ impl TextViewport {
             highlighter,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            font_size,
-            word_wrap,
-            show_line_numbers,
+            font_size: prefs.font_size,
+            line_height_ratio: prefs.line_height_ratio,
+            word_wrap: prefs.word_wrap,
+            show_line_numbers: prefs.show_line_numbers,
             selection: TextSelection::default(),
             dragging: false,
             active_line: 0,
@@ -82,7 +91,7 @@ impl TextViewport {
             last_viewport_bounds: Bounds::default(),
             search_job: SearchJob::empty(),
             active_match: None,
-            truncated_badge: truncated_badge.into(),
+            truncated_badge: prefs.truncated_badge,
             on_copy_feedback: None,
             on_scroll_callback: None,
             last_reported_top_line: 0,
@@ -103,18 +112,12 @@ impl TextViewport {
         cx.notify();
     }
 
-    pub fn set_preferences(
-        &mut self,
-        font_size: f32,
-        word_wrap: bool,
-        show_line_numbers: bool,
-        truncated_badge: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.font_size = font_size;
-        self.word_wrap = word_wrap;
-        self.show_line_numbers = show_line_numbers;
-        self.truncated_badge = truncated_badge.into();
+    pub fn set_preferences(&mut self, prefs: TextViewportPrefs, cx: &mut Context<Self>) {
+        self.font_size = prefs.font_size;
+        self.line_height_ratio = prefs.line_height_ratio;
+        self.word_wrap = prefs.word_wrap;
+        self.show_line_numbers = prefs.show_line_numbers;
+        self.truncated_badge = prefs.truncated_badge;
         cx.notify();
     }
 
@@ -212,7 +215,7 @@ impl TextViewport {
 
     #[inline]
     fn row_height(&self) -> Pixels {
-        px((self.font_size * 1.55).round().max(18.0))
+        px((self.font_size * self.line_height_ratio).round().max(18.0))
     }
 
     #[inline]

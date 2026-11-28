@@ -14,16 +14,17 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
-use crate::engine::{Document, SearchJob, ViewportHighlighter};
+use crate::config::DefaultMdMode;
+use crate::engine::{Document, SearchJob, TextEncoding, ViewportHighlighter};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
-    HUGE_MD_PREVIEW_THRESHOLD, MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem,
-    block_to_source_line, parse_markdown, source_line_to_block,
+    MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem, block_to_source_line,
+    parse_markdown, source_line_to_block,
 };
 use crate::ui::markdown_view::MarkdownView;
 use crate::ui::search_bar::{SearchBar, SearchBarEvent};
 use crate::ui::split_view::render_split_view;
-use crate::ui::text_viewport::TextViewport;
+use crate::ui::text_viewport::{TextViewport, TextViewportPrefs};
 
 /// Background Markdown parsing status.
 #[derive(Debug, Clone)]
@@ -48,9 +49,13 @@ impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
 #[derive(Debug, Clone, Copy)]
 pub struct ViewerPrefs {
     pub font_size: f32,
+    pub line_height: f32,
     pub word_wrap: bool,
     pub show_line_numbers: bool,
     pub sync_scroll_enabled: bool,
+    pub default_md_mode: DefaultMdMode,
+    pub md_huge_threshold_mb: u64,
+    pub md_max_width: u32,
     pub locale: Locale,
 }
 
@@ -65,6 +70,7 @@ pub struct TabSession {
     search_bar: Entity<SearchBar>,
     sync_guard: ScrollSyncGuard,
     sync_scroll_enabled: bool,
+    md_huge_threshold_bytes: u64,
     locale: Locale,
     polling_active: bool,
     _subs: Vec<gpui::Subscription>,
@@ -83,10 +89,13 @@ impl TabSession {
             TextViewport::new(
                 Arc::clone(&doc),
                 Arc::clone(&highlighter),
-                prefs.font_size,
-                prefs.word_wrap,
-                prefs.show_line_numbers,
-                s.line_truncated_badge,
+                TextViewportPrefs {
+                    font_size: prefs.font_size,
+                    line_height_ratio: prefs.line_height,
+                    word_wrap: prefs.word_wrap,
+                    show_line_numbers: prefs.show_line_numbers,
+                    truncated_badge: s.line_truncated_badge.into(),
+                },
                 cx,
             )
         });
@@ -94,19 +103,27 @@ impl TabSession {
             MarkdownView::new(
                 Arc::new(MarkdownDoc::default()),
                 prefs.font_size,
+                prefs.line_height,
+                prefs.md_max_width,
                 prefs.locale,
                 cx,
             )
         });
         let search_bar = cx.new(|cx| SearchBar::new(Arc::clone(&doc), prefs.locale, window, cx));
 
+        let threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
+        let default_mode = match prefs.default_md_mode {
+            DefaultMdMode::Source => MarkdownViewMode::Source,
+            DefaultMdMode::Preview => MarkdownViewMode::Preview,
+            DefaultMdMode::Split => MarkdownViewMode::Split,
+        };
         let is_md = doc.is_markdown();
         let (view_mode, md_state) = if !is_md {
             (MarkdownViewMode::Source, MarkdownLoadState::NotMarkdown)
-        } else if doc.file_size() > HUGE_MD_PREVIEW_THRESHOLD {
+        } else if doc.file_size() > threshold_bytes {
             (MarkdownViewMode::Source, MarkdownLoadState::DeferredHuge)
         } else {
-            (MarkdownViewMode::Split, MarkdownLoadState::Loading)
+            (default_mode, MarkdownLoadState::Loading)
         };
 
         let search_sub = cx.subscribe_in(&search_bar, window, Self::on_search_event);
@@ -120,6 +137,7 @@ impl TabSession {
             search_bar,
             sync_guard: ScrollSyncGuard::default(),
             sync_scroll_enabled: prefs.sync_scroll_enabled,
+            md_huge_threshold_bytes: threshold_bytes,
             locale: prefs.locale,
             polling_active: false,
             _subs: vec![search_sub],
@@ -383,9 +401,11 @@ impl TabSession {
         });
     }
 
-    pub fn cycle_encoding(&mut self, cx: &mut Context<Self>) {
-        let next = self.doc.encoding().next();
-        self.doc.set_encoding(next);
+    pub fn set_encoding(&mut self, enc: TextEncoding, cx: &mut Context<Self>) {
+        if self.doc.encoding() == enc {
+            return;
+        }
+        self.doc.set_encoding(enc);
         self.highlighter.clear_cache();
         self.text_viewport.update(cx, |_, cx| cx.notify());
         self.ensure_background_poll(cx);
@@ -408,7 +428,7 @@ impl TabSession {
             sb.set_document(Arc::clone(&self.doc), cx);
         });
         if self.doc.is_markdown() {
-            if self.doc.file_size() > HUGE_MD_PREVIEW_THRESHOLD {
+            if self.doc.file_size() > self.md_huge_threshold_bytes {
                 self.md_state = MarkdownLoadState::DeferredHuge;
             } else {
                 self.start_markdown_parse(cx);
@@ -429,19 +449,29 @@ impl TabSession {
         let locale_changed = self.locale != prefs.locale;
         self.locale = prefs.locale;
         self.sync_scroll_enabled = prefs.sync_scroll_enabled;
+        self.md_huge_threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
         let badge = strings(prefs.locale).line_truncated_badge;
 
         self.text_viewport.update(cx, |tv, cx| {
             tv.set_preferences(
-                prefs.font_size,
-                prefs.word_wrap,
-                prefs.show_line_numbers,
-                badge,
+                TextViewportPrefs {
+                    font_size: prefs.font_size,
+                    line_height_ratio: prefs.line_height,
+                    word_wrap: prefs.word_wrap,
+                    show_line_numbers: prefs.show_line_numbers,
+                    truncated_badge: badge.into(),
+                },
                 cx,
             );
         });
         self.markdown_view.update(cx, |mv, cx| {
-            mv.set_preferences(prefs.font_size, prefs.locale, cx);
+            mv.set_preferences(
+                prefs.font_size,
+                prefs.line_height,
+                prefs.md_max_width,
+                prefs.locale,
+                cx,
+            );
         });
         if locale_changed {
             self.search_bar.update(cx, |sb, cx| {
@@ -554,13 +584,15 @@ impl Render for TabSession {
                     .w_full()
                     .relative()
                     .child(body)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_3()
-                            .right_5()
-                            .child(self.search_bar.clone()),
-                    ),
+                    .when(self.search_bar.read(cx).is_visible(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_3()
+                                .right_5()
+                                .child(self.search_bar.clone()),
+                        )
+                    }),
             )
             .into_any_element()
     }

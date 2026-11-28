@@ -24,6 +24,15 @@ pub const MAX_FONT_SIZE: f32 = 32.0;
 /// Default font size in logical pixels.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 
+/// Default line height multiplier.
+pub const DEFAULT_LINE_HEIGHT: f32 = 1.55;
+
+/// Default large-Markdown preview threshold in MB.
+pub const DEFAULT_MD_THRESHOLD_MB: u64 = 10;
+
+/// Default Markdown preview maximum reading width in logical pixels.
+pub const DEFAULT_MD_MAX_WIDTH: u32 = 860;
+
 /// User-selected theme mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -45,18 +54,53 @@ impl ThemePreference {
     }
 }
 
+/// Curated eye-friendly color palette preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorScheme {
+    #[default]
+    Charcoal,
+    Midnight,
+    Paper,
+}
+
+impl ColorScheme {
+    pub const fn all() -> &'static [ColorScheme] {
+        &[
+            ColorScheme::Charcoal,
+            ColorScheme::Midnight,
+            ColorScheme::Paper,
+        ]
+    }
+}
+
+/// Default open mode for `.md` files (kept decoupled from `markdown` module for serde).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DefaultMdMode {
+    Source,
+    Preview,
+    #[default]
+    Split,
+}
+
 /// Persisted application preferences and MRU history.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
     pub locale: Locale,
     pub theme_mode: ThemePreference,
+    pub color_scheme: ColorScheme,
     pub font_size: f32,
+    pub line_height: f32,
     pub word_wrap: bool,
     pub show_line_numbers: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub sync_scroll: bool,
+    pub default_md_mode: DefaultMdMode,
+    pub md_huge_threshold_mb: u64,
+    pub md_max_width: u32,
     pub recent_files: Vec<PathBuf>,
     pub recent_folder: Option<PathBuf>,
 }
@@ -66,12 +110,17 @@ impl Default for AppConfig {
         Self {
             locale: Locale::ZhCn,
             theme_mode: ThemePreference::Dark,
+            color_scheme: ColorScheme::Charcoal,
             font_size: DEFAULT_FONT_SIZE,
+            line_height: DEFAULT_LINE_HEIGHT,
             word_wrap: false,
             show_line_numbers: true,
             sidebar_open: true,
             sidebar_width: 240.0,
             sync_scroll: true,
+            default_md_mode: DefaultMdMode::Split,
+            md_huge_threshold_mb: DEFAULT_MD_THRESHOLD_MB,
+            md_max_width: DEFAULT_MD_MAX_WIDTH,
             recent_files: Vec::new(),
             recent_folder: None,
         }
@@ -86,10 +135,20 @@ impl AppConfig {
         }
         self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
 
+        if !self.line_height.is_finite() {
+            self.line_height = DEFAULT_LINE_HEIGHT;
+        }
+        self.line_height = self.line_height.clamp(1.2, 2.2);
+
         if !self.sidebar_width.is_finite() {
             self.sidebar_width = 240.0;
         }
         self.sidebar_width = self.sidebar_width.clamp(160.0, 520.0);
+
+        self.md_huge_threshold_mb = self.md_huge_threshold_mb.clamp(1, 128);
+        if self.md_max_width != 0 {
+            self.md_max_width = self.md_max_width.clamp(600, 2400);
+        }
 
         // Deduplicate recent files preserving MRU order and cap length.
         let mut deduped = Vec::with_capacity(self.recent_files.len().min(MAX_RECENT_FILES));
@@ -102,6 +161,15 @@ impl AppConfig {
             }
         }
         self.recent_files = deduped;
+    }
+
+    /// Resets preference fields to defaults while keeping recent file history intact.
+    pub fn reset_defaults(&mut self) {
+        let recent_files = std::mem::take(&mut self.recent_files);
+        let recent_folder = self.recent_folder.take();
+        *self = Self::default();
+        self.recent_files = recent_files;
+        self.recent_folder = recent_folder;
     }
 
     /// Moves or inserts `path` to the front of `recent_files` and caps at [`MAX_RECENT_FILES`].
@@ -175,8 +243,6 @@ impl ConfigStore {
         fs::write(&tmp_path, json)
             .with_context(|| format!("Failed to write temp config {:?}", tmp_path))?;
 
-        // On Windows, fs::rename replaces an existing target on modern Rust std,
-        // or we remove fallback if needed.
         if let Err(err) = fs::rename(&tmp_path, &self.path) {
             if self.path.exists() {
                 let _ = fs::remove_file(&self.path);
@@ -209,18 +275,22 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = ConfigStore::with_path(dir.path().join("nested").join("config.json"));
 
-        // Missing file yields defaults.
         assert_eq!(store.load(), AppConfig::default());
 
         let mut cfg = AppConfig {
             locale: Locale::Ja,
             theme_mode: ThemePreference::Light,
-            font_size: 48.0, // out of range -> clamped to 32.0
+            color_scheme: ColorScheme::Paper,
+            font_size: 48.0,
+            line_height: 5.0,
             word_wrap: true,
             show_line_numbers: false,
             sidebar_open: false,
-            sidebar_width: 999.0, // clamped to 520.0
+            sidebar_width: 999.0,
             sync_scroll: false,
+            default_md_mode: DefaultMdMode::Preview,
+            md_huge_threshold_mb: 999,
+            md_max_width: 100,
             recent_files: vec![],
             recent_folder: Some(PathBuf::from("d:/notes")),
         };
@@ -233,14 +303,32 @@ mod tests {
 
         assert_eq!(loaded.locale, Locale::Ja);
         assert_eq!(loaded.theme_mode, ThemePreference::Light);
+        assert_eq!(loaded.color_scheme, ColorScheme::Paper);
         assert_eq!(loaded.font_size, MAX_FONT_SIZE);
+        assert_eq!(loaded.line_height, 2.2);
         assert_eq!(loaded.sidebar_width, 520.0);
+        assert_eq!(loaded.default_md_mode, DefaultMdMode::Preview);
+        assert_eq!(loaded.md_huge_threshold_mb, 128);
+        assert_eq!(loaded.md_max_width, 600);
         assert!(loaded.word_wrap);
         assert!(!loaded.show_line_numbers);
         assert_eq!(
             loaded.recent_files,
             vec![PathBuf::from("a.md"), PathBuf::from("b.txt")]
         );
+    }
+
+    #[test]
+    fn backward_compatible_legacy_json_loads_cleanly() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"locale":"en","font_size":16.0}"#).unwrap();
+        let store = ConfigStore::with_path(&path);
+        let cfg = store.load();
+        assert_eq!(cfg.locale, Locale::En);
+        assert_eq!(cfg.font_size, 16.0);
+        assert_eq!(cfg.color_scheme, ColorScheme::Charcoal);
+        assert_eq!(cfg.default_md_mode, DefaultMdMode::Split);
     }
 
     #[test]

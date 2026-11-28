@@ -83,6 +83,9 @@ impl Sidebar {
     pub fn set_toc(&mut self, is_markdown: bool, toc: Vec<TocItem>, cx: &mut Context<Self>) {
         self.is_markdown = is_markdown;
         self.toc = toc;
+        if is_markdown && self.root_folder.is_none() && !self.toc.is_empty() {
+            self.active_tab = SidebarTab::Outline;
+        }
         cx.notify();
     }
 
@@ -256,12 +259,13 @@ impl Render for Sidebar {
                                     },
                                 )))
                         } else {
-                            d.p_4()
+                            d.p_5()
                                 .flex()
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .gap_3()
+                                .gap_2p5()
+                                .text_center()
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -276,14 +280,16 @@ impl Render for Sidebar {
                                         .child(s.sidebar_open_folder_hint),
                                 )
                                 .child(
-                                    Button::new("sidebar-open-folder")
-                                        .small()
-                                        .outline()
-                                        .icon(LucideIcon::FolderOpen)
-                                        .label(s.open_folder)
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(SidebarEvent::OpenFolderRequested);
-                                        })),
+                                    div().pt_1().child(
+                                        Button::new("sidebar-open-folder")
+                                            .small()
+                                            .outline()
+                                            .icon(LucideIcon::FolderOpen)
+                                            .label(s.open_folder)
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(SidebarEvent::OpenFolderRequested);
+                                            })),
+                                    ),
                                 )
                         }
                     })

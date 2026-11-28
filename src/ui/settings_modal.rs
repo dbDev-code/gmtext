@@ -1,0 +1,881 @@
+//! Dedicated 4-section Settings Modal (`Ctrl+,`).
+//!
+//! Sections:
+//! 1. Appearance & Language (Dark/Light/System, Color Scheme, zh-CN/en/ja)
+//! 2. Reading & Typography (Font Size, Line Height, Word Wrap, Line Numbers)
+//! 3. Markdown (Default Mode, Sync Scroll, Large MD Threshold, Max Reading Width)
+//! 4. Shortcuts & Data (Shortcut cheat sheet, Config path, Clear Recent, Reset Defaults)
+
+use std::path::PathBuf;
+
+use gpui::{
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::ActiveTheme as _;
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::switch::Switch;
+use gpui_kit_assets::IconName as LucideIcon;
+
+use crate::config::{
+    AppConfig, ColorScheme, DEFAULT_FONT_SIZE, DefaultMdMode, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    ThemePreference,
+};
+use crate::i18n::{Locale, Strings, strings};
+
+/// Active section inside the Settings Modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Reading,
+    Markdown,
+    ShortcutsData,
+}
+
+/// Events emitted immediately as user interacts with Settings controls.
+#[derive(Debug, Clone)]
+pub enum SettingsEvent {
+    ConfigChanged(AppConfig),
+    ClearRecentFiles,
+    ResetDefaults,
+    Closed,
+}
+
+impl gpui::EventEmitter<SettingsEvent> for SettingsModal {}
+
+/// Centered Settings Modal view.
+pub struct SettingsModal {
+    visible: bool,
+    section: SettingsSection,
+    config: AppConfig,
+    config_path: PathBuf,
+    feedback: Option<SharedString>,
+}
+
+impl SettingsModal {
+    pub fn new(config: AppConfig, config_path: PathBuf, _cx: &mut Context<Self>) -> Self {
+        Self {
+            visible: false,
+            section: SettingsSection::Appearance,
+            config,
+            config_path,
+            feedback: None,
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn open(&mut self, config: AppConfig, cx: &mut Context<Self>) {
+        self.config = config;
+        self.feedback = None;
+        self.visible = true;
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.visible {
+            self.visible = false;
+            self.feedback = None;
+            cx.emit(SettingsEvent::Closed);
+            cx.notify();
+        }
+    }
+
+    pub fn sync_config(&mut self, config: AppConfig, cx: &mut Context<Self>) {
+        self.config = config;
+        cx.notify();
+    }
+
+    fn emit_change(&mut self, cx: &mut Context<Self>) {
+        self.config.sanitize();
+        self.feedback = None;
+        cx.emit(SettingsEvent::ConfigChanged(self.config.clone()));
+        cx.notify();
+    }
+}
+
+impl Render for SettingsModal {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.visible {
+            return div().into_any_element();
+        }
+
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+
+        let nav_items = [
+            (
+                SettingsSection::Appearance,
+                LucideIcon::Palette,
+                s.settings_sec_appearance,
+            ),
+            (
+                SettingsSection::Reading,
+                LucideIcon::Type,
+                s.settings_sec_reading,
+            ),
+            (
+                SettingsSection::Markdown,
+                LucideIcon::BookOpen,
+                s.settings_sec_markdown,
+            ),
+            (
+                SettingsSection::ShortcutsData,
+                LucideIcon::Keyboard,
+                s.settings_sec_data,
+            ),
+        ];
+
+        let content: AnyElement = match self.section {
+            SettingsSection::Appearance => self.render_appearance(s, cx),
+            SettingsSection::Reading => self.render_reading(s, cx),
+            SettingsSection::Markdown => self.render_markdown(s, cx),
+            SettingsSection::ShortcutsData => self.render_shortcuts_data(s, cx),
+        };
+
+        div()
+            .id("settings-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            )
+            .child(
+                div()
+                    .id("settings-modal-card")
+                    .w(px(740.0))
+                    .h(px(530.0))
+                    .max_w(px(780.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .shadow_xl()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Header
+                    .child(
+                        div()
+                            .h(px(48.0))
+                            .px_4()
+                            .border_b_1()
+                            .border_color(colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(gpui_component::Icon::new(LucideIcon::Settings).small())
+                                    .child(
+                                        div()
+                                            .text_size(px(14.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(colors.foreground)
+                                            .child(s.settings_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(colors.muted)
+                                            .text_size(px(10.5))
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_color(colors.muted_foreground)
+                                            .child("Ctrl+,"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("settings-close-x")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(LucideIcon::Close)
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            ),
+                    )
+                    // Body: Left nav + Right form
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            // Nav rail
+                            .child(
+                                div()
+                                    .w(px(188.0))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .p_2p5()
+                                    .border_r_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.sidebar.opacity(0.6))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(nav_items.into_iter().enumerate().map(
+                                        |(ix, (sec, icon, label))| {
+                                            let active = self.section == sec;
+                                            div()
+                                                .id(("settings-nav", ix))
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(if active {
+                                                    colors.list_active
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .hover(|st| st.bg(colors.list_hover))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.section = sec;
+                                                    this.feedback = None;
+                                                    cx.notify();
+                                                }))
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_color(if active {
+                                                            colors.primary
+                                                        } else {
+                                                            colors.muted_foreground
+                                                        })
+                                                        .child(
+                                                            gpui_component::Icon::new(icon).small(),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(if active {
+                                                            gpui::FontWeight::SEMIBOLD
+                                                        } else {
+                                                            gpui::FontWeight::NORMAL
+                                                        })
+                                                        .text_color(colors.foreground)
+                                                        .child(label),
+                                                )
+                                        },
+                                    )),
+                            )
+                            // Right form pane
+                            .child(
+                                div()
+                                    .id("settings-form-scroll")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .p_5()
+                                    .child(content),
+                            ),
+                    )
+                    // Footer
+                    .child(
+                        div()
+                            .h(px(46.0))
+                            .px_4()
+                            .border_t_1()
+                            .border_color(colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(colors.primary)
+                                    .when_some(self.feedback.clone(), |d, msg| d.child(msg)),
+                            )
+                            .child(
+                                Button::new("settings-done")
+                                    .small()
+                                    .primary()
+                                    .label(s.settings_close)
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl SettingsModal {
+    fn render_appearance(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors;
+
+        let themes = [
+            (ThemePreference::Dark, s.theme_dark, LucideIcon::Moon),
+            (ThemePreference::Light, s.theme_light, LucideIcon::Sun),
+            (
+                ThemePreference::System,
+                s.theme_system,
+                LucideIcon::SlidersHorizontal,
+            ),
+        ];
+
+        let schemes = [
+            (
+                ColorScheme::Charcoal,
+                s.scheme_charcoal,
+                gpui::rgb(0x181a1f),
+                gpui::rgb(0x6c9ef8),
+            ),
+            (
+                ColorScheme::Midnight,
+                s.scheme_midnight,
+                gpui::rgb(0x131722),
+                gpui::rgb(0x7c8cf8),
+            ),
+            (
+                ColorScheme::Paper,
+                s.scheme_paper,
+                gpui::rgb(0xfaf7f0),
+                gpui::rgb(0xb45309),
+            ),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            // Theme Mode
+            .child(setting_row(
+                s.settings_theme_mode,
+                s.settings_theme_mode_desc,
+                &colors,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .children(themes.into_iter().enumerate().map(|(ix, (pref, lbl, ic))| {
+                        let active = self.config.theme_mode == pref;
+                        Button::new(("set-theme", ix))
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .icon(ic)
+                            .label(lbl)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.theme_mode = pref;
+                                this.emit_change(cx);
+                            }))
+                    })),
+            ))
+            // Color Scheme
+            .child(setting_row(
+                s.settings_color_scheme,
+                s.settings_color_scheme_desc,
+                &colors,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children(schemes.into_iter().enumerate().map(
+                        |(ix, (scheme, lbl, swatch_bg, swatch_fg))| {
+                            let active = self.config.color_scheme == scheme;
+                            div()
+                                .id(("set-scheme", ix))
+                                .px_3()
+                                .py_1p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if active {
+                                    colors.primary
+                                } else {
+                                    colors.border
+                                })
+                                .bg(if active {
+                                    colors.primary.opacity(0.14)
+                                } else {
+                                    colors.muted.opacity(0.45)
+                                })
+                                .hover(|st| st.bg(colors.list_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.config.color_scheme = scheme;
+                                    this.emit_change(cx);
+                                }))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(14.0))
+                                        .h(px(14.0))
+                                        .rounded_full()
+                                        .bg(swatch_bg)
+                                        .border_2()
+                                        .border_color(swatch_fg),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(colors.foreground)
+                                        .child(lbl),
+                                )
+                        },
+                    )),
+            ))
+            // Language
+            .child(setting_row(
+                s.settings_language,
+                s.settings_language_desc,
+                &colors,
+                div().flex().items_center().gap_1p5().children(
+                    Locale::all().iter().enumerate().map(|(ix, &loc)| {
+                        let active = self.config.locale == loc;
+                        Button::new(("set-locale", ix))
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .label(loc.display_name())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.locale = loc;
+                                this.emit_change(cx);
+                            }))
+                    }),
+                ),
+            ))
+            .into_any_element()
+    }
+
+    fn render_reading(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors;
+        let line_heights = [
+            (1.35f32, s.settings_lh_compact),
+            (1.55f32, s.settings_lh_comfortable),
+            (1.80f32, s.settings_lh_relaxed),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            // Font size
+            .child(setting_row(
+                s.settings_font_size,
+                s.settings_font_size_desc,
+                &colors,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("set-fs-dec")
+                            .small()
+                            .outline()
+                            .icon(LucideIcon::Minus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.font_size =
+                                    (this.config.font_size - 1.0).max(MIN_FONT_SIZE);
+                                this.emit_change(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(56.0))
+                            .text_center()
+                            .text_size(px(13.0))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(colors.foreground)
+                            .child(format!("{} px", self.config.font_size.round() as i32)),
+                    )
+                    .child(
+                        Button::new("set-fs-inc")
+                            .small()
+                            .outline()
+                            .icon(LucideIcon::Plus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.font_size =
+                                    (this.config.font_size + 1.0).min(MAX_FONT_SIZE);
+                                this.emit_change(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("set-fs-reset")
+                            .small()
+                            .ghost()
+                            .icon(LucideIcon::RotateCcw)
+                            .tooltip(s.zoom_reset)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.font_size = DEFAULT_FONT_SIZE;
+                                this.emit_change(cx);
+                            })),
+                    ),
+            ))
+            // Line height
+            .child(setting_row(
+                s.settings_line_height,
+                s.settings_line_height_desc,
+                &colors,
+                div().flex().items_center().gap_1p5().children(
+                    line_heights.into_iter().enumerate().map(|(ix, (lh, lbl))| {
+                        let active = (self.config.line_height - lh).abs() < 0.05;
+                        Button::new(("set-lh", ix))
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .label(lbl)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.line_height = lh;
+                                this.emit_change(cx);
+                            }))
+                    }),
+                ),
+            ))
+            // Word Wrap
+            .child(setting_inline_switch(
+                "set-word-wrap",
+                s.settings_word_wrap,
+                s.settings_word_wrap_desc,
+                self.config.word_wrap,
+                &colors,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.word_wrap = *checked;
+                    this.emit_change(cx);
+                }),
+            ))
+            // Line Numbers
+            .child(setting_inline_switch(
+                "set-line-numbers",
+                s.settings_line_numbers,
+                s.settings_line_numbers_desc,
+                self.config.show_line_numbers,
+                &colors,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.show_line_numbers = *checked;
+                    this.emit_change(cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn render_markdown(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors;
+        let modes = [
+            (DefaultMdMode::Source, s.mode_source),
+            (DefaultMdMode::Preview, s.mode_preview),
+            (DefaultMdMode::Split, s.mode_split),
+        ];
+        let thresholds = [5u64, 10, 20, 50];
+        let widths = [
+            (720u32, "720px".to_string()),
+            (860u32, "860px".to_string()),
+            (1040u32, "1040px".to_string()),
+            (0u32, s.settings_width_full.to_string()),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            // Default MD Mode
+            .child(setting_row(
+                s.settings_default_md_mode,
+                s.settings_default_md_mode_desc,
+                &colors,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .children(modes.into_iter().enumerate().map(|(ix, (m, lbl))| {
+                        let active = self.config.default_md_mode == m;
+                        Button::new(("set-md-mode", ix))
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .label(lbl)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.default_md_mode = m;
+                                this.emit_change(cx);
+                            }))
+                    })),
+            ))
+            // Sync Scroll
+            .child(setting_inline_switch(
+                "set-sync-scroll",
+                s.settings_sync_scroll,
+                s.settings_sync_scroll_desc,
+                self.config.sync_scroll,
+                &colors,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.sync_scroll = *checked;
+                    this.emit_change(cx);
+                }),
+            ))
+            // Huge MD threshold
+            .child(setting_row(
+                s.settings_md_threshold,
+                s.settings_md_threshold_desc,
+                &colors,
+                div().flex().items_center().gap_1p5().children(
+                    thresholds.into_iter().enumerate().map(|(ix, mb)| {
+                        let active = self.config.md_huge_threshold_mb == mb;
+                        Button::new(("set-md-thresh", ix))
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .label(format!("{mb} MB"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.md_huge_threshold_mb = mb;
+                                this.emit_change(cx);
+                            }))
+                    }),
+                ),
+            ))
+            // Max Reading Width
+            .child(setting_row(
+                s.settings_md_width,
+                s.settings_md_width_desc,
+                &colors,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .children(widths.into_iter().enumerate().map(|(ix, (w, lbl))| {
+                        let active = self.config.md_max_width == w;
+                        Button::new(("set-md-width", ix))
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .label(lbl)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.md_max_width = w;
+                                this.emit_change(cx);
+                            }))
+                    })),
+            ))
+            .into_any_element()
+    }
+
+    fn render_shortcuts_data(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors;
+        let shortcuts = [
+            ("Ctrl+O", s.shortcut_open_file),
+            ("Ctrl+Shift+O", s.open_folder),
+            ("Ctrl+F / F3", s.shortcut_search),
+            ("Ctrl+G", s.shortcut_goto_line),
+            ("Ctrl+1 / 2 / 3", s.shortcut_modes),
+            ("Alt+Z", s.shortcut_wrap),
+            ("Ctrl+B", s.shortcut_sidebar),
+            ("Ctrl+=", s.zoom_in),
+            ("Ctrl+-", s.zoom_out),
+            ("Ctrl+0", s.zoom_reset),
+            ("Ctrl+,", s.shortcut_settings),
+            ("F5", s.reload_file),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            // Shortcuts table
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.foreground)
+                            .child(s.shortcuts_title),
+                    )
+                    .child(
+                        div()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.muted.opacity(0.25))
+                            .p_2p5()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(shortcuts.into_iter().map(|(keys, desc)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .py_0p5()
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(colors.muted_foreground).child(desc))
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(colors.muted)
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_size(px(11.0))
+                                            .text_color(colors.foreground)
+                                            .child(keys),
+                                    )
+                            })),
+                    ),
+            )
+            // Config path & maintenance actions
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.foreground)
+                            .child(s.settings_config_path),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.muted.opacity(0.35))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(colors.muted_foreground)
+                            .child(self.config_path.display().to_string()),
+                    )
+                    .child(
+                        div()
+                            .pt_1()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                Button::new("set-clear-recent")
+                                    .small()
+                                    .outline()
+                                    .icon(LucideIcon::Trash)
+                                    .label(s.clear_recent)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.clear_recent_files();
+                                        this.feedback = Some(
+                                            strings(this.config.locale)
+                                                .settings_cleared_recent
+                                                .into(),
+                                        );
+                                        cx.emit(SettingsEvent::ClearRecentFiles);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("set-reset-defaults")
+                                    .small()
+                                    .danger()
+                                    .icon(LucideIcon::RotateCcw)
+                                    .label(s.settings_reset_defaults)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.reset_defaults();
+                                        this.feedback = Some(
+                                            strings(this.config.locale).settings_reset_done.into(),
+                                        );
+                                        cx.emit(SettingsEvent::ResetDefaults);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn setting_row(
+    title: &'static str,
+    desc: &'static str,
+    colors: &gpui_component::ThemeColor,
+    control: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .pb_4()
+        .border_b_1()
+        .border_color(colors.border.opacity(0.5))
+        .flex()
+        .flex_col()
+        .gap_2p5()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(colors.foreground)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(colors.muted_foreground)
+                        .child(desc),
+                ),
+        )
+        .child(control)
+}
+
+fn setting_inline_switch(
+    id: &'static str,
+    title: &'static str,
+    desc: &'static str,
+    checked: bool,
+    colors: &gpui_component::ThemeColor,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    div()
+        .pb_4()
+        .border_b_1()
+        .border_color(colors.border.opacity(0.5))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(colors.foreground)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(colors.muted_foreground)
+                        .child(desc),
+                ),
+        )
+        .child(Switch::new(id).checked(checked).on_change(on_change))
+}

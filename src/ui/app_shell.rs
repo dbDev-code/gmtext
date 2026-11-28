@@ -1,5 +1,6 @@
-//! Main application shell (`GmtextApp`) combining TitleBar, TabBar,
-//! collapsible Sidebar, active TabSession, GotoLine overlay, StatusBar,
+//! Main application shell (`GmtextApp`) combining a click-safe custom HeaderBar,
+//! TabBar, collapsible Sidebar, active TabSession, GotoLine / Settings modals,
+//! Encoding Picker popover, interactive StatusBar, async native file dialogs,
 //! drag-and-drop file loading, and preference persistence.
 
 use std::path::{Path, PathBuf};
@@ -7,30 +8,32 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, WindowControlArea, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
-use gpui_component::TitleBar;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::status_bar::StatusBar;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::{Icon, IconName as ComponentIcon};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::actions::*;
-use crate::config::{
-    AppConfig, ConfigStore, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, ThemePreference,
-};
-use crate::engine::Document;
+use crate::config::{AppConfig, ConfigStore, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::engine::{Document, TextEncoding};
 use crate::i18n::strings;
 use crate::markdown::MarkdownViewMode;
 use crate::ui::goto_line::{GotoLineEvent, GotoLineModal};
+use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
 use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
+use crate::ui::theme_palette::apply_theme;
 use crate::ui::welcome::{WelcomeProps, render_welcome};
+
+const HEADER_HEIGHT: f32 = 38.0;
 
 /// Root application view inside `gpui_component::Root`.
 pub struct GmtextApp {
@@ -40,6 +43,8 @@ pub struct GmtextApp {
     active_tab: Option<usize>,
     sidebar: Entity<Sidebar>,
     goto_modal: Entity<GotoLineModal>,
+    settings_modal: Entity<SettingsModal>,
+    encoding_picker_open: bool,
     focus_handle: FocusHandle,
     toast_message: Option<(String, bool, Instant)>,
     _subs: Vec<gpui::Subscription>,
@@ -54,7 +59,7 @@ impl Focusable for GmtextApp {
 impl GmtextApp {
     pub fn new(
         config_store: ConfigStore,
-        config: AppConfig,
+        mut config: AppConfig,
         initial_paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -64,13 +69,22 @@ impl GmtextApp {
             .find(|p| p.is_dir())
             .cloned()
             .or_else(|| config.recent_folder.clone());
-        let locale = config.locale;
+        let has_initial_files = initial_paths.iter().any(|p| p.is_file());
 
+        // Keep Welcome screen spacious & centered when no folder or files are active yet.
+        if initial_folder.is_none() && !has_initial_files {
+            config.sidebar_open = false;
+        }
+
+        let locale = config.locale;
         let sidebar = cx.new(|cx| Sidebar::new(locale, initial_folder, cx));
         let goto_modal = cx.new(|cx| GotoLineModal::new(locale, window, cx));
+        let settings_modal =
+            cx.new(|cx| SettingsModal::new(config.clone(), config_store.path().to_path_buf(), cx));
 
         let sub_sidebar = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
         let sub_goto = cx.subscribe_in(&goto_modal, window, Self::on_goto_event);
+        let sub_settings = cx.subscribe_in(&settings_modal, window, Self::on_settings_event);
 
         let mut app = Self {
             config_store,
@@ -79,9 +93,11 @@ impl GmtextApp {
             active_tab: None,
             sidebar,
             goto_modal,
+            settings_modal,
+            encoding_picker_open: false,
             focus_handle: cx.focus_handle(),
             toast_message: None,
-            _subs: vec![sub_sidebar, sub_goto],
+            _subs: vec![sub_sidebar, sub_goto, sub_settings],
         };
 
         for p in initial_paths {
@@ -110,6 +126,20 @@ impl GmtextApp {
         self.active_tab.and_then(|ix| self.tabs.get(ix))
     }
 
+    fn current_viewer_prefs(&self) -> ViewerPrefs {
+        ViewerPrefs {
+            font_size: self.config.font_size,
+            line_height: self.config.line_height,
+            word_wrap: self.config.word_wrap,
+            show_line_numbers: self.config.show_line_numbers,
+            sync_scroll_enabled: self.config.sync_scroll,
+            default_md_mode: self.config.default_md_mode,
+            md_huge_threshold_mb: self.config.md_huge_threshold_mb,
+            md_max_width: self.config.md_max_width,
+            locale: self.config.locale,
+        }
+    }
+
     fn sync_sidebar_toc(&self, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session() {
             let sess = session.read(cx);
@@ -126,13 +156,13 @@ impl GmtextApp {
     }
 
     pub fn open_file_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        // Focus existing tab if already open
         if let Some(existing_ix) = self
             .tabs
             .iter()
             .position(|t| t.read(cx).document().path() == path)
         {
             self.active_tab = Some(existing_ix);
+            self.encoding_picker_open = false;
             self.sync_sidebar_toc(cx);
             cx.notify();
             return;
@@ -140,19 +170,13 @@ impl GmtextApp {
 
         match Document::open(path) {
             Ok(doc) => {
-                let prefs = ViewerPrefs {
-                    font_size: self.config.font_size,
-                    word_wrap: self.config.word_wrap,
-                    show_line_numbers: self.config.show_line_numbers,
-                    sync_scroll_enabled: self.config.sync_scroll,
-                    locale: self.config.locale,
-                };
-
+                let prefs = self.current_viewer_prefs();
                 let session = cx.new(|cx| TabSession::new(doc, prefs, window, cx));
                 let sub = cx.subscribe(&session, Self::on_tab_event);
                 self._subs.push(sub);
                 self.tabs.push(session);
                 self.active_tab = Some(self.tabs.len() - 1);
+                self.encoding_picker_open = false;
 
                 self.config.push_recent_file(path.to_path_buf());
                 self.save_config();
@@ -181,6 +205,7 @@ impl GmtextApp {
             return;
         }
         self.tabs.remove(idx);
+        self.encoding_picker_open = false;
         if self.tabs.is_empty() {
             self.active_tab = None;
         } else if let Some(active) = self.active_tab {
@@ -195,13 +220,7 @@ impl GmtextApp {
     }
 
     fn apply_preferences_to_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prefs = ViewerPrefs {
-            font_size: self.config.font_size,
-            word_wrap: self.config.word_wrap,
-            show_line_numbers: self.config.show_line_numbers,
-            sync_scroll_enabled: self.config.sync_scroll,
-            locale: self.config.locale,
-        };
+        let prefs = self.current_viewer_prefs();
 
         for tab in &self.tabs {
             tab.update(cx, |sess, cx| {
@@ -212,22 +231,62 @@ impl GmtextApp {
             .update(cx, |sb, cx| sb.set_locale(prefs.locale, cx));
         self.goto_modal
             .update(cx, |gm, cx| gm.set_locale(prefs.locale, window, cx));
+        self.settings_modal
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
         cx.notify();
     }
 
+    /// Non-blocking native file picker using GPUI's platform prompt.
     fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = rfd::FileDialog::new().pick_files();
-        if let Some(files) = picked {
-            for f in files {
-                self.open_file_path(&f, window, cx);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(strings(self.config.locale).open_file.into()),
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    for p in paths {
+                        if p.is_file() {
+                            this.open_file_path(&p, window, cx);
+                        }
+                    }
+                });
             }
-        }
+        })
+        .detach();
     }
 
-    fn open_folder_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            self.open_folder_path(folder, cx);
-        }
+    /// Non-blocking native folder picker using GPUI's platform prompt.
+    fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(strings(self.config.locale).open_folder.into()),
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |this, _window, cx| {
+                    if let Some(folder) = paths.into_iter().next()
+                        && folder.is_dir()
+                    {
+                        this.open_folder_path(folder, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.encoding_picker_open = false;
+        self.settings_modal
+            .update(cx, |sm, cx| sm.open(self.config.clone(), cx));
+        cx.notify();
     }
 
     fn on_sidebar_event(
@@ -239,7 +298,7 @@ impl GmtextApp {
     ) {
         match ev {
             SidebarEvent::OpenFile(path) => self.open_file_path(path, window, cx),
-            SidebarEvent::OpenFolderRequested => self.open_folder_dialog(cx),
+            SidebarEvent::OpenFolderRequested => self.open_folder_dialog(window, cx),
             SidebarEvent::JumpToToc(item) => {
                 if let Some(tab) = self.active_session().cloned() {
                     tab.update(cx, |sess, cx| sess.jump_to_toc(item, cx));
@@ -259,6 +318,51 @@ impl GmtextApp {
             && let Some(tab) = self.active_session().cloned()
         {
             tab.update(cx, |sess, cx| sess.jump_to_line(*line, cx));
+        }
+    }
+
+    fn on_settings_event(
+        &mut self,
+        _modal: &Entity<SettingsModal>,
+        ev: &SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            SettingsEvent::ConfigChanged(new_cfg) => {
+                let theme_changed = self.config.theme_mode != new_cfg.theme_mode
+                    || self.config.color_scheme != new_cfg.color_scheme;
+                self.config = new_cfg.clone();
+                self.save_config();
+                if theme_changed {
+                    apply_theme(
+                        self.config.theme_mode,
+                        self.config.color_scheme,
+                        Some(window),
+                        cx,
+                    );
+                }
+                self.apply_preferences_to_all(window, cx);
+            }
+            SettingsEvent::ClearRecentFiles => {
+                self.config.clear_recent_files();
+                self.save_config();
+                cx.notify();
+            }
+            SettingsEvent::ResetDefaults => {
+                self.config.reset_defaults();
+                self.save_config();
+                apply_theme(
+                    self.config.theme_mode,
+                    self.config.color_scheme,
+                    Some(window),
+                    cx,
+                );
+                self.apply_preferences_to_all(window, cx);
+            }
+            SettingsEvent::Closed => {
+                cx.notify();
+            }
         }
     }
 
@@ -308,8 +412,12 @@ impl GmtextApp {
         self.open_file_dialog(window, cx);
     }
 
-    fn act_open_folder(&mut self, _: &OpenFolder, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_folder_dialog(cx);
+    fn act_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folder_dialog(window, cx);
+    }
+
+    fn act_open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(cx);
     }
 
     fn act_close_tab(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -323,6 +431,7 @@ impl GmtextApp {
             && let Some(ix) = self.active_tab
         {
             self.active_tab = Some((ix + 1) % self.tabs.len());
+            self.encoding_picker_open = false;
             self.sync_sidebar_toc(cx);
             cx.notify();
         }
@@ -333,6 +442,7 @@ impl GmtextApp {
             && let Some(ix) = self.active_tab
         {
             self.active_tab = Some(if ix == 0 { self.tabs.len() - 1 } else { ix - 1 });
+            self.encoding_picker_open = false;
             self.sync_sidebar_toc(cx);
             cx.notify();
         }
@@ -345,6 +455,15 @@ impl GmtextApp {
     }
 
     fn act_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.read(cx).is_visible() {
+            self.settings_modal.update(cx, |sm, cx| sm.close(cx));
+            return;
+        }
+        if self.encoding_picker_open {
+            self.encoding_picker_open = false;
+            cx.notify();
+            return;
+        }
         if self.goto_modal.read(cx).is_visible() {
             self.goto_modal.update(cx, |gm, cx| gm.close(cx));
             return;
@@ -448,11 +567,23 @@ impl GmtextApp {
     }
 
     fn act_cycle_theme(&mut self, _: &CycleTheme, window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_theme(window, cx);
+        self.config.theme_mode = self.config.theme_mode.next();
+        apply_theme(
+            self.config.theme_mode,
+            self.config.color_scheme,
+            Some(window),
+            cx,
+        );
+        self.save_config();
+        self.settings_modal
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+        cx.notify();
     }
 
     fn act_cycle_locale(&mut self, _: &CycleLocale, window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_locale(window, cx);
+        self.config.locale = self.config.locale.next();
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
     }
 
     fn act_reload(&mut self, _: &ReloadFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -465,31 +596,296 @@ impl GmtextApp {
         }
     }
 
-    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.theme_mode = self.config.theme_mode.next();
-        apply_theme_preference(self.config.theme_mode, Some(window), cx);
-        self.save_config();
-        cx.notify();
-    }
+    /// Custom header bar where interactive buttons sit OUTSIDE `WindowControlArea::Drag`
+    /// so Windows `WM_NCHITTEST` never swallows button clicks.
+    fn render_header_bar(
+        &self,
+        active_mode: Option<MarkdownViewMode>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+        let is_windows = cfg!(target_os = "windows");
+        let is_maximized = window.is_maximized();
 
-    fn cycle_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.locale = self.config.locale.next();
-        self.save_config();
-        self.apply_preferences_to_all(window, cx);
+        let drag_spacer = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .h_full()
+                .when(!cfg!(target_family = "wasm"), |d| {
+                    d.window_control_area(WindowControlArea::Drag)
+                })
+                .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                    if ev.click_count >= 2 {
+                        window.zoom_window();
+                    }
+                })
+        };
+
+        div()
+            .id("gmtext-header-bar")
+            .h(px(HEADER_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .pl_3()
+            .bg(colors.title_bar)
+            .border_b_1()
+            .border_color(colors.title_bar_border)
+            .flex()
+            .items_center()
+            // 1. Left Interactive Controls (outside Drag area)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(colors.primary.opacity(0.15))
+                            .text_color(colors.primary)
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(s.app_name),
+                    )
+                    .child(
+                        Button::new("tb-sidebar")
+                            .xsmall()
+                            .with_variant(if self.config.sidebar_open {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .icon(LucideIcon::PanelLeft)
+                            .tooltip(s.toggle_sidebar)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.sidebar_open = !this.config.sidebar_open;
+                                this.save_config();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("tb-open-file")
+                            .xsmall()
+                            .ghost()
+                            .icon(LucideIcon::FileText)
+                            .label(s.open_file)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_file_dialog(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tb-open-folder")
+                            .xsmall()
+                            .ghost()
+                            .icon(LucideIcon::FolderOpen)
+                            .label(s.open_folder)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_folder_dialog(window, cx);
+                            })),
+                    ),
+            )
+            // 2. Drag Spacer Left
+            .child(drag_spacer("header-drag-left"))
+            // 3. Center Markdown 3-Mode Switcher (when a document is open)
+            .when_some(active_mode, |d, mode| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .p_0p5()
+                        .rounded_md()
+                        .bg(colors.muted.opacity(0.75))
+                        .border_1()
+                        .border_color(colors.border)
+                        .child(
+                            Button::new("mode-source")
+                                .xsmall()
+                                .with_variant(if mode == MarkdownViewMode::Source {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .icon(LucideIcon::Code)
+                                .label(s.mode_source)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_active_mode(MarkdownViewMode::Source, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("mode-preview")
+                                .xsmall()
+                                .with_variant(if mode == MarkdownViewMode::Preview {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .icon(LucideIcon::Eye)
+                                .label(s.mode_preview)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_active_mode(MarkdownViewMode::Preview, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("mode-split")
+                                .xsmall()
+                                .with_variant(if mode == MarkdownViewMode::Split {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .icon(LucideIcon::Columns2)
+                                .label(s.mode_split)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_active_mode(MarkdownViewMode::Split, cx);
+                                })),
+                        )
+                        .when(mode == MarkdownViewMode::Split, |inner| {
+                            inner.child(
+                                Button::new("toggle-sync-scroll")
+                                    .xsmall()
+                                    .with_variant(if self.config.sync_scroll {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .icon(LucideIcon::RefreshCw)
+                                    .tooltip(if self.config.sync_scroll {
+                                        s.sync_scroll_on
+                                    } else {
+                                        s.sync_scroll_off
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.config.sync_scroll = !this.config.sync_scroll;
+                                        this.save_config();
+                                        this.apply_preferences_to_all(window, cx);
+                                    })),
+                            )
+                        }),
+                )
+            })
+            // 4. Drag Spacer Right
+            .child(drag_spacer("header-drag-right"))
+            // 5. Right Utility Controls (Search + Settings Gear)
+            .child(
+                div()
+                    .pr_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(self.active_tab.is_some(), |d| {
+                        d.child(
+                            Button::new("tb-search")
+                                .xsmall()
+                                .ghost()
+                                .icon(LucideIcon::Search)
+                                .tooltip("Ctrl+F")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(tab) = this.active_session().cloned() {
+                                        tab.update(cx, |sess, cx| sess.open_search(window, cx));
+                                    }
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("tb-settings")
+                            .xsmall()
+                            .with_variant(if self.settings_modal.read(cx).is_visible() {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .icon(LucideIcon::Settings)
+                            .tooltip(s.open_settings)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings(cx);
+                            })),
+                    ),
+            )
+            // 6. Native Windows / Desktop Window Controls (Min / Max / Close)
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(render_win_ctrl(
+                        "win-min",
+                        ComponentIcon::WindowMinimize,
+                        WindowControlArea::Min,
+                        false,
+                        is_windows,
+                        &colors,
+                        |_, window, _| window.minimize_window(),
+                    ))
+                    .child(render_win_ctrl(
+                        "win-max",
+                        if is_maximized {
+                            ComponentIcon::WindowRestore
+                        } else {
+                            ComponentIcon::WindowMaximize
+                        },
+                        WindowControlArea::Max,
+                        false,
+                        is_windows,
+                        &colors,
+                        |_, window, _| window.zoom_window(),
+                    ))
+                    .child(render_win_ctrl(
+                        "win-close",
+                        ComponentIcon::WindowClose,
+                        WindowControlArea::Close,
+                        true,
+                        is_windows,
+                        &colors,
+                        |_, window, _| window.remove_window(),
+                    )),
+            )
+            .into_any_element()
     }
 }
 
-/// Applies [`ThemePreference`] to `gpui_component::Theme`.
-pub fn apply_theme_preference(pref: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
-    match pref {
-        ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
-        ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
-        ThemePreference::System => Theme::sync_system_appearance(window, cx),
-    }
+#[allow(clippy::too_many_arguments)]
+fn render_win_ctrl(
+    id: &'static str,
+    icon: ComponentIcon,
+    area: WindowControlArea,
+    is_close: bool,
+    is_windows: bool,
+    colors: &gpui_component::ThemeColor,
+    on_click_non_win: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = if is_close {
+        colors.danger
+    } else {
+        colors.secondary_hover
+    };
+    let hover_fg = if is_close {
+        colors.danger_foreground
+    } else {
+        colors.foreground
+    };
+
+    div()
+        .id(id)
+        .w(px(40.0))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(colors.muted_foreground)
+        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        .when(is_windows, |d| d.window_control_area(area))
+        .when(!is_windows, |d| d.on_click(on_click_non_win))
+        .child(Icon::new(icon).small())
 }
 
 impl Render for GmtextApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((_, _, ts)) = &self.toast_message
             && ts.elapsed() > Duration::from_secs(3)
         {
@@ -498,7 +894,6 @@ impl Render for GmtextApp {
 
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
-        let is_dark = cx.theme().is_dark();
 
         let active_meta = self.active_session().map(|tab| {
             let sess = tab.read(cx);
@@ -511,276 +906,10 @@ impl Render for GmtextApp {
                 doc.encoding(),
                 doc.is_indexing_complete(),
                 doc.indexing_progress(),
-                doc.is_markdown(),
             )
         });
 
-        let theme_label = match self.config.theme_mode {
-            ThemePreference::Dark => s.theme_dark,
-            ThemePreference::Light => s.theme_light,
-            ThemePreference::System => s.theme_system,
-        };
-
-        // --- TitleBar ---
-        let title_bar = TitleBar::new().child(
-            div()
-                .w_full()
-                .px_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                // Left: Brand + Sidebar + Open File/Folder
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(colors.primary.opacity(0.14))
-                                .text_color(colors.primary)
-                                .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(s.app_name),
-                        )
-                        .child(
-                            Button::new("tb-sidebar")
-                                .xsmall()
-                                .with_variant(if self.config.sidebar_open {
-                                    gpui_component::button::ButtonVariant::Secondary
-                                } else {
-                                    gpui_component::button::ButtonVariant::Ghost
-                                })
-                                .icon(LucideIcon::PanelLeft)
-                                .tooltip(s.toggle_sidebar)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.sidebar_open = !this.config.sidebar_open;
-                                    this.save_config();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-open-file")
-                                .xsmall()
-                                .ghost()
-                                .icon(LucideIcon::FileText)
-                                .label(s.open_file)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_file_dialog(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-open-folder")
-                                .xsmall()
-                                .ghost()
-                                .icon(LucideIcon::FolderOpen)
-                                .label(s.open_folder)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_folder_dialog(cx);
-                                })),
-                        ),
-                )
-                // Center: Markdown 3-mode switcher (when a document is open)
-                .when_some(active_meta, |d, (mode, _, _, _, _, _, _, _)| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .p_0p5()
-                            .rounded_md()
-                            .bg(colors.muted.opacity(0.6))
-                            .border_1()
-                            .border_color(colors.border.opacity(0.6))
-                            .child(
-                                Button::new("mode-source")
-                                    .xsmall()
-                                    .with_variant(if mode == MarkdownViewMode::Source {
-                                        gpui_component::button::ButtonVariant::Primary
-                                    } else {
-                                        gpui_component::button::ButtonVariant::Ghost
-                                    })
-                                    .icon(LucideIcon::Code)
-                                    .label(s.mode_source)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_active_mode(MarkdownViewMode::Source, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("mode-preview")
-                                    .xsmall()
-                                    .with_variant(if mode == MarkdownViewMode::Preview {
-                                        gpui_component::button::ButtonVariant::Primary
-                                    } else {
-                                        gpui_component::button::ButtonVariant::Ghost
-                                    })
-                                    .icon(LucideIcon::Eye)
-                                    .label(s.mode_preview)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_active_mode(MarkdownViewMode::Preview, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("mode-split")
-                                    .xsmall()
-                                    .with_variant(if mode == MarkdownViewMode::Split {
-                                        gpui_component::button::ButtonVariant::Primary
-                                    } else {
-                                        gpui_component::button::ButtonVariant::Ghost
-                                    })
-                                    .icon(LucideIcon::Columns2)
-                                    .label(s.mode_split)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_active_mode(MarkdownViewMode::Split, cx);
-                                    })),
-                            )
-                            .when(mode == MarkdownViewMode::Split, |inner| {
-                                inner.child(
-                                    Button::new("toggle-sync-scroll")
-                                        .xsmall()
-                                        .with_variant(if self.config.sync_scroll {
-                                            gpui_component::button::ButtonVariant::Secondary
-                                        } else {
-                                            gpui_component::button::ButtonVariant::Ghost
-                                        })
-                                        .icon(LucideIcon::RefreshCw)
-                                        .tooltip(if self.config.sync_scroll {
-                                            s.sync_scroll_on
-                                        } else {
-                                            s.sync_scroll_off
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.config.sync_scroll = !this.config.sync_scroll;
-                                            this.save_config();
-                                            this.apply_preferences_to_all(window, cx);
-                                        })),
-                                )
-                            }),
-                    )
-                })
-                // Right: Search, Wrap, LineNumbers, Zoom, Theme, Language
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .when(self.active_tab.is_some(), |d| {
-                            d.child(
-                                Button::new("tb-search")
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(LucideIcon::Search)
-                                    .tooltip("Ctrl+F")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(tab) = this.active_session().cloned() {
-                                            tab.update(cx, |sess, cx| sess.open_search(window, cx));
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("tb-wrap")
-                                    .xsmall()
-                                    .with_variant(if self.config.word_wrap {
-                                        gpui_component::button::ButtonVariant::Secondary
-                                    } else {
-                                        gpui_component::button::ButtonVariant::Ghost
-                                    })
-                                    .icon(LucideIcon::TextWrap)
-                                    .tooltip(s.toggle_wrap)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.config.word_wrap = !this.config.word_wrap;
-                                        this.save_config();
-                                        this.apply_preferences_to_all(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("tb-linenums")
-                                    .xsmall()
-                                    .with_variant(if self.config.show_line_numbers {
-                                        gpui_component::button::ButtonVariant::Secondary
-                                    } else {
-                                        gpui_component::button::ButtonVariant::Ghost
-                                    })
-                                    .icon(LucideIcon::Hash)
-                                    .tooltip(s.toggle_line_numbers)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.config.show_line_numbers =
-                                            !this.config.show_line_numbers;
-                                        this.save_config();
-                                        this.apply_preferences_to_all(window, cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("tb-zoom-out")
-                                .xsmall()
-                                .ghost()
-                                .label("A-")
-                                .tooltip(s.zoom_out)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.config.font_size =
-                                        (this.config.font_size - 1.0).max(MIN_FONT_SIZE);
-                                    this.save_config();
-                                    this.apply_preferences_to_all(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-zoom-reset")
-                                .xsmall()
-                                .ghost()
-                                .label(format!("{}px", self.config.font_size.round() as i32))
-                                .tooltip(s.zoom_reset)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.config.font_size = DEFAULT_FONT_SIZE;
-                                    this.save_config();
-                                    this.apply_preferences_to_all(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-zoom-in")
-                                .xsmall()
-                                .ghost()
-                                .label("A+")
-                                .tooltip(s.zoom_in)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.config.font_size =
-                                        (this.config.font_size + 1.0).min(MAX_FONT_SIZE);
-                                    this.save_config();
-                                    this.apply_preferences_to_all(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-theme")
-                                .xsmall()
-                                .ghost()
-                                .icon(if is_dark {
-                                    LucideIcon::Moon
-                                } else {
-                                    LucideIcon::Sun
-                                })
-                                .label(theme_label)
-                                .tooltip(s.switch_theme)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cycle_theme(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-locale")
-                                .xsmall()
-                                .ghost()
-                                .icon(LucideIcon::Languages)
-                                .label(self.config.locale.short_label())
-                                .tooltip(s.switch_language)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cycle_locale(window, cx);
-                                })),
-                        ),
-                ),
-        );
+        let header_bar = self.render_header_bar(active_meta.map(|m| m.0), window, cx);
 
         // --- TabBar ---
         let tab_bar = if self.tabs.is_empty() {
@@ -793,9 +922,22 @@ impl Render for GmtextApp {
                 .selected_index(active_ix)
                 .on_click(cx.listener(|this, ix, _, cx| {
                     this.active_tab = Some(*ix);
+                    this.encoding_picker_open = false;
                     this.sync_sidebar_toc(cx);
                     cx.notify();
-                }));
+                }))
+                .suffix(
+                    div().pr_2().flex().items_center().child(
+                        Button::new("tabbar-new-open")
+                            .xsmall()
+                            .ghost()
+                            .icon(LucideIcon::Plus)
+                            .tooltip(s.open_file)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_file_dialog(window, cx);
+                            })),
+                    ),
+                );
 
             for (ix, tab_entity) in self.tabs.iter().enumerate() {
                 let name: SharedString = tab_entity
@@ -841,7 +983,8 @@ impl Render for GmtextApp {
                     recent_files: &self.config.recent_files,
                 },
                 |this, window, cx| this.open_file_dialog(window, cx),
-                |this, _, cx| this.open_folder_dialog(cx),
+                |this, window, cx| this.open_folder_dialog(window, cx),
+                |this, _, cx| this.open_settings(cx),
                 |this, path, window, cx| this.open_file_path(&path, window, cx),
                 |this, _, cx| {
                     this.config.clear_recent_files();
@@ -871,11 +1014,11 @@ impl Render for GmtextApp {
             div().size_full().child(main_content).into_any_element()
         };
 
-        // --- StatusBar ---
+        // --- StatusBar (interactive items) ---
         let mut status_bar = StatusBar::new();
-        if let Some((mode, line, total_lines, file_size, enc, indexed_ok, progress, _is_md)) =
-            active_meta
-        {
+        let active_encoding = active_meta.map(|m| m.4);
+
+        if let Some((mode, line, total_lines, file_size, enc, indexed_ok, progress)) = active_meta {
             let pos_text = format!(
                 "{} {} / {} {}",
                 s.status_line_col,
@@ -883,7 +1026,17 @@ impl Render for GmtextApp {
                 total_lines,
                 s.status_lines
             );
-            status_bar = status_bar.left(pos_text);
+            status_bar = status_bar.left(
+                Button::new("sb-goto-line")
+                    .xsmall()
+                    .ghost()
+                    .label(pos_text)
+                    .tooltip(s.status_goto_tip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.goto_modal
+                            .update(cx, |gm, cx| gm.open(total_lines, window, cx));
+                    })),
+            );
 
             if !indexed_ok {
                 status_bar =
@@ -907,28 +1060,66 @@ impl Render for GmtextApp {
                 MarkdownViewMode::Split => s.mode_split,
             };
             status_bar = status_bar
-                .right(format_bytes(file_size))
+                .right(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .child(format_bytes(file_size)),
+                )
                 .right(
                     Button::new("sb-encoding")
                         .xsmall()
-                        .ghost()
+                        .with_variant(if self.encoding_picker_open {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
                         .label(enc.display_name())
                         .tooltip(s.status_encoding_tip)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(tab) = this.active_session().cloned() {
-                                tab.update(cx, |sess, cx| sess.cycle_encoding(cx));
-                            }
+                            this.encoding_picker_open = !this.encoding_picker_open;
+                            cx.notify();
                         })),
                 )
-                .right(if self.config.word_wrap {
-                    s.status_wrap_on
-                } else {
-                    s.status_wrap_off
-                })
-                .right(mode_label)
-                .right(self.config.locale.short_label());
+                .right(
+                    Button::new("sb-wrap")
+                        .xsmall()
+                        .ghost()
+                        .label(if self.config.word_wrap {
+                            s.status_wrap_on
+                        } else {
+                            s.status_wrap_off
+                        })
+                        .tooltip(s.toggle_wrap)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.config.word_wrap = !this.config.word_wrap;
+                            this.save_config();
+                            this.apply_preferences_to_all(window, cx);
+                        })),
+                )
+                .right(
+                    Button::new("sb-font-size")
+                        .xsmall()
+                        .ghost()
+                        .label(format!("{}px", self.config.font_size.round() as i32))
+                        .tooltip(s.open_settings)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(cx);
+                        })),
+                )
+                .right(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .child(mode_label),
+                );
         } else {
-            status_bar = status_bar.left(s.status_ready);
+            status_bar = status_bar.left(
+                div()
+                    .px_1p5()
+                    .text_color(colors.muted_foreground)
+                    .child(s.status_ready),
+            );
             if let Some((toast, is_err, _)) = &self.toast_message {
                 status_bar = status_bar.left(
                     div()
@@ -940,10 +1131,21 @@ impl Render for GmtextApp {
                         .child(toast.clone()),
                 );
             }
-            status_bar = status_bar
-                .right(theme_label)
-                .right(self.config.locale.display_name());
+            status_bar = status_bar.right(
+                Button::new("sb-open-settings")
+                    .xsmall()
+                    .ghost()
+                    .icon(LucideIcon::Settings)
+                    .label(self.config.locale.display_name())
+                    .tooltip(s.open_settings)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings(cx);
+                    })),
+            );
         }
+
+        let show_goto = self.goto_modal.read(cx).is_visible();
+        let show_settings = self.settings_modal.read(cx).is_visible();
 
         div()
             .id("gmtext-root")
@@ -957,6 +1159,7 @@ impl Render for GmtextApp {
             .on_drop::<ExternalPaths>(cx.listener(Self::handle_drop_paths))
             .on_action(cx.listener(Self::act_open_file))
             .on_action(cx.listener(Self::act_open_folder))
+            .on_action(cx.listener(Self::act_open_settings))
             .on_action(cx.listener(Self::act_close_tab))
             .on_action(cx.listener(Self::act_next_tab))
             .on_action(cx.listener(Self::act_prev_tab))
@@ -979,7 +1182,7 @@ impl Render for GmtextApp {
             .on_action(cx.listener(Self::act_cycle_theme))
             .on_action(cx.listener(Self::act_cycle_locale))
             .on_action(cx.listener(Self::act_reload))
-            .child(title_bar)
+            .child(header_bar)
             .when_some(tab_bar, |d, bar| {
                 d.child(
                     div()
@@ -997,7 +1200,92 @@ impl Render for GmtextApp {
                     .w_full()
                     .relative()
                     .child(body_area)
-                    .child(self.goto_modal.clone()),
+                    // Encoding Picker Popover (bottom-right above status bar)
+                    .when(self.encoding_picker_open, |d| {
+                        let current_enc = active_encoding.unwrap_or(TextEncoding::Utf8);
+                        d.child(
+                            div()
+                                .id("encoding-picker-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.encoding_picker_open = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .id("encoding-picker-card")
+                                        .absolute()
+                                        .bottom_3()
+                                        .right_6()
+                                        .w(px(210.0))
+                                        .p_2()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(colors.border)
+                                        .bg(colors.popover)
+                                        .shadow_lg()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .text_size(px(11.5))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.muted_foreground)
+                                                .child(s.encoding_picker_title),
+                                        )
+                                        .children(TextEncoding::all().iter().enumerate().map(
+                                            |(ix, &enc)| {
+                                                let active = enc == current_enc;
+                                                div()
+                                                    .id(("enc-opt", ix))
+                                                    .px_2p5()
+                                                    .py_1p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .bg(if active {
+                                                        colors.list_active
+                                                    } else {
+                                                        gpui::transparent_black()
+                                                    })
+                                                    .hover(|st| st.bg(colors.list_hover))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(tab) =
+                                                            this.active_session().cloned()
+                                                        {
+                                                            tab.update(cx, |sess, cx| {
+                                                                sess.set_encoding(enc, cx)
+                                                            });
+                                                        }
+                                                        this.encoding_picker_open = false;
+                                                        cx.notify();
+                                                    }))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .text_size(px(12.5))
+                                                    .child(enc.display_name())
+                                                    .when(active, |row| {
+                                                        row.child(
+                                                            Icon::new(LucideIcon::Check).xsmall(),
+                                                        )
+                                                    })
+                                            },
+                                        )),
+                                ),
+                        )
+                    })
+                    .when(show_goto, |d| d.child(self.goto_modal.clone()))
+                    .when(show_settings, |d| d.child(self.settings_modal.clone())),
             )
             .child(status_bar)
             .into_any_element()

@@ -31,6 +31,8 @@ pub struct MarkdownView {
     doc: Arc<MarkdownDoc>,
     list_state: ListState,
     font_size: f32,
+    line_height_ratio: f32,
+    max_width: u32,
     locale: Locale,
     copied_block: Option<(usize, Instant)>,
     on_scroll_block: Option<ScrollBlockCallback>,
@@ -41,6 +43,8 @@ impl MarkdownView {
     pub fn new(
         doc: Arc<MarkdownDoc>,
         font_size: f32,
+        line_height_ratio: f32,
+        max_width: u32,
         locale: Locale,
         _cx: &mut Context<Self>,
     ) -> Self {
@@ -49,6 +53,8 @@ impl MarkdownView {
             doc,
             list_state: ListState::new(count, ListAlignment::Top, px(240.0)),
             font_size,
+            line_height_ratio,
+            max_width,
             locale,
             copied_block: None,
             on_scroll_block: None,
@@ -64,8 +70,17 @@ impl MarkdownView {
         cx.notify();
     }
 
-    pub fn set_preferences(&mut self, font_size: f32, locale: Locale, cx: &mut Context<Self>) {
+    pub fn set_preferences(
+        &mut self,
+        font_size: f32,
+        line_height_ratio: f32,
+        max_width: u32,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) {
         self.font_size = font_size;
+        self.line_height_ratio = line_height_ratio;
+        self.max_width = max_width;
         self.locale = locale;
         cx.notify();
     }
@@ -108,6 +123,8 @@ impl Render for MarkdownView {
         let is_dark = cx.theme().is_dark();
         let mono_font = cx.theme().mono_font_family.clone();
         let base_fs = self.font_size;
+        let line_height_ratio = self.line_height_ratio;
+        let max_width = self.max_width;
         let doc = Arc::clone(&self.doc);
         let locale = self.locale;
         let copied_block = self.copied_block.map(|(ix, _)| ix);
@@ -139,6 +156,7 @@ impl Render for MarkdownView {
                     };
                     let ctx = MdRenderCtx {
                         base_fs,
+                        line_height_ratio,
                         is_dark,
                         colors: cx.theme().colors,
                         mono_font: mono_font.clone(),
@@ -154,7 +172,7 @@ impl Render for MarkdownView {
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(860.0))
+                                .when(max_width > 0, |d| d.max_w(px(max_width as f32)))
                                 .py_1p5()
                                 .child(render_block(ix, block, &ctx)),
                         )
@@ -171,6 +189,7 @@ impl Render for MarkdownView {
 #[derive(Clone)]
 struct MdRenderCtx {
     base_fs: f32,
+    line_height_ratio: f32,
     is_dark: bool,
     colors: gpui_component::ThemeColor,
     mono_font: SharedString,
@@ -215,7 +234,7 @@ fn render_block(block_ix: usize, block: &MdBlock, ctx: &MdRenderCtx) -> AnyEleme
         MdBlock::Paragraph { spans, .. } => div()
             .w_full()
             .text_size(px(ctx.base_fs))
-            .line_height(px(ctx.base_fs * 1.68))
+            .line_height(px(ctx.base_fs * (ctx.line_height_ratio + 0.12)))
             .child(render_spans(
                 ElementId::Name(format!("md-p-{block_ix}").into()),
                 spans,

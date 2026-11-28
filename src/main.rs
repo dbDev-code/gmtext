@@ -14,7 +14,8 @@ use gpui_kit_assets::AllAssets;
 use gmtext::config::ConfigStore;
 
 use crate::actions::register_keybindings;
-use crate::ui::app_shell::{GmtextApp, apply_theme_preference};
+use crate::ui::app_shell::GmtextApp;
+use crate::ui::theme_palette::apply_theme;
 
 fn main() {
     tracing_subscriber::fmt()
@@ -33,7 +34,7 @@ fn main() {
     app.run(move |cx| {
         gpui_component::init(cx);
         register_keybindings(cx);
-        apply_theme_preference(config.theme_mode, None, cx);
+        apply_theme(config.theme_mode, config.color_scheme, None, cx);
 
         let window_bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
         let options = WindowOptions {
@@ -47,6 +48,13 @@ fn main() {
         let paths_clone = initial_paths.clone();
 
         cx.open_window(options, move |window, cx| {
+            // Re-apply System theme now that the window handle exists on Windows/macOS.
+            apply_theme(
+                config_clone.theme_mode,
+                config_clone.color_scheme,
+                Some(window),
+                cx,
+            );
             let view =
                 cx.new(|cx| GmtextApp::new(store_clone, config_clone, paths_clone, window, cx));
             cx.new(|cx| Root::new(view, window, cx))

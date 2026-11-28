@@ -16,4 +16,5 @@
 | `Ctrl+C` | 复制选中文本 | Copy Selection |
 | `Ctrl+A` | 全选文本 | Select All |
 | `F5` | 重新加载当前文件 | Reload File |
-| `Escape` | 关闭搜索栏或跳转浮层 | Close Overlay |
+| `Ctrl+,` | 打开设置页面 | Open Settings |
+| `Escape` | 关闭搜索栏或浮层弹窗 | Close Overlay / Modal |
