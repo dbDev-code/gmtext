@@ -199,10 +199,7 @@ pub fn is_likely_binary(sample: &[u8]) -> bool {
         .iter()
         .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x1B))
         .count();
-    if ctrl_count * 10 > probe.len() {
-        return true;
-    }
-    false
+    ctrl_count * 10 > probe.len()
 }
 
 /// Decodes a single line byte slice into UTF-8 text.

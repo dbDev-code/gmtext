@@ -150,6 +150,9 @@ pub struct Strings {
     pub copy_code: &'static str,
     pub copy_selection: &'static str,
     pub image_missing: &'static str,
+    pub image_remote: &'static str,
+    pub image_unsupported: &'static str,
+    pub image_too_large: &'static str,
     pub indexing_label: &'static str,
     pub indexed_label: &'static str,
     pub binary_file_title: &'static str,
@@ -226,6 +229,7 @@ pub struct Strings {
 
     // Errors
     pub err_open_failed: &'static str,
+    pub err_link_missing: &'static str,
 }
 
 static ZH_CN: Strings = Strings {
@@ -305,7 +309,10 @@ static ZH_CN: Strings = Strings {
     copied: "已复制",
     copy_code: "复制",
     copy_selection: "复制选中内容",
-    image_missing: "无法加载本地图片",
+    image_missing: "找不到本地图片",
+    image_remote: "未加载远程图片（点击用浏览器打开）",
+    image_unsupported: "无法显示此图片",
+    image_too_large: "图片过大，已跳过以免预览崩溃",
     indexing_label: "索引中",
     indexed_label: "已索引",
     binary_file_title: "检测到二进制文件",
@@ -378,6 +385,7 @@ static ZH_CN: Strings = Strings {
     settings_close: "完成",
 
     err_open_failed: "打开文件失败",
+    err_link_missing: "找不到链接的文件",
 };
 
 static EN: Strings = Strings {
@@ -457,7 +465,10 @@ static EN: Strings = Strings {
     copied: "Copied",
     copy_code: "Copy",
     copy_selection: "Copy Selection",
-    image_missing: "Image not found",
+    image_missing: "Local image was not found",
+    image_remote: "Remote image not loaded (click to open in browser)",
+    image_unsupported: "Cannot display this image",
+    image_too_large: "Image is too large to display safely",
     indexing_label: "Indexing",
     indexed_label: "Indexed",
     binary_file_title: "Binary File Detected",
@@ -530,6 +541,7 @@ static EN: Strings = Strings {
     settings_close: "Done",
 
     err_open_failed: "Failed to open file",
+    err_link_missing: "Linked file was not found",
 };
 
 static JA: Strings = Strings {
@@ -609,7 +621,10 @@ static JA: Strings = Strings {
     copied: "コピー済",
     copy_code: "コピー",
     copy_selection: "選択範囲をコピー",
-    image_missing: "画像を読み込めません",
+    image_missing: "ローカル画像が見つかりません",
+    image_remote: "リモート画像は読み込みません（クリックでブラウザを開く）",
+    image_unsupported: "この画像は表示できません",
+    image_too_large: "画像が大きすぎるため、安全のため表示しません",
     indexing_label: "索引作成中",
     indexed_label: "索引完了",
     binary_file_title: "バイナリファイルを検出しました",
@@ -682,6 +697,7 @@ static JA: Strings = Strings {
     settings_close: "完了",
 
     err_open_failed: "ファイルを開けませんでした",
+    err_link_missing: "リンク先のファイルが見つかりません",
 };
 
 /// Returns the static string table for the given locale.
@@ -772,6 +788,9 @@ mod tests {
                 s.copy_code,
                 s.copy_selection,
                 s.image_missing,
+                s.image_remote,
+                s.image_unsupported,
+                s.image_too_large,
                 s.indexing_label,
                 s.indexed_label,
                 s.binary_file_title,
@@ -840,6 +859,7 @@ mod tests {
                 s.settings_cleared_recent,
                 s.settings_close,
                 s.err_open_failed,
+                s.err_link_missing,
             ];
             for (idx, val) in fields.iter().enumerate() {
                 assert!(

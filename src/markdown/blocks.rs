@@ -2,7 +2,8 @@
 //! and bidirectional Source <-> Preview scroll synchronization.
 
 use std::ops::Range;
-use std::path::PathBuf;
+
+use crate::markdown::paths::ResolvedImage;
 
 /// Files above 10 MB default to high-speed Source mode with an opt-in Preview banner.
 pub const HUGE_MD_PREVIEW_THRESHOLD: u64 = 10 * 1024 * 1024;
@@ -83,7 +84,7 @@ pub enum MdBlock {
     Image {
         alt: String,
         url: String,
-        resolved_path: Option<PathBuf>,
+        source: ResolvedImage,
         source_lines: Range<usize>,
     },
     ThematicBreak {
@@ -112,6 +113,8 @@ impl MdBlock {
 pub struct TocItem {
     pub level: u8,
     pub title: String,
+    /// Heading id (`{#custom}`) or the GitHub-style slug of `title`.
+    pub anchor: String,
     pub block_idx: usize,
     pub source_line: usize,
 }
@@ -121,4 +124,112 @@ pub struct TocItem {
 pub struct MarkdownDoc {
     pub blocks: Vec<MdBlock>,
     pub toc: Vec<TocItem>,
+}
+
+impl MarkdownDoc {
+    /// Plain text of the preview, capped at `max_bytes` on a char boundary.
+    ///
+    /// Returns `(text, was_capped)`.
+    pub fn plain_text(&self, max_bytes: usize) -> (String, bool) {
+        let mut out = String::new();
+        let mut capped = false;
+        for block in &self.blocks {
+            if !append_block_text(&mut out, block, max_bytes) {
+                capped = true;
+                break;
+            }
+            if !push_capped(&mut out, "\n", max_bytes) {
+                capped = true;
+                break;
+            }
+        }
+        (out, capped)
+    }
+}
+
+fn append_block_text(out: &mut String, block: &MdBlock, max_bytes: usize) -> bool {
+    match block {
+        MdBlock::Heading { spans, .. } | MdBlock::Paragraph { spans, .. } => {
+            append_spans(out, spans, max_bytes)
+        }
+        MdBlock::CodeBlock { code, .. } => push_capped(out, code, max_bytes),
+        MdBlock::BlockQuote { blocks, .. } => {
+            for child in blocks {
+                if !append_block_text(out, child, max_bytes) || !push_capped(out, "\n", max_bytes) {
+                    return false;
+                }
+            }
+            true
+        }
+        MdBlock::List { items, .. } => {
+            for item in items {
+                if !append_spans(out, &item.spans, max_bytes) || !push_capped(out, "\n", max_bytes)
+                {
+                    return false;
+                }
+                for child in &item.children {
+                    if !append_block_text(out, child, max_bytes) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        MdBlock::Table { headers, rows, .. } => {
+            if !append_cells(out, headers, max_bytes) {
+                return false;
+            }
+            for row in rows {
+                if !append_cells(out, row, max_bytes) {
+                    return false;
+                }
+            }
+            true
+        }
+        MdBlock::Image { alt, url, .. } => {
+            let label = if alt.is_empty() {
+                url.as_str()
+            } else {
+                alt.as_str()
+            };
+            push_capped(out, label, max_bytes)
+        }
+        MdBlock::ThematicBreak { .. } => true,
+    }
+}
+
+fn append_cells(out: &mut String, cells: &[Vec<MdSpan>], max_bytes: usize) -> bool {
+    for cell in cells {
+        if !append_spans(out, cell, max_bytes) || !push_capped(out, "\t", max_bytes) {
+            return false;
+        }
+    }
+    push_capped(out, "\n", max_bytes)
+}
+
+fn append_spans(out: &mut String, spans: &[MdSpan], max_bytes: usize) -> bool {
+    for span in spans {
+        if !push_capped(out, &span.text, max_bytes) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Appends `text` while `out` stays within `max_bytes`. Returns false once the cap is hit.
+fn push_capped(out: &mut String, text: &str, max_bytes: usize) -> bool {
+    if out.len() >= max_bytes {
+        return false;
+    }
+    let room = max_bytes - out.len();
+    if text.len() <= room {
+        out.push_str(text);
+        return true;
+    }
+    let mut end = room;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&text[..end]);
+    false
 }

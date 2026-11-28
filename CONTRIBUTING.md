@@ -28,6 +28,14 @@ cargo test --release --test huge_file_bench -- --ignored --nocapture
 cargo build --release
 ```
 
+## Versioning
+
+Gmtext uses [semantic versions](https://semver.org/spec/v2.0.0.html). This follows the lightweight half of what [dbx](https://github.com/t8y2/dbx) does for its app: one version number, and git tags named `vX.Y.Z`.
+
+- The version is the `version` field in `Cargo.toml`. Do not keep a second copy in code.
+- `CHANGELOG.md` must contain a `## [x.y.z]` section for that same version before the change is merged. The file already follows Keep a Changelog.
+- A release is a git tag `vX.Y.Z` on the commit whose `Cargo.toml` version is `X.Y.Z`. There is no publish script.
+
 ## Pull Request Guidelines
 
 1. Keep `src/engine/` and `src/markdown/` decoupled from GPUI UI types so core logic remains fast and independently testable.

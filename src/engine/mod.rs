@@ -9,7 +9,7 @@ pub mod selection;
 
 pub use document::{
     DecodedLine, Document, IN_MEMORY_THRESHOLD, MAX_COPY_BYTES, MAX_DISPLAY_LINE_BYTES,
-    is_markdown_path,
+    is_markdown_path, mapped_file_shrank,
 };
 pub use encoding::{TextEncoding, floor_char_boundary, is_likely_binary};
 pub use highlighter::{LineSpan, ViewportHighlighter, highlight_code_block};

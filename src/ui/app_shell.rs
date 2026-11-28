@@ -252,6 +252,17 @@ impl GmtextApp {
     }
 
     pub fn open_file_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_path_at(path, None, window, cx);
+    }
+
+    pub fn open_file_path_at(
+        &mut self,
+        path: &Path,
+        fragment: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = gmtext::pathnorm::normalize_user_path(path);
         if let Some(existing_ix) = self
             .tabs
             .iter()
@@ -260,16 +271,22 @@ impl GmtextApp {
             self.active_tab = Some(existing_ix);
             self.encoding_picker_open = false;
             self.tab_context_menu = None;
+            if let Some(fragment) = fragment.clone() {
+                self.tabs[existing_ix]
+                    .session
+                    .update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
+            }
             self.sync_sidebar_toc(cx);
             cx.notify();
             return;
         }
 
-        let target = path.to_path_buf();
+        let target = path;
         self.loading_path = Some(target.clone());
         cx.notify();
 
         let target_bg = target.clone();
+        let fragment_bg = fragment.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -288,6 +305,11 @@ impl GmtextApp {
                     this.active_tab = Some(existing_ix);
                     this.encoding_picker_open = false;
                     this.tab_context_menu = None;
+                    if let Some(fragment) = fragment_bg.clone() {
+                        this.tabs[existing_ix].session.update(cx, |sess, cx| {
+                            sess.reveal_anchor(&fragment, cx);
+                        });
+                    }
                     this.sync_sidebar_toc(cx);
                     cx.notify();
                     return;
@@ -297,6 +319,9 @@ impl GmtextApp {
                     Ok(doc) => {
                         let prefs = this.current_viewer_prefs();
                         let session = cx.new(|cx| TabSession::new(doc, prefs, window, cx));
+                        if let Some(fragment) = fragment_bg.clone() {
+                            session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
+                        }
                         let sub = cx.subscribe_in(&session, window, Self::on_tab_event);
                         this.tabs.push(TabEntry { session, _sub: sub });
                         this.active_tab = Some(this.tabs.len() - 1);
@@ -548,8 +573,15 @@ impl GmtextApp {
                 };
                 self.set_toast(msg, *capped, cx);
             }
-            TabSessionEvent::OpenLocalFile(path) => {
-                self.open_file_path(path, window, cx);
+            TabSessionEvent::OpenLocalFile { path, fragment } => {
+                self.open_file_path_at(path, fragment.clone(), window, cx);
+            }
+            TabSessionEvent::OpenLocalDirectory(path) => {
+                self.open_folder_path(path.clone(), cx);
+            }
+            TabSessionEvent::LocalLinkMissing(path) => {
+                let prefix = strings(self.config.locale).err_link_missing;
+                self.set_toast(format!("{prefix}: {}", path.display()), true, cx);
             }
         }
     }

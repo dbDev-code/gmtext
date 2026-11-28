@@ -2,6 +2,8 @@
 
 | 快捷键 | 功能（中文） | Action (English) |
 |---|---|---|
+macOS 上表中的 `Ctrl` 对应 `Cmd`（Command）。`Alt+Z`、`F3`、`F5`、方向键和 `Escape` 不变。
+
 | `Ctrl+O` | 打开文件 | Open File |
 | `Ctrl+Shift+O` | 打开文件夹 | Open Folder |
 | `Ctrl+W` | 关闭当前标签页 | Close Active Tab |
