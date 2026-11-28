@@ -50,6 +50,11 @@ pub fn apply_theme(
             (false, ColorScheme::Midnight) => apply_midnight_light(c),
             (false, ColorScheme::Paper) => apply_paper_light(c),
         }
+
+        c.button_primary = c.primary;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = c.primary_foreground;
     });
 }
 
