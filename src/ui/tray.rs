@@ -1,6 +1,7 @@
 //! Windows system tray integration and window show/hide helpers.
 
 /// User actions triggered from the desktop notification area (system tray).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     ShowWindow,
