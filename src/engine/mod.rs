@@ -1,0 +1,18 @@
+//! High-performance huge-file text engine.
+
+pub mod document;
+pub mod encoding;
+pub mod highlighter;
+pub mod line_index;
+pub mod search;
+pub mod selection;
+
+pub use document::{
+    DecodedLine, Document, IN_MEMORY_THRESHOLD, MAX_COPY_BYTES, MAX_DISPLAY_LINE_BYTES,
+    is_markdown_path,
+};
+pub use encoding::TextEncoding;
+pub use highlighter::{LineSpan, ViewportHighlighter, highlight_code_block};
+pub use line_index::{CHECKPOINT_STRIDE, SparseLineIndex};
+pub use search::{MAX_CACHED_MATCHES, SearchJob, SearchMatch, SearchOptions, SearchSnapshot};
+pub use selection::{TextPosition, TextSelection, word_range_at};

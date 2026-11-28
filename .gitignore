@@ -1,0 +1,13 @@
+# Compiled output
+/target
+**/*.rs.bk
+
+# Benchmark / scratch large test data
+/bench_data
+*.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

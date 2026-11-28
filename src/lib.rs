@@ -1,0 +1,9 @@
+//! Gmtext core library crate.
+//!
+//! Exposes the UI-independent text engine, Markdown GFM parser & sync module,
+//! trilingual i18n string tables, and preference persistence store.
+
+pub mod config;
+pub mod engine;
+pub mod i18n;
+pub mod markdown;

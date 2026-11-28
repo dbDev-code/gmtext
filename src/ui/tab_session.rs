@@ -1,0 +1,570 @@
+//! Per-tab document session managing text engine, background MD parsing,
+//! view mode switching, floating search bar, and split-view scroll sync.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, ScrollStrategy,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::ActiveTheme as _;
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_kit_assets::IconName as LucideIcon;
+
+use crate::engine::{Document, SearchJob, ViewportHighlighter};
+use crate::i18n::{Locale, strings};
+use crate::markdown::{
+    HUGE_MD_PREVIEW_THRESHOLD, MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem,
+    block_to_source_line, parse_markdown, source_line_to_block,
+};
+use crate::ui::markdown_view::MarkdownView;
+use crate::ui::search_bar::{SearchBar, SearchBarEvent};
+use crate::ui::split_view::render_split_view;
+use crate::ui::text_viewport::TextViewport;
+
+/// Background Markdown parsing status.
+#[derive(Debug, Clone)]
+pub enum MarkdownLoadState {
+    NotMarkdown,
+    DeferredHuge,
+    Loading,
+    Ready(Arc<MarkdownDoc>),
+    Error(String),
+}
+
+/// Event emitted to parent `GmtextApp` for status bar / sidebar updates.
+#[derive(Debug, Clone)]
+pub enum TabSessionEvent {
+    TitleOrStatusChanged,
+    CopyFeedback { chars: usize, capped: bool },
+}
+
+impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
+
+/// Snapshot of user viewer preferences applied to a tab session.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewerPrefs {
+    pub font_size: f32,
+    pub word_wrap: bool,
+    pub show_line_numbers: bool,
+    pub sync_scroll_enabled: bool,
+    pub locale: Locale,
+}
+
+/// State and view for a single open document tab.
+pub struct TabSession {
+    doc: Arc<Document>,
+    highlighter: Arc<ViewportHighlighter>,
+    view_mode: MarkdownViewMode,
+    md_state: MarkdownLoadState,
+    text_viewport: Entity<TextViewport>,
+    markdown_view: Entity<MarkdownView>,
+    search_bar: Entity<SearchBar>,
+    sync_guard: ScrollSyncGuard,
+    sync_scroll_enabled: bool,
+    locale: Locale,
+    polling_active: bool,
+    _subs: Vec<gpui::Subscription>,
+}
+
+impl TabSession {
+    pub fn new(
+        doc: Arc<Document>,
+        prefs: ViewerPrefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let s = strings(prefs.locale);
+        let highlighter = Arc::new(ViewportHighlighter::for_path(doc.path()));
+        let text_viewport = cx.new(|cx| {
+            TextViewport::new(
+                Arc::clone(&doc),
+                Arc::clone(&highlighter),
+                prefs.font_size,
+                prefs.word_wrap,
+                prefs.show_line_numbers,
+                s.line_truncated_badge,
+                cx,
+            )
+        });
+        let markdown_view = cx.new(|cx| {
+            MarkdownView::new(
+                Arc::new(MarkdownDoc::default()),
+                prefs.font_size,
+                prefs.locale,
+                cx,
+            )
+        });
+        let search_bar = cx.new(|cx| SearchBar::new(Arc::clone(&doc), prefs.locale, window, cx));
+
+        let is_md = doc.is_markdown();
+        let (view_mode, md_state) = if !is_md {
+            (MarkdownViewMode::Source, MarkdownLoadState::NotMarkdown)
+        } else if doc.file_size() > HUGE_MD_PREVIEW_THRESHOLD {
+            (MarkdownViewMode::Source, MarkdownLoadState::DeferredHuge)
+        } else {
+            (MarkdownViewMode::Split, MarkdownLoadState::Loading)
+        };
+
+        let search_sub = cx.subscribe_in(&search_bar, window, Self::on_search_event);
+        let mut session = Self {
+            doc,
+            highlighter,
+            view_mode,
+            md_state,
+            text_viewport,
+            markdown_view,
+            search_bar,
+            sync_guard: ScrollSyncGuard::default(),
+            sync_scroll_enabled: prefs.sync_scroll_enabled,
+            locale: prefs.locale,
+            polling_active: false,
+            _subs: vec![search_sub],
+        };
+
+        session.wire_callbacks(cx);
+        if matches!(session.md_state, MarkdownLoadState::Loading) {
+            session.start_markdown_parse(cx);
+        }
+        session.ensure_background_poll(cx);
+        session
+    }
+
+    fn wire_callbacks(&mut self, cx: &mut Context<Self>) {
+        let self_entity = cx.entity().clone();
+        self.text_viewport.update(cx, |tv, _| {
+            let e1 = self_entity.clone();
+            tv.set_on_copy_feedback(move |chars, capped, _, cx| {
+                e1.update(cx, |_, cx| {
+                    cx.emit(TabSessionEvent::CopyFeedback { chars, capped });
+                });
+            });
+
+            let e2 = self_entity.clone();
+            tv.set_on_scroll(move |top_line, _, cx| {
+                e2.update(cx, |this, cx| {
+                    this.on_source_scrolled(top_line, cx);
+                });
+            });
+        });
+
+        let self_entity2 = cx.entity().clone();
+        self.markdown_view.update(cx, |mv, _| {
+            mv.set_on_scroll(move |top_block, _, cx| {
+                self_entity2.update(cx, |this, cx| {
+                    this.on_preview_scrolled(top_block, cx);
+                });
+            });
+        });
+    }
+
+    fn on_source_scrolled(&mut self, top_line: usize, cx: &mut Context<Self>) {
+        if !self.sync_scroll_enabled || self.view_mode != MarkdownViewMode::Split {
+            return;
+        }
+        if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
+            if !self.sync_guard.try_begin(SyncOrigin::Source) {
+                return;
+            }
+            let target_block = source_line_to_block(&md_doc.blocks, top_line);
+            self.markdown_view.update(cx, |mv, cx| {
+                mv.scroll_to_block(target_block, cx);
+            });
+        }
+    }
+
+    fn on_preview_scrolled(&mut self, top_block: usize, cx: &mut Context<Self>) {
+        if !self.sync_scroll_enabled || self.view_mode != MarkdownViewMode::Split {
+            return;
+        }
+        if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
+            if !self.sync_guard.try_begin(SyncOrigin::Preview) {
+                return;
+            }
+            let target_line = block_to_source_line(&md_doc.blocks, top_block);
+            self.text_viewport.update(cx, |tv, cx| {
+                tv.scroll_to_line(target_line, ScrollStrategy::Top, false, cx);
+            });
+        }
+    }
+
+    fn on_search_event(
+        &mut self,
+        _bar: &Entity<SearchBar>,
+        ev: &SearchBarEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            SearchBarEvent::FocusMatch(m) => {
+                let job = self.search_bar.read(cx).job();
+                let active = Some((m.line_idx, m.col_byte_start..m.col_byte_end));
+                self.text_viewport.update(cx, |tv, cx| {
+                    tv.set_search_state(job, active, cx);
+                    tv.scroll_to_line(m.line_idx, ScrollStrategy::Center, false, cx);
+                });
+            }
+            SearchBarEvent::ResultsUpdated => {
+                let job = self.search_bar.read(cx).job();
+                let active = self.search_bar.read(cx).active_match_coords();
+                self.text_viewport.update(cx, |tv, cx| {
+                    tv.set_search_state(job, active, cx);
+                });
+                self.ensure_background_poll(cx);
+            }
+            SearchBarEvent::Closed => {
+                self.text_viewport.update(cx, |tv, cx| {
+                    tv.set_search_state(SearchJob::empty(), None, cx);
+                });
+            }
+        }
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+    }
+
+    fn ensure_background_poll(&mut self, cx: &mut Context<Self>) {
+        if self.polling_active {
+            return;
+        }
+        let need_poll = !self.doc.is_indexing_complete() || self.search_bar.read(cx).is_running();
+        if !need_poll {
+            return;
+        }
+        self.polling_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let still_indexing = !this.doc.is_indexing_complete();
+                        let still_searching = this.search_bar.read(cx).is_running();
+                        this.text_viewport.update(cx, |_, cx| cx.notify());
+                        this.search_bar.update(cx, |_, cx| cx.notify());
+                        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                        cx.notify();
+                        if !still_indexing && !still_searching {
+                            this.polling_active = false;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_markdown_parse(&mut self, cx: &mut Context<Self>) {
+        self.md_state = MarkdownLoadState::Loading;
+        let doc = Arc::clone(&self.doc);
+        cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = doc.full_text_if_within(128 * 1024 * 1024);
+                    match text {
+                        Some(raw) => Ok(Arc::new(parse_markdown(&raw, doc.path().parent()))),
+                        None => Err("File exceeds 128 MB Markdown preview cap".to_string()),
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                match parsed {
+                    Ok(md_doc) => {
+                        this.markdown_view.update(cx, |mv, cx| {
+                            mv.set_document(Arc::clone(&md_doc), cx);
+                        });
+                        this.md_state = MarkdownLoadState::Ready(md_doc);
+                    }
+                    Err(err) => {
+                        this.md_state = MarkdownLoadState::Error(err);
+                    }
+                }
+                cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn document(&self) -> &Arc<Document> {
+        &self.doc
+    }
+
+    pub fn view_mode(&self) -> MarkdownViewMode {
+        self.view_mode
+    }
+
+    pub fn set_view_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
+        self.view_mode = mode;
+        if mode != MarkdownViewMode::Source {
+            match &self.md_state {
+                MarkdownLoadState::NotMarkdown | MarkdownLoadState::DeferredHuge => {
+                    self.start_markdown_parse(cx);
+                }
+                _ => {}
+            }
+        }
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+        cx.notify();
+    }
+
+    pub fn toc_items(&self) -> Vec<TocItem> {
+        match &self.md_state {
+            MarkdownLoadState::Ready(md) => md.toc.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn jump_to_toc(&mut self, item: &TocItem, cx: &mut Context<Self>) {
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.scroll_to_line(item.source_line, ScrollStrategy::Top, true, cx);
+        });
+        self.markdown_view.update(cx, |mv, cx| {
+            mv.scroll_to_block(item.block_idx, cx);
+        });
+    }
+
+    pub fn jump_to_line(&mut self, zero_based_line: usize, cx: &mut Context<Self>) {
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.scroll_to_line(zero_based_line, ScrollStrategy::Center, true, cx);
+        });
+        if let MarkdownLoadState::Ready(md) = &self.md_state {
+            let block_idx = source_line_to_block(&md.blocks, zero_based_line);
+            self.markdown_view.update(cx, |mv, cx| {
+                mv.scroll_to_block(block_idx, cx);
+            });
+        }
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+    }
+
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view_mode == MarkdownViewMode::Preview {
+            self.view_mode = MarkdownViewMode::Split;
+        }
+        self.search_bar.update(cx, |sb, cx| sb.open(window, cx));
+        cx.notify();
+    }
+
+    pub fn close_search(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.search_bar.read(cx).is_visible() {
+            self.search_bar.update(cx, |sb, cx| sb.close(cx));
+            return true;
+        }
+        false
+    }
+
+    pub fn next_match(&mut self, cx: &mut Context<Self>) {
+        self.search_bar.update(cx, |sb, cx| sb.next_match(cx));
+    }
+
+    pub fn prev_match(&mut self, cx: &mut Context<Self>) {
+        self.search_bar.update(cx, |sb, cx| sb.prev_match(cx));
+    }
+
+    pub fn copy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.copy_selection(window, cx);
+        });
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.select_all(cx);
+        });
+    }
+
+    pub fn cycle_encoding(&mut self, cx: &mut Context<Self>) {
+        let next = self.doc.encoding().next();
+        self.doc.set_encoding(next);
+        self.highlighter.clear_cache();
+        self.text_viewport.update(cx, |_, cx| cx.notify());
+        self.ensure_background_poll(cx);
+        if self.doc.is_markdown() && !matches!(self.md_state, MarkdownLoadState::DeferredHuge) {
+            self.start_markdown_parse(cx);
+        }
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+        cx.notify();
+    }
+
+    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let new_doc = Document::open(self.doc.path())?;
+        let new_hl = Arc::new(ViewportHighlighter::for_path(new_doc.path()));
+        self.doc = new_doc;
+        self.highlighter = new_hl;
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.set_document(Arc::clone(&self.doc), Arc::clone(&self.highlighter), cx);
+        });
+        self.search_bar.update(cx, |sb, cx| {
+            sb.set_document(Arc::clone(&self.doc), cx);
+        });
+        if self.doc.is_markdown() {
+            if self.doc.file_size() > HUGE_MD_PREVIEW_THRESHOLD {
+                self.md_state = MarkdownLoadState::DeferredHuge;
+            } else {
+                self.start_markdown_parse(cx);
+            }
+        }
+        self.ensure_background_poll(cx);
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn apply_preferences(
+        &mut self,
+        prefs: ViewerPrefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let locale_changed = self.locale != prefs.locale;
+        self.locale = prefs.locale;
+        self.sync_scroll_enabled = prefs.sync_scroll_enabled;
+        let badge = strings(prefs.locale).line_truncated_badge;
+
+        self.text_viewport.update(cx, |tv, cx| {
+            tv.set_preferences(
+                prefs.font_size,
+                prefs.word_wrap,
+                prefs.show_line_numbers,
+                badge,
+                cx,
+            );
+        });
+        self.markdown_view.update(cx, |mv, cx| {
+            mv.set_preferences(prefs.font_size, prefs.locale, cx);
+        });
+        if locale_changed {
+            self.search_bar.update(cx, |sb, cx| {
+                sb.set_locale(prefs.locale, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn active_line(&self, cx: &App) -> usize {
+        self.text_viewport.read(cx).active_line()
+    }
+}
+
+impl Render for TabSession {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = strings(self.locale);
+        let colors = cx.theme().colors;
+
+        let show_huge_banner = matches!(self.md_state, MarkdownLoadState::DeferredHuge);
+        let is_md_loading = matches!(self.md_state, MarkdownLoadState::Loading)
+            && self.view_mode != MarkdownViewMode::Source;
+        let md_error = match &self.md_state {
+            MarkdownLoadState::Error(msg) => Some(msg.clone()),
+            _ => None,
+        };
+
+        let body: gpui::AnyElement = match self.view_mode {
+            MarkdownViewMode::Source => self.text_viewport.clone().into_any_element(),
+            MarkdownViewMode::Preview => self.markdown_view.clone().into_any_element(),
+            MarkdownViewMode::Split => render_split_view(
+                ("split-pane", cx.entity_id().as_u64()),
+                &self.text_viewport,
+                &self.markdown_view,
+                window,
+                cx,
+            ),
+        };
+
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .when(show_huge_banner, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_1p5()
+                        .bg(colors.warning.opacity(0.14))
+                        .border_b_1()
+                        .border_color(colors.warning.opacity(0.4))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(colors.foreground)
+                                .child(s.huge_md_notice),
+                        )
+                        .child(
+                            Button::new("force-md-preview")
+                                .xsmall()
+                                .primary()
+                                .icon(LucideIcon::Eye)
+                                .label(s.huge_md_force_render)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.view_mode = MarkdownViewMode::Split;
+                                    this.start_markdown_parse(cx);
+                                    cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                                })),
+                        ),
+                )
+            })
+            .when(is_md_loading, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_1()
+                        .bg(colors.info.opacity(0.14))
+                        .border_b_1()
+                        .border_color(colors.info.opacity(0.35))
+                        .text_size(px(12.0))
+                        .text_color(colors.foreground)
+                        .child(s.md_parsing),
+                )
+            })
+            .when_some(md_error, |d, err| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_1()
+                        .bg(colors.danger.opacity(0.14))
+                        .border_b_1()
+                        .border_color(colors.danger.opacity(0.4))
+                        .text_size(px(12.0))
+                        .text_color(colors.danger)
+                        .child(format!("{}: {}", s.md_parse_error, err)),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(body)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_3()
+                            .right_5()
+                            .child(self.search_bar.clone()),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[allow(dead_code)]
+fn _unused_range(_: Range<usize>) {}

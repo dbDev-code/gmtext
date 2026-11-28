@@ -1,0 +1,265 @@
+//! User preference persistence for Gmtext.
+//!
+//! Stores preferences as atomic JSON in the OS-standard config directory
+//! (e.g., `%APPDATA%\gmtext\Gmtext\config\config.json` on Windows).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+use crate::i18n::Locale;
+
+/// Maximum number of recent files remembered.
+pub const MAX_RECENT_FILES: usize = 20;
+
+/// Minimum allowed font size in logical pixels.
+pub const MIN_FONT_SIZE: f32 = 10.0;
+
+/// Maximum allowed font size in logical pixels.
+pub const MAX_FONT_SIZE: f32 = 32.0;
+
+/// Default font size in logical pixels.
+pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+
+/// User-selected theme mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemePreference {
+    /// Cycles Dark -> Light -> System -> Dark.
+    pub const fn next(self) -> Self {
+        match self {
+            ThemePreference::Dark => ThemePreference::Light,
+            ThemePreference::Light => ThemePreference::System,
+            ThemePreference::System => ThemePreference::Dark,
+        }
+    }
+}
+
+/// Persisted application preferences and MRU history.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub locale: Locale,
+    pub theme_mode: ThemePreference,
+    pub font_size: f32,
+    pub word_wrap: bool,
+    pub show_line_numbers: bool,
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub sync_scroll: bool,
+    pub recent_files: Vec<PathBuf>,
+    pub recent_folder: Option<PathBuf>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            locale: Locale::ZhCn,
+            theme_mode: ThemePreference::Dark,
+            font_size: DEFAULT_FONT_SIZE,
+            word_wrap: false,
+            show_line_numbers: true,
+            sidebar_open: true,
+            sidebar_width: 240.0,
+            sync_scroll: true,
+            recent_files: Vec::new(),
+            recent_folder: None,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Clamps numeric fields to safe bounds.
+    pub fn sanitize(&mut self) {
+        if !self.font_size.is_finite() {
+            self.font_size = DEFAULT_FONT_SIZE;
+        }
+        self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+
+        if !self.sidebar_width.is_finite() {
+            self.sidebar_width = 240.0;
+        }
+        self.sidebar_width = self.sidebar_width.clamp(160.0, 520.0);
+
+        // Deduplicate recent files preserving MRU order and cap length.
+        let mut deduped = Vec::with_capacity(self.recent_files.len().min(MAX_RECENT_FILES));
+        for path in &self.recent_files {
+            if !deduped.contains(path) {
+                deduped.push(path.clone());
+                if deduped.len() >= MAX_RECENT_FILES {
+                    break;
+                }
+            }
+        }
+        self.recent_files = deduped;
+    }
+
+    /// Moves or inserts `path` to the front of `recent_files` and caps at [`MAX_RECENT_FILES`].
+    pub fn push_recent_file(&mut self, path: impl Into<PathBuf>) {
+        let path = path.into();
+        self.recent_files.retain(|p| p != &path);
+        self.recent_files.insert(0, path);
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+
+    /// Removes all recent files.
+    pub fn clear_recent_files(&mut self) {
+        self.recent_files.clear();
+    }
+}
+
+/// Manages loading and saving [`AppConfig`].
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    path: PathBuf,
+}
+
+impl ConfigStore {
+    /// Creates a store backed by the OS-standard application config directory.
+    pub fn new_default() -> Self {
+        Self {
+            path: default_config_path(),
+        }
+    }
+
+    /// Creates a store targeting a specific file path (useful for tests).
+    pub fn with_path(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Returns the backing config file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Loads config from disk; falls back to [`AppConfig::default`] when missing or malformed.
+    pub fn load(&self) -> AppConfig {
+        match fs::read_to_string(&self.path) {
+            Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+                Ok(mut cfg) => {
+                    cfg.sanitize();
+                    cfg
+                }
+                Err(err) => {
+                    tracing::warn!("Invalid config at {:?}, using defaults: {}", self.path, err);
+                    AppConfig::default()
+                }
+            },
+            Err(_) => AppConfig::default(),
+        }
+    }
+
+    /// Atomically saves config to disk via a temporary file + rename.
+    pub fn save(&self, config: &AppConfig) -> anyhow::Result<()> {
+        let mut sanitized = config.clone();
+        sanitized.sanitize();
+
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create config dir {:?}", parent))?;
+        }
+
+        let json =
+            serde_json::to_string_pretty(&sanitized).context("Failed to serialize AppConfig")?;
+        let tmp_path = self.path.with_extension("json.tmp");
+        fs::write(&tmp_path, json)
+            .with_context(|| format!("Failed to write temp config {:?}", tmp_path))?;
+
+        // On Windows, fs::rename replaces an existing target on modern Rust std,
+        // or we remove fallback if needed.
+        if let Err(err) = fs::rename(&tmp_path, &self.path) {
+            if self.path.exists() {
+                let _ = fs::remove_file(&self.path);
+                fs::rename(&tmp_path, &self.path)
+                    .with_context(|| format!("Failed to replace config {:?}", self.path))?;
+            } else {
+                return Err(err).with_context(|| format!("Failed to save config {:?}", self.path));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Resolves the default configuration file path for Gmtext.
+pub fn default_config_path() -> PathBuf {
+    if let Some(dirs) = ProjectDirs::from("com", "gmtext", "Gmtext") {
+        dirs.config_dir().join("config.json")
+    } else {
+        PathBuf::from("gmtext-config.json")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn config_roundtrip_and_sanitization() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("nested").join("config.json"));
+
+        // Missing file yields defaults.
+        assert_eq!(store.load(), AppConfig::default());
+
+        let mut cfg = AppConfig {
+            locale: Locale::Ja,
+            theme_mode: ThemePreference::Light,
+            font_size: 48.0, // out of range -> clamped to 32.0
+            word_wrap: true,
+            show_line_numbers: false,
+            sidebar_open: false,
+            sidebar_width: 999.0, // clamped to 520.0
+            sync_scroll: false,
+            recent_files: vec![],
+            recent_folder: Some(PathBuf::from("d:/notes")),
+        };
+        cfg.push_recent_file("a.md");
+        cfg.push_recent_file("b.txt");
+        cfg.push_recent_file("a.md");
+
+        store.save(&cfg).unwrap();
+        let loaded = store.load();
+
+        assert_eq!(loaded.locale, Locale::Ja);
+        assert_eq!(loaded.theme_mode, ThemePreference::Light);
+        assert_eq!(loaded.font_size, MAX_FONT_SIZE);
+        assert_eq!(loaded.sidebar_width, 520.0);
+        assert!(loaded.word_wrap);
+        assert!(!loaded.show_line_numbers);
+        assert_eq!(
+            loaded.recent_files,
+            vec![PathBuf::from("a.md"), PathBuf::from("b.txt")]
+        );
+    }
+
+    #[test]
+    fn recent_files_capped_at_20() {
+        let mut cfg = AppConfig::default();
+        for i in 0..30 {
+            cfg.push_recent_file(format!("file_{i}.txt"));
+        }
+        assert_eq!(cfg.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(cfg.recent_files[0], PathBuf::from("file_29.txt"));
+        assert_eq!(cfg.recent_files[19], PathBuf::from("file_10.txt"));
+    }
+
+    #[test]
+    fn corrupted_config_falls_back_to_default() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "{ invalid json !!!").unwrap();
+        let store = ConfigStore::with_path(&path);
+        assert_eq!(store.load(), AppConfig::default());
+    }
+}

@@ -1,0 +1,58 @@
+//! Gmtext desktop application entry point.
+
+mod actions;
+mod ui;
+
+pub use gmtext::{config, engine, i18n, markdown};
+
+use std::path::PathBuf;
+
+use gpui::{AppContext as _, Bounds, WindowOptions, px, size};
+use gpui_component::{Root, TitleBar};
+use gpui_kit_assets::AllAssets;
+
+use gmtext::config::ConfigStore;
+
+use crate::actions::register_keybindings;
+use crate::ui::app_shell::{GmtextApp, apply_theme_preference};
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let initial_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let config_store = ConfigStore::new_default();
+    let config = config_store.load();
+
+    let app = gpui_platform::application().with_assets(AllAssets);
+
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        register_keybindings(cx);
+        apply_theme_preference(config.theme_mode, None, cx);
+
+        let window_bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(window_bounds)),
+            window_min_size: Some(size(px(760.0), px(520.0))),
+            ..TitleBar::window_options()
+        };
+
+        let store_clone = config_store.clone();
+        let config_clone = config.clone();
+        let paths_clone = initial_paths.clone();
+
+        cx.open_window(options, move |window, cx| {
+            let view =
+                cx.new(|cx| GmtextApp::new(store_clone, config_clone, paths_clone, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .expect("Failed to open Gmtext main window");
+
+        cx.activate(true);
+    });
+}
