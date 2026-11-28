@@ -322,11 +322,20 @@ impl TextViewport {
         } else {
             self.scroll_handle.scroll_to_item(clamped, strategy);
         }
+        // Defer: callers inside a TabSession update (goto, outline, scroll sync)
+        // cannot re-enter TabSession from this callback.
         if changed
             && let Some(w) = window
-            && let Some(cb) = &self.on_active_line_callback
+            && self.on_active_line_callback.is_some()
         {
-            cb(clamped, w, cx);
+            let entity = cx.entity().clone();
+            w.defer(cx, move |window, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(cb) = &this.on_active_line_callback {
+                        cb(clamped, window, cx);
+                    }
+                });
+            });
         }
         cx.notify();
     }
@@ -351,8 +360,16 @@ impl TextViewport {
         }
         let len = text.chars().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        if let Some(cb) = &self.on_copy_feedback {
-            cb(len, capped, window, cx);
+        // Defer: copy_selection is called from inside a TabSession update.
+        if self.on_copy_feedback.is_some() {
+            let entity = cx.entity().clone();
+            window.defer(cx, move |window, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(cb) = &this.on_copy_feedback {
+                        cb(len, capped, window, cx);
+                    }
+                });
+            });
         }
     }
 
