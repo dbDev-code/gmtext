@@ -56,11 +56,11 @@ mod tests {
             normalize_lexical(Path::new("/var/tmp/../log")),
             PathBuf::from("/var/log")
         );
-        assert_eq!(normalize_lexical(Path::new("C:/docs/../a.png")), {
-            let mut expected = PathBuf::new();
-            expected.push("C:");
-            expected.push("a.png");
-            expected
-        });
+        // `PathBuf::push("C:")` then `push("a.png")` is `C:a.png` on Windows
+        // (drive-relative), not `C:\a.png`. Compare the drive path directly.
+        assert_eq!(
+            normalize_lexical(Path::new("C:/docs/../a.png")),
+            PathBuf::from("C:/a.png")
+        );
     }
 }
