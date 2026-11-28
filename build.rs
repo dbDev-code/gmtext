@@ -1,0 +1,22 @@
+//! Embeds `assets/icons/gmtext.ico` as integer resource ID `1` on Windows
+//! so `gpui-pre-windows` (`LoadImageW(..., PCWSTR(1 as _), ...)`) displays the
+//! icon in the taskbar, Alt+Tab switcher, and Explorer `.exe` properties.
+
+fn main() {
+    println!("cargo:rerun-if-changed=assets/icons/gmtext.ico");
+
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        #[cfg(windows)]
+        {
+            let mut res = winresource::WindowsResource::new();
+            res.set_icon_with_id("assets/icons/gmtext.ico", "1");
+            res.set("ProductName", "Gmtext");
+            res.set(
+                "FileDescription",
+                "High-performance desktop text and Markdown viewer",
+            );
+            res.compile()
+                .expect("Failed to compile Windows icon resource");
+        }
+    }
+}
