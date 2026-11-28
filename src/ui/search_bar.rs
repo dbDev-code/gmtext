@@ -128,6 +128,18 @@ impl SearchBar {
         self.job.clone()
     }
 
+    pub fn query(&self, cx: &App) -> String {
+        self.input_state.read(cx).value().to_string()
+    }
+
+    pub fn case_sensitive(&self) -> bool {
+        self.case_sensitive
+    }
+
+    pub fn use_regex(&self) -> bool {
+        self.use_regex
+    }
+
     pub fn active_match_coords(&self) -> Option<(usize, std::ops::Range<usize>)> {
         let m = self.job.get_match(self.current_idx)?;
         Some((m.line_idx, m.col_byte_start..m.col_byte_end))

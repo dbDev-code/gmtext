@@ -21,6 +21,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, strings};
 use crate::markdown::TocItem;
+use crate::ui::file_icons::file_icon_and_color;
 
 const PLACEHOLDER_PREFIX: &str = "__placeholder__:";
 
@@ -54,6 +55,7 @@ struct DirEntryMeta {
 pub struct Sidebar {
     active_tab: SidebarTab,
     root_folder: Option<PathBuf>,
+    active_file: Option<PathBuf>,
     tree_state: Entity<TreeState>,
     expanded_dirs: HashSet<PathBuf>,
     dir_cache: HashMap<PathBuf, Vec<DirEntryMeta>>,
@@ -72,6 +74,7 @@ impl Sidebar {
         let mut sidebar = Self {
             active_tab: SidebarTab::Files,
             root_folder: None,
+            active_file: None,
             tree_state,
             expanded_dirs: HashSet::new(),
             dir_cache: HashMap::new(),
@@ -93,6 +96,13 @@ impl Sidebar {
     pub fn set_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
         self.locale = locale;
         cx.notify();
+    }
+
+    pub fn set_active_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.active_file != path {
+            self.active_file = path;
+            cx.notify();
+        }
     }
 
     pub fn set_toc(&mut self, is_markdown: bool, toc: Vec<TocItem>, cx: &mut Context<Self>) {
@@ -335,21 +345,33 @@ impl Render for Sidebar {
                                         let depth = entry.depth();
                                         let label = entry.item().label.clone();
                                         let sidebar_entity = sidebar_entity.clone();
-                                        let icon: gpui_component::Icon = if is_dir {
-                                            if entry.is_expanded() {
-                                                LucideIcon::FolderOpen.into()
-                                            } else {
-                                                LucideIcon::Folder.into()
-                                            }
+                                        let is_dark = cx.theme().is_dark();
+                                        let is_active_file = !is_dir
+                                            && !is_placeholder
+                                            && sidebar_entity
+                                                .read(cx)
+                                                .active_file
+                                                .as_ref()
+                                                .is_some_and(|p| p == &path);
+                                        let (icon_name, icon_color) = if is_dir {
+                                            (
+                                                if entry.is_expanded() {
+                                                    LucideIcon::FolderOpen
+                                                } else {
+                                                    LucideIcon::Folder
+                                                },
+                                                cx.theme().colors.primary,
+                                            )
                                         } else {
-                                            LucideIcon::FileText.into()
+                                            file_icon_and_color(&path, is_dark)
                                         };
+                                        let icon: gpui_component::Icon = icon_name.into();
 
                                         let item = ListItem::new(("tree-row", ix))
                                             .pl(px(8.0 + depth as f32 * 14.0))
                                             .pr_2()
                                             .py_1()
-                                            .selected(selected)
+                                            .selected(selected || is_active_file)
                                             .child(
                                                 div()
                                                     .flex()
@@ -359,16 +381,16 @@ impl Render for Sidebar {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .text_color(if is_dir {
-                                                                cx.theme().colors.primary
-                                                            } else {
-                                                                cx.theme().colors.muted_foreground
-                                                            })
+                                                            .text_color(icon_color)
                                                             .child(icon),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_size(px(12.5))
+                                                            .when(is_active_file, |d| {
+                                                                d.font_weight(gpui::FontWeight::SEMIBOLD)
+                                                                    .text_color(cx.theme().colors.primary)
+                                                            })
                                                             .truncate()
                                                             .child(label),
                                                     ),

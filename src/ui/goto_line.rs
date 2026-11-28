@@ -122,6 +122,10 @@ impl Render for GotoLineModal {
             .absolute()
             .inset_0()
             .bg(gpui::black().opacity(0.32))
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
             .flex()
             .items_start()
             .justify_center()

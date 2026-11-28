@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Window, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -33,12 +33,13 @@ pub enum SettingsSection {
     Reading,
     Markdown,
     ShortcutsData,
+    About,
 }
 
 /// Events emitted immediately as user interacts with Settings controls.
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
-    ConfigChanged(AppConfig),
+    ConfigChanged(Box<AppConfig>),
     ClearRecentFiles,
     ResetDefaults,
     Closed,
@@ -99,7 +100,7 @@ impl SettingsModal {
         self.config.sanitize();
         self.feedback = None;
         self.confirm_reset = false;
-        cx.emit(SettingsEvent::ConfigChanged(self.config.clone()));
+        cx.emit(SettingsEvent::ConfigChanged(Box::new(self.config.clone())));
         cx.notify();
     }
 }
@@ -134,6 +135,7 @@ impl Render for SettingsModal {
                 LucideIcon::Keyboard,
                 s.settings_sec_data,
             ),
+            (SettingsSection::About, LucideIcon::Info, s.settings_sec_about),
         ];
 
         let content: AnyElement = match self.section {
@@ -141,6 +143,7 @@ impl Render for SettingsModal {
             SettingsSection::Reading => self.render_reading(s, cx),
             SettingsSection::Markdown => self.render_markdown(s, cx),
             SettingsSection::ShortcutsData => self.render_shortcuts_data(s, cx),
+            SettingsSection::About => self.render_about(s, cx),
         };
 
         div()
@@ -148,6 +151,10 @@ impl Render for SettingsModal {
             .absolute()
             .inset_0()
             .bg(gpui::black().opacity(0.45))
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -159,10 +166,10 @@ impl Render for SettingsModal {
                 div()
                     .id("settings-modal-card")
                     .role(gpui::Role::Dialog)
-                    .w(px(740.0))
-                    .h(px(530.0))
-                    .max_w(relative(0.92))
-                    .max_h(relative(0.90))
+                    .w(px(900.0))
+                    .h(px(640.0))
+                    .max_w(relative(0.94))
+                    .max_h(relative(0.92))
                     .rounded_xl()
                     .border_1()
                     .border_color(colors.border)
@@ -226,7 +233,7 @@ impl Render for SettingsModal {
                             // Nav rail
                             .child(
                                 div()
-                                    .w(px(188.0))
+                                    .w(px(176.0))
                                     .flex_shrink_0()
                                     .h_full()
                                     .p_2p5()
@@ -605,6 +612,30 @@ impl SettingsModal {
                     this.emit_change(cx);
                 }),
             ))
+            // Restore Session
+            .child(setting_inline_switch(
+                "set-restore-session",
+                s.settings_restore_session,
+                s.settings_restore_session_desc,
+                self.config.restore_session,
+                &colors,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.restore_session = *checked;
+                    this.emit_change(cx);
+                }),
+            ))
+            // Minimize to System Tray on Close
+            .child(setting_inline_switch(
+                "set-close-to-tray",
+                s.settings_close_to_tray,
+                s.settings_close_to_tray_desc,
+                self.config.close_to_tray,
+                &colors,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.close_to_tray = *checked;
+                    this.emit_change(cx);
+                }),
+            ))
             .into_any_element()
     }
 
@@ -648,6 +679,18 @@ impl SettingsModal {
                                 this.emit_change(cx);
                             }))
                     })),
+            ))
+            // Load Remote Images
+            .child(setting_inline_switch(
+                "set-remote-images",
+                s.settings_load_remote_images,
+                s.settings_load_remote_images_desc,
+                self.config.load_remote_images,
+                &colors,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.load_remote_images = *checked;
+                    this.emit_change(cx);
+                }),
             ))
             // Sync Scroll
             .child(setting_inline_switch(
@@ -711,6 +754,8 @@ impl SettingsModal {
         let shortcuts = [
             ("Ctrl+O", s.shortcut_open_file),
             ("Ctrl+Shift+O", s.open_folder),
+            ("Ctrl+P", s.shortcut_quick_open),
+            ("Ctrl+Shift+P", s.shortcut_command_palette),
             ("Ctrl+F / F3", s.shortcut_search),
             ("Ctrl+G", s.shortcut_goto_line),
             ("Ctrl+1 / 2 / 3", s.shortcut_modes),
@@ -886,6 +931,308 @@ impl SettingsModal {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_about(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors;
+        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let os_label = detect_os_version();
+        let arch = std::env::consts::ARCH;
+        let repo_url = "https://github.com/dbDev-code/gmtext";
+        let repo_display = "github.com/dbDev-code/gmtext";
+
+        let support_payload = format!(
+            "Gmtext: {version}\n{}: {}\n{}: {os_label}\n{}: {arch}",
+            s.about_env_label, s.about_env_desktop, s.about_os_label, s.about_arch_label,
+        );
+
+        let info_tiles = [
+            (s.about_version_label, version.clone()),
+            (s.about_env_label, s.about_env_desktop.to_string()),
+            (s.about_os_label, os_label),
+            (s.about_arch_label, arch.to_string()),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            // Brand strip
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        img("brand/gmtext.png")
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .object_fit(gpui::ObjectFit::Contain)
+                            .rounded_md()
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(colors.foreground)
+                                            .child(s.app_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(colors.muted_foreground)
+                                            .child(version),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(colors.muted_foreground)
+                                    .truncate()
+                                    .child(s.tagline),
+                            ),
+                    ),
+            )
+            // Support Info Card
+            .child(
+                div()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.muted.opacity(0.25))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(colors.foreground)
+                                            .child(s.about_support_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(colors.muted_foreground)
+                                            .child(s.about_support_desc),
+                                    ),
+                            )
+                            .child(
+                                Button::new("about-copy-support")
+                                    .small()
+                                    .outline()
+                                    .icon(LucideIcon::Copy)
+                                    .label(s.about_copy_support)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            support_payload.clone(),
+                                        ));
+                                        this.feedback = Some(
+                                            strings(this.config.locale)
+                                                .about_support_copied
+                                                .into(),
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .gap_2()
+                            .children(info_tiles.into_iter().enumerate().map(|(ix, (label, val))| {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(if ix == 2 { 210.0 } else { 0.0 }))
+                                    .px_2p5()
+                                    .py_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(colors.border.opacity(0.65))
+                                    .bg(colors.background.opacity(0.75))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(colors.muted_foreground)
+                                            .truncate()
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(colors.foreground)
+                                            .when(ix != 2, |d| d.truncate())
+                                            .child(val),
+                                    )
+                            })),
+                    ),
+            )
+            // GitHub Repository Card
+            .child(
+                div()
+                    .id("about-github-card")
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.muted.opacity(0.25))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(colors.list_hover))
+                    .on_click(move |_, _, _| {
+                        let _ = open::that(repo_url);
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(34.0))
+                                    .h(px(34.0))
+                                    .rounded_md()
+                                    .bg(colors.muted)
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(colors.foreground)
+                                    .child(
+                                        gpui_component::Icon::new(LucideIcon::Github)
+                                            .size(px(18.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(colors.foreground)
+                                            .child(s.about_github_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(colors.primary)
+                                            .truncate()
+                                            .child(repo_display),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(colors.muted_foreground)
+                                            .truncate()
+                                            .child(s.about_github_desc),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(colors.muted_foreground)
+                            .child(gpui_component::Icon::new(LucideIcon::ExternalLink).small()),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_os_version() -> String {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(lp_version_information: *mut OsVersionInfoW) -> i32;
+    }
+
+    let mut info = OsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 {
+        let (maj, min, build) = (
+            info.dw_major_version,
+            info.dw_minor_version,
+            info.dw_build_number,
+        );
+        if maj == 10 && build >= 22000 {
+            format!("Windows 11 ({maj}.{min}.{build})")
+        } else if maj == 10 {
+            format!("Windows 10 ({maj}.{min}.{build})")
+        } else {
+            format!("Windows ({maj}.{min}.{build})")
+        }
+    } else {
+        "Windows".to_string()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_os_version() -> String {
+    match std::env::consts::OS {
+        "macos" => "macOS".to_string(),
+        "linux" => "Linux".to_string(),
+        other => other.to_string(),
     }
 }
 
