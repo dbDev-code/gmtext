@@ -1784,6 +1784,12 @@ impl Render for GmtextApp {
                 |this, window, cx| this.open_folder_dialog(window, cx),
                 |this, _, cx| this.open_settings(cx),
                 |this, path, window, cx| this.open_file_path(&path, window, cx),
+                |this, path, _, cx| {
+                    this.config.remove_recent_file(&path);
+                    this.refresh_recent_entries();
+                    this.save_config();
+                    cx.notify();
+                },
                 |this, _, cx| {
                     this.config.clear_recent_files();
                     this.refresh_recent_entries();
@@ -2716,7 +2722,6 @@ fn build_recent_entries(config: &AppConfig) -> Vec<RecentFileEntry> {
     config
         .recent_files
         .iter()
-        .take(8)
         .map(|path| {
             let key = path.to_string_lossy();
             let opened_ts = config.recent_opened_at.get(key.as_ref()).copied();

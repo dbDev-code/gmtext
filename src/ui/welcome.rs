@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike as _, Local, TimeZone as _, Timelike as _};
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement, SharedString,
+    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -31,12 +31,14 @@ pub struct WelcomeProps<'a> {
     pub recent_files: &'a [RecentFileEntry],
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_welcome<V: 'static>(
     props: WelcomeProps<'_>,
     on_open_file: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     on_open_folder: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     on_open_settings: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     on_open_recent: impl Fn(&mut V, PathBuf, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_remove_recent: impl Fn(&mut V, PathBuf, &mut Window, &mut Context<V>) + Clone + 'static,
     on_clear_recent: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
@@ -126,12 +128,6 @@ pub fn render_welcome<V: 'static>(
                                                 .child(s.welcome_subtitle),
                                         ),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(colors.muted_foreground.opacity(0.85))
-                                .child(s.welcome_drop_hint),
                         ),
                 )
                 // Primary actions
@@ -189,6 +185,7 @@ pub fn render_welcome<V: 'static>(
                                 .gap_2p5()
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .justify_between()
@@ -214,16 +211,26 @@ pub fn render_welcome<V: 'static>(
                                             )
                                         }),
                                 )
-                                .when(props.recent_files.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .py_6()
-                                            .text_size(px(12.5))
-                                            .text_color(colors.muted_foreground)
-                                            .child(s.no_recent_files),
-                                    )
-                                })
-                                .children(props.recent_files.iter().take(8).enumerate().map(
+                                .child(
+                                    div()
+                                        .id("welcome-recent-scroll")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .max_h(px(260.0))
+                                        .overflow_y_scroll()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .when(props.recent_files.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .py_6()
+                                                    .text_size(px(12.5))
+                                                    .text_color(colors.muted_foreground)
+                                                    .child(s.no_recent_files),
+                                            )
+                                        })
+                                        .children(props.recent_files.iter().enumerate().map(
                                     |(ix, entry)| {
                                         let path = &entry.path;
                                         let name: SharedString = path
@@ -248,7 +255,9 @@ pub fn render_welcome<V: 'static>(
                                         };
                                         let is_missing = entry.size_bytes.is_none();
                                         let path_clone = path.clone();
+                                        let remove_path = path.clone();
                                         let cb = on_open_recent.clone();
+                                        let remove_cb = on_remove_recent.clone();
                                         let (icon_name, icon_color) =
                                             file_icon_and_color(path, cx.theme().is_dark());
 
@@ -280,33 +289,13 @@ pub fn render_welcome<V: 'static>(
                                                     .gap_0p5()
                                                     .child(
                                                         div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .text_size(px(12.5))
-                                                                    .font_weight(
-                                                                        gpui::FontWeight::MEDIUM,
-                                                                    )
-                                                                    .text_color(colors.foreground)
-                                                                    .truncate()
-                                                                    .child(name),
+                                                            .text_size(px(12.5))
+                                                            .font_weight(
+                                                                gpui::FontWeight::MEDIUM,
                                                             )
-                                                            .child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .text_size(px(11.0))
-                                                                    .text_color(if is_missing {
-                                                                        colors.danger
-                                                                    } else {
-                                                                        colors.muted_foreground
-                                                                    })
-                                                                    .child(meta_label),
-                                                            ),
+                                                            .text_color(colors.foreground)
+                                                            .truncate()
+                                                            .child(name),
                                                     )
                                                     .child(
                                                         div()
@@ -318,8 +307,80 @@ pub fn render_welcome<V: 'static>(
                                                             .child(full),
                                                     ),
                                             )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .line_height(px(20.0))
+                                                            .text_color(if is_missing {
+                                                                colors.danger
+                                                            } else {
+                                                                colors.muted_foreground
+                                                            })
+                                                            .child(meta_label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(("recent-remove", ix))
+                                                            .w(px(20.0))
+                                                            .h(px(20.0))
+                                                            .rounded_sm()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .text_color(
+                                                                colors
+                                                                    .muted_foreground
+                                                                    .opacity(0.55),
+                                                            )
+                                                            .hover(|st| {
+                                                                st.bg(colors.danger.opacity(0.14))
+                                                                    .text_color(colors.danger)
+                                                            })
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                },
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    remove_cb(
+                                                                        this,
+                                                                        remove_path.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                Icon::new(LucideIcon::Close)
+                                                                    .xsmall(),
+                                                            ),
+                                                    ),
+                                            )
                                     },
                                 )),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .mt_auto()
+                                        .pt_2p5()
+                                        .border_t_1()
+                                        .border_color(colors.border.opacity(0.6))
+                                        .text_size(px(11.5))
+                                        .text_color(colors.muted_foreground.opacity(0.8))
+                                        .text_center()
+                                        .child(s.welcome_drop_hint),
+                                ),
                         )
                         // Shortcuts card
                         .child(

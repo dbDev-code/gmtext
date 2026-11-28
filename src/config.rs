@@ -316,6 +316,13 @@ impl AppConfig {
         });
     }
 
+    /// Removes a single entry from `recent_files` and its recorded timestamp.
+    pub fn remove_recent_file(&mut self, path: &Path) {
+        self.recent_files.retain(|p| p != path);
+        let key = path.to_string_lossy();
+        self.recent_opened_at.remove(key.as_ref());
+    }
+
     /// Removes all recent files.
     pub fn clear_recent_files(&mut self) {
         self.recent_files.clear();
@@ -501,6 +508,23 @@ mod tests {
         assert_eq!(cfg.recent_files.len(), MAX_RECENT_FILES);
         assert_eq!(cfg.recent_files[0], PathBuf::from("file_29.txt"));
         assert_eq!(cfg.recent_files[19], PathBuf::from("file_10.txt"));
+    }
+
+    #[test]
+    fn remove_recent_file_clears_entry_and_timestamp() {
+        let mut cfg = AppConfig::default();
+        cfg.push_recent_file("first.txt");
+        cfg.push_recent_file("second.rs");
+        cfg.push_recent_file("third.log");
+
+        cfg.remove_recent_file(Path::new("second.rs"));
+        assert_eq!(
+            cfg.recent_files,
+            vec![PathBuf::from("third.log"), PathBuf::from("first.txt")]
+        );
+        assert!(!cfg.recent_opened_at.contains_key("second.rs"));
+        assert!(cfg.recent_opened_at.contains_key("third.log"));
+        assert!(cfg.recent_opened_at.contains_key("first.txt"));
     }
 
     #[test]
