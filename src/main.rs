@@ -6,9 +6,13 @@ mod ui;
 
 pub use gmtext::{config, engine, i18n, markdown};
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
-use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, point, px, size};
+use gpui::{
+    AppContext as _, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, point, px,
+    size,
+};
 use gpui_component::{Root, TitleBar};
 use gpui_kit_assets::AllAssets;
 
@@ -17,6 +21,28 @@ use gmtext::config::ConfigStore;
 use crate::actions::register_keybindings;
 use crate::ui::app_shell::GmtextApp;
 use crate::ui::theme_palette::apply_theme;
+
+const BRAND_LOGO_PATH: &str = "brand/gmtext.png";
+const BRAND_LOGO_BYTES: &[u8] = include_bytes!("../assets/icons/gmtext.png");
+
+struct GmtextAssets;
+
+impl AssetSource for GmtextAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == BRAND_LOGO_PATH {
+            return Ok(Some(Cow::Borrowed(BRAND_LOGO_BYTES)));
+        }
+        AllAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut items = AllAssets.list(path)?;
+        if path.is_empty() || path == "brand" || path == "brand/" {
+            items.push(BRAND_LOGO_PATH.into());
+        }
+        Ok(items)
+    }
+}
 
 fn main() {
     tracing_subscriber::fmt()
@@ -30,7 +56,7 @@ fn main() {
     let config_store = ConfigStore::new_default();
     let config = config_store.load();
 
-    let app = gpui_platform::application().with_assets(AllAssets);
+    let app = gpui_platform::application().with_assets(GmtextAssets);
 
     app.run(move |cx| {
         gpui_component::init(cx);
