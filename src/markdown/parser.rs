@@ -5,9 +5,13 @@ use std::ops::Range;
 use std::path::Path;
 
 use memchr::memchr_iter;
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 
-use crate::markdown::blocks::{MarkdownDoc, MdBlock, MdListItem, MdSpan, TableAlign, TocItem};
+use crate::markdown::blocks::{
+    AlertKind, MarkdownDoc, MdBlock, MdListItem, MdSpan, TableAlign, TocItem,
+};
 use crate::markdown::paths::resolve_markdown_image;
 
 /// Nested blockquotes and lists stop descending here so a hostile document
@@ -23,7 +27,9 @@ pub fn parse_markdown(text: &str, base_dir: Option<&Path>) -> MarkdownDoc {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_HEADING_ATTRIBUTES;
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_GFM;
 
     let mut parser = Parser::new_ext(text, options).into_offset_iter();
     let mut blocks = Vec::new();
@@ -77,6 +83,7 @@ where
                 italic: false,
                 strikethrough: false,
                 code: false,
+                math: false,
                 link_url: None,
             }],
             source_lines: start_line..start_line + 1,
@@ -129,6 +136,7 @@ where
             let mut spans = Vec::new();
             let mut style = InlineStyle::default();
             let mut images: Vec<(String, String)> = Vec::new();
+            let mut math_splits: Vec<(usize, String, Range<usize>)> = Vec::new();
 
             while let Some((ev, r)) = parser.next() {
                 end_byte = end_byte.max(r.end);
@@ -137,6 +145,18 @@ where
                     Event::Start(Tag::Image { dest_url, .. }) => {
                         let (alt, url) = consume_image(dest_url.to_string(), parser, &mut end_byte);
                         images.push((alt, url));
+                    }
+                    Event::DisplayMath(tex) => {
+                        let m_start = byte_to_line(line_starts, r.start);
+                        let m_end = byte_to_line(line_starts, r.end.saturating_sub(1)) + 1;
+                        let normalized = normalize_line_endings(tex.trim());
+                        if !normalized.is_empty() {
+                            math_splits.push((
+                                spans.len(),
+                                normalized,
+                                m_start..m_end.max(m_start + 1),
+                            ));
+                        }
                     }
                     Event::Html(html) | Event::InlineHtml(html) => {
                         images.extend(extract_html_images(&html));
@@ -147,7 +167,32 @@ where
 
             let end_line = byte_to_line(line_starts, end_byte.saturating_sub(1)) + 1;
             let source_lines = start_line..end_line.max(start_line + 1);
-            finish_paragraph(spans, images, source_lines, base_dir, extra_blocks)
+            if math_splits.is_empty() {
+                finish_paragraph(spans, images, source_lines, base_dir, extra_blocks)
+            } else {
+                finish_paragraph_with_math(
+                    spans,
+                    images,
+                    math_splits,
+                    source_lines,
+                    base_dir,
+                    extra_blocks,
+                )
+            }
+        }
+
+        Event::DisplayMath(tex) => {
+            let start_line = byte_to_line(line_starts, range.start);
+            let end_line = byte_to_line(line_starts, range.end.saturating_sub(1)) + 1;
+            let normalized = normalize_line_endings(tex.trim());
+            if normalized.is_empty() {
+                None
+            } else {
+                Some(MdBlock::MathBlock {
+                    tex: normalized,
+                    source_lines: start_line..end_line.max(start_line + 1),
+                })
+            }
         }
 
         Event::Start(Tag::CodeBlock(kind)) => {
@@ -179,18 +224,31 @@ where
                     _ => {}
                 }
             }
+            let mut code = normalize_line_endings(&code);
             if code.ends_with('\n') {
                 code.pop();
             }
             let end_line = byte_to_line(line_starts, end_byte.saturating_sub(1)) + 1;
+            let source_lines = start_line..end_line.max(start_line + 1);
+            if matches!(
+                lang.as_deref().map(|l| l.to_ascii_lowercase()).as_deref(),
+                Some("math" | "latex" | "tex")
+            ) {
+                let tex = code.trim().to_string();
+                return if tex.is_empty() {
+                    None
+                } else {
+                    Some(MdBlock::MathBlock { tex, source_lines })
+                };
+            }
             Some(MdBlock::CodeBlock {
                 lang,
                 code,
-                source_lines: start_line..end_line.max(start_line + 1),
+                source_lines,
             })
         }
 
-        Event::Start(Tag::BlockQuote(_)) => {
+        Event::Start(Tag::BlockQuote(kind)) => {
             let start_line = byte_to_line(line_starts, range.start);
             let mut end_byte = range.end;
             let mut inner_blocks = Vec::new();
@@ -219,7 +277,12 @@ where
                 }
             }
             let end_line = byte_to_line(line_starts, end_byte.saturating_sub(1)) + 1;
+            let mut alert = kind.map(map_blockquote_kind);
+            if alert.is_none() {
+                alert = extract_fallback_alert_prefix(&mut inner_blocks);
+            }
             Some(MdBlock::BlockQuote {
+                alert,
                 blocks: inner_blocks,
                 source_lines: start_line..end_line.max(start_line + 1),
             })
@@ -347,6 +410,7 @@ where
                         italic: false,
                         strikethrough: false,
                         code: true,
+                        math: false,
                         link_url: None,
                     }],
                     source_lines,
@@ -370,6 +434,7 @@ where
                         italic: false,
                         strikethrough: false,
                         code: false,
+                        math: false,
                         link_url: None,
                     }],
                     source_lines,
@@ -449,6 +514,17 @@ where
                                 children.append(&mut child_extra);
                             }
                         }
+                        Event::DisplayMath(tex) => {
+                            let m_start = byte_to_line(line_starts, ir.start);
+                            let m_end = byte_to_line(line_starts, ir.end.saturating_sub(1)) + 1;
+                            let normalized = normalize_line_endings(tex.trim());
+                            if !normalized.is_empty() {
+                                children.push(MdBlock::MathBlock {
+                                    tex: normalized,
+                                    source_lines: m_start..m_end.max(m_start + 1),
+                                });
+                            }
+                        }
                         Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {
                             if !spans.is_empty() && matches!(iev, Event::Start(Tag::Paragraph)) {
                                 push_span(&mut spans, " ".into(), &style);
@@ -520,6 +596,20 @@ fn collect_inline<'a>(event: Event<'a>, spans: &mut Vec<MdSpan>, style: &mut Inl
             style.link_url = None;
         }
         Event::Text(t) => push_span(spans, t.to_string(), style),
+        Event::InlineMath(tex) => {
+            let trimmed = tex.trim();
+            if !trimmed.is_empty() {
+                spans.push(MdSpan {
+                    text: trimmed.to_string(),
+                    bold: style.bold > 0,
+                    italic: style.italic > 0,
+                    strikethrough: style.strikethrough > 0,
+                    code: false,
+                    math: true,
+                    link_url: style.link_url.clone(),
+                });
+            }
+        }
         Event::Code(c) => {
             spans.push(MdSpan {
                 text: c.to_string(),
@@ -527,6 +617,7 @@ fn collect_inline<'a>(event: Event<'a>, spans: &mut Vec<MdSpan>, style: &mut Inl
                 italic: style.italic > 0,
                 strikethrough: style.strikethrough > 0,
                 code: true,
+                math: false,
                 link_url: style.link_url.clone(),
             });
         }
@@ -548,6 +639,7 @@ fn push_span(spans: &mut Vec<MdSpan>, text: String, style: &InlineStyle) {
     let strikethrough = style.strikethrough > 0;
     if let Some(last) = spans.last_mut()
         && !last.code
+        && !last.math
         && last.bold == bold
         && last.italic == italic
         && last.strikethrough == strikethrough
@@ -562,6 +654,7 @@ fn push_span(spans: &mut Vec<MdSpan>, text: String, style: &InlineStyle) {
         italic,
         strikethrough,
         code: false,
+        math: false,
         link_url: style.link_url.clone(),
     });
 }
@@ -657,10 +750,113 @@ fn finish_paragraph(
     if !has_text {
         return None;
     }
+    if !spans.iter().any(|s| s.code || s.link_url.is_some()) {
+        let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let trimmed = combined.trim();
+        if let Some(inner) = trimmed.strip_prefix("\\[").and_then(|s| s.strip_suffix("\\]")) {
+            let tex = normalize_line_endings(inner.trim());
+            if !tex.is_empty() {
+                return Some(MdBlock::MathBlock { tex, source_lines });
+            }
+        }
+    }
     Some(MdBlock::Paragraph {
         spans,
         source_lines,
     })
+}
+
+fn finish_paragraph_with_math(
+    spans: Vec<MdSpan>,
+    images: Vec<(String, String)>,
+    math_splits: Vec<(usize, String, Range<usize>)>,
+    source_lines: Range<usize>,
+    base_dir: Option<&Path>,
+    extra_blocks: &mut Vec<MdBlock>,
+) -> Option<MdBlock> {
+    let mut produced = Vec::new();
+    let mut cursor = 0usize;
+
+    for (split_idx, tex, m_lines) in math_splits {
+        let slice = spans.get(cursor..split_idx).unwrap_or(&[]).to_vec();
+        if slice.iter().any(|s| !s.text.trim().is_empty()) {
+            produced.push(MdBlock::Paragraph {
+                spans: slice,
+                source_lines: source_lines.clone(),
+            });
+        }
+        produced.push(MdBlock::MathBlock {
+            tex,
+            source_lines: m_lines,
+        });
+        cursor = split_idx;
+    }
+
+    let tail = spans.get(cursor..).unwrap_or(&[]).to_vec();
+    if tail.iter().any(|s| !s.text.trim().is_empty()) {
+        produced.push(MdBlock::Paragraph {
+            spans: tail,
+            source_lines: source_lines.clone(),
+        });
+    }
+
+    for (alt, url) in images {
+        produced.push(make_image(alt, url, base_dir, source_lines.clone()));
+    }
+
+    let mut iter = produced.into_iter();
+    let first = iter.next()?;
+    extra_blocks.extend(iter);
+    Some(first)
+}
+
+fn normalize_line_endings(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn map_blockquote_kind(kind: BlockQuoteKind) -> AlertKind {
+    match kind {
+        BlockQuoteKind::Note => AlertKind::Note,
+        BlockQuoteKind::Tip => AlertKind::Tip,
+        BlockQuoteKind::Important => AlertKind::Important,
+        BlockQuoteKind::Warning => AlertKind::Warning,
+        BlockQuoteKind::Caution => AlertKind::Caution,
+    }
+}
+
+fn extract_fallback_alert_prefix(blocks: &mut Vec<MdBlock>) -> Option<AlertKind> {
+    let first_para = match blocks.first_mut() {
+        Some(MdBlock::Paragraph { spans, .. }) if !spans.is_empty() => spans,
+        _ => return None,
+    };
+    let first_text = first_para[0].text.trim_start();
+    let candidates = [
+        ("[!NOTE]", AlertKind::Note),
+        ("[!TIP]", AlertKind::Tip),
+        ("[!IMPORTANT]", AlertKind::Important),
+        ("[!WARNING]", AlertKind::Warning),
+        ("[!CAUTION]", AlertKind::Caution),
+    ];
+    for (tag, kind) in candidates {
+        if let Some(rest) = first_text.strip_prefix(tag)
+            && (rest.is_empty() || rest.starts_with('\n') || rest.starts_with(' '))
+        {
+            let cleaned = rest.trim_start_matches([' ', '\n']).to_string();
+            if cleaned.is_empty() {
+                first_para.remove(0);
+                if first_para.is_empty() {
+                    blocks.remove(0);
+                }
+            } else {
+                first_para[0].text = cleaned;
+            }
+            return Some(kind);
+        }
+    }
+    None
 }
 
 fn consume_image<'a, I>(url: String, parser: &mut I, end_byte: &mut usize) -> (String, String)
@@ -992,6 +1188,56 @@ fn hi() {}
         let md = format!("{}hi\n", "> ".repeat(80));
         let doc = parse_markdown(&md, None);
         assert!(!doc.blocks.is_empty());
+    }
+
+    #[test]
+    fn parses_math_alerts_and_normalizes_crlf_code_blocks() {
+        let md = "Inline $E = mc^2$ here.\r\n\r\n$$\r\n\\frac{a}{b}\r\n$$\r\n\r\n```math\r\n\\sum_{i=1}^n i\r\n```\r\n\r\n```toml\r\n[package]\r\nname = \"gmtext\"\r\n```\r\n\r\n> [!NOTE]\r\n> Callout body\r\n\r\n> [!WARNING]\r\n> Care required\r\n";
+        let doc = parse_markdown(md, None);
+
+        let para = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                MdBlock::Paragraph { spans, .. } => Some(spans),
+                _ => None,
+            })
+            .expect("missing paragraph");
+        assert!(para.iter().any(|s| s.math && s.text == "E = mc^2"));
+
+        let math_blocks: Vec<&str> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                MdBlock::MathBlock { tex, .. } => Some(tex.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(math_blocks, vec!["\\frac{a}{b}", "\\sum_{i=1}^n i"]);
+
+        let code = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                MdBlock::CodeBlock { code, .. } => Some(code.as_str()),
+                _ => None,
+            })
+            .expect("missing toml code block");
+        assert!(!code.contains('\r'));
+        assert_eq!(code, "[package]\nname = \"gmtext\"");
+
+        let alerts: Vec<Option<AlertKind>> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                MdBlock::BlockQuote { alert, .. } => Some(*alert),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alerts,
+            vec![Some(AlertKind::Note), Some(AlertKind::Warning)]
+        );
     }
 
     fn image_sources(block: &MdBlock) -> Vec<&ResolvedImage> {

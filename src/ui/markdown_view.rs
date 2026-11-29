@@ -5,8 +5,9 @@
 //! with one-click copy, clickable external/anchor/local-file links, local images,
 //! and preview text selection + `Ctrl+C` clipboard copy.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,22 +21,26 @@ use gpui::{
     IntoElement, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollEvent, SharedString,
     StatefulInteractiveElement as _, Styled, StyledText, TextLayout, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{IconName, Sizable as _};
+use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::actions::{CopySelection, SelectAll, ZoomIn, ZoomOut};
 use crate::engine::MAX_COPY_BYTES;
 use crate::engine::{LineSpan, floor_char_boundary, highlight_code_block, word_range_at};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
-    LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan, RemoteImageState, ResolvedImage,
-    TableAlign, begin_remote_image_fetch, classify_link, fetch_remote_image_blocking,
-    lookup_remote_image, normalize_heading_slug,
+    AlertKind, LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan, MermaidDiagram,
+    RemoteImageState, ResolvedImage, TableAlign, begin_remote_image_fetch, classify_link,
+    fetch_remote_image_blocking, format_inline_math, lookup_remote_image, normalize_heading_slug,
+    parse_mermaid,
 };
+use crate::ui::math_view::{MathRenderProps, render_math_block};
+use crate::ui::mermaid_view::render_mermaid_inline;
 use crate::ui::virtual_scrollbar::ProportionalListScrollHandle;
 
 type ScrollBlockCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
@@ -57,6 +62,10 @@ pub enum MarkdownViewEvent {
         path: PathBuf,
         title: String,
         external_url: Option<String>,
+    },
+    OpenMermaidLightbox {
+        diagram: Arc<MermaidDiagram>,
+        source: String,
     },
     ContextMenu {
         position: Point<Pixels>,
@@ -92,6 +101,8 @@ pub struct MarkdownView {
     search_regex: Option<regex::Regex>,
     active_search_block: Option<usize>,
     copied_block: Option<(usize, Instant)>,
+    mermaid_source_blocks: HashSet<usize>,
+    viewport_width: Rc<Cell<f32>>,
     code_highlight_cache: CodeHighlightCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
     selected_text_id: Option<String>,
@@ -138,6 +149,8 @@ impl MarkdownView {
             search_regex: None,
             active_search_block: None,
             copied_block: None,
+            mermaid_source_blocks: HashSet::new(),
+            viewport_width: Rc::new(Cell::new(0.0)),
             code_highlight_cache: Rc::new(RefCell::new(HashMap::new())),
             rendered_texts: Rc::new(RefCell::new(Vec::new())),
             selected_text_id: None,
@@ -166,6 +179,7 @@ impl MarkdownView {
         self.list_state.reset(count);
         self.last_top_block = 0;
         self.copied_block = None;
+        self.mermaid_source_blocks.clear();
         self.code_highlight_cache.borrow_mut().clear();
         self.rendered_texts.borrow_mut().clear();
         self.selected_text_id = None;
@@ -518,7 +532,23 @@ impl Render for MarkdownView {
         let locale = self.locale;
         let s = strings(locale);
         let copied_block = self.copied_block.map(|(ix, _)| ix);
+        let mermaid_source_blocks = Rc::new(self.mermaid_source_blocks.clone());
         let view_entity = cx.entity().clone();
+        let viewport_width_cell = Rc::clone(&self.viewport_width);
+        let resize_entity = cx.entity().clone();
+        let measured_w = self.viewport_width.get();
+        let pane_w = if measured_w > 100.0 {
+            measured_w
+        } else {
+            (f32::from(window.viewport_size().width) - 260.0).max(360.0)
+        };
+        let col_w = (pane_w - 64.0).max(260.0);
+        let col_w = if max_width > 0 {
+            col_w.min(max_width as f32)
+        } else {
+            col_w
+        };
+        let available_diagram_width = (col_w - 16.0).max(220.0);
         let code_cache = Rc::clone(&self.code_highlight_cache);
         let rendered_texts = Rc::clone(&self.rendered_texts);
         let selected_text_id = self.selected_text_id.clone();
@@ -571,6 +601,24 @@ impl Render for MarkdownView {
             .on_action(cx.listener(Self::act_copy))
             .on_action(cx.listener(Self::act_select_all))
             .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let new_w = f32::from(bounds.size.width);
+                        let old_w = viewport_width_cell.get();
+                        if new_w > 60.0 && (new_w - old_w).abs() > 4.0 {
+                            viewport_width_cell.set(new_w);
+                            let ent = resize_entity.clone();
+                            window.defer(cx, move |_, cx| {
+                                ent.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
                 gpui::list(self.list_state.clone(), move |ix, _window, cx| {
                     let Some(block) = doc.blocks.get(ix) else {
                         return div().into_any_element();
@@ -583,7 +631,9 @@ impl Render for MarkdownView {
                         mono_font: mono_font.clone(),
                         locale,
                         load_remote_images,
-                        copied: copied_block == Some(ix),
+                        copied_block,
+                        mermaid_source_blocks: Rc::clone(&mermaid_source_blocks),
+                        available_diagram_width,
                         view_entity: view_entity.clone(),
                         code_cache: Rc::clone(&code_cache),
                         rendered_texts: Rc::clone(&rendered_texts),
@@ -632,7 +682,9 @@ struct MdRenderCtx {
     mono_font: SharedString,
     locale: Locale,
     load_remote_images: bool,
-    copied: bool,
+    copied_block: Option<usize>,
+    mermaid_source_blocks: Rc<HashSet<usize>>,
+    available_diagram_width: f32,
     view_entity: gpui::Entity<MarkdownView>,
     code_cache: CodeHighlightCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
@@ -688,97 +740,249 @@ fn render_block(
             .into_any_element(),
 
         MdBlock::CodeBlock { lang, code, .. } => {
-            let lang_label = lang.clone().unwrap_or_else(|| "text".to_string());
-            let cache_ix = top_block_ix.unwrap_or_else(|| stable_hash_str(id_prefix));
-            let spans = {
-                let mut cache = ctx.code_cache.borrow_mut();
-                if let Some(hit) = cache.get(&(cache_ix, ctx.is_dark)) {
-                    Arc::clone(hit)
-                } else {
-                    let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        highlight_code_block(lang.as_deref(), code, ctx.is_dark)
-                    }))
-                    .unwrap_or_default();
-                    let computed = Arc::new(computed);
-                    cache.insert((cache_ix, ctx.is_dark), Arc::clone(&computed));
-                    computed
-                }
+            let block_key = top_block_ix.unwrap_or_else(|| stable_hash_str(id_prefix));
+            let is_copied = ctx.copied_block == Some(block_key);
+            let is_mermaid = lang
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"));
+            let parsed_mermaid = if is_mermaid {
+                parse_mermaid(code).map(Arc::new)
+            } else {
+                None
             };
+            let show_source =
+                parsed_mermaid.is_none() || ctx.mermaid_source_blocks.contains(&block_key);
+            let lang_label = lang.clone().unwrap_or_else(|| "text".to_string());
 
-            let code_text_id = format!("{id_prefix}-code");
-            let mut highlights: Vec<(Range<usize>, HighlightStyle)> = spans
-                .iter()
-                .filter(|sp| {
-                    sp.byte_range.end <= code.len()
-                        && code.is_char_boundary(sp.byte_range.start)
-                        && code.is_char_boundary(sp.byte_range.end)
-                })
-                .map(|sp| {
-                    (
-                        sp.byte_range.clone(),
-                        HighlightStyle {
-                            color: Some(rgb_u32_to_hsla(sp.rgb)),
-                            font_weight: sp.bold.then_some(FontWeight::BOLD),
-                            font_style: sp.italic.then_some(FontStyle::Italic),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect();
-
-            highlights = overlay_search_highlights(highlights, code, ctx);
-            highlights = overlay_selection(
-                highlights,
-                selection_range(
-                    ctx.preview_select_all,
-                    ctx.selected_text_id.as_deref(),
-                    &code_text_id,
-                    ctx.selected_range.as_ref(),
-                    code.len(),
-                ),
-                ctx.colors.selection,
-            );
-
-            let code_for_copy = code.clone();
-            let view_entity = ctx.view_entity.clone();
-            let copy_block_ix = top_block_ix.unwrap_or(0);
             let code_bg = if ctx.is_dark {
                 ctx.colors.muted.opacity(0.45)
             } else {
-                ctx.colors.muted.opacity(0.55)
+                ctx.colors.muted.opacity(0.52)
+            };
+            let header_bg = if ctx.is_dark {
+                ctx.colors.muted.opacity(0.68)
+            } else {
+                ctx.colors.muted.opacity(0.72)
             };
 
-            let prepainted_bounds = Rc::new(Cell::new(None));
-            let bounds_writer = Rc::clone(&prepainted_bounds);
-            let styled_code =
-                StyledText::new(SharedString::from(code.clone())).with_highlights(highlights);
-            ctx.rendered_texts.borrow_mut().push(RenderedMdText {
-                text_id: code_text_id,
-                text_len: code.len(),
-                full_text: code.clone(),
-                text_layout: styled_code.layout().clone(),
-                prepainted_bounds,
-            });
+            let code_for_copy = code.clone();
+            let view_entity_copy = ctx.view_entity.clone();
+            let view_entity_toggle = ctx.view_entity.clone();
+
+            let mut header_actions = div().flex().items_center().gap_1p5();
+            if let Some(diag) = &parsed_mermaid {
+                if !show_source {
+                    let diag_btn = Arc::clone(diag);
+                    let src_btn = code.clone();
+                    let ent_zoom = ctx.view_entity.clone();
+                    header_actions = header_actions.child(
+                        Button::new(ElementId::Name(format!("{id_prefix}-mermaid-zoom").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::Maximize2)
+                            .label(s.md_zoom_diagram)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let d = Arc::clone(&diag_btn);
+                                let s = src_btn.clone();
+                                ent_zoom.update(cx, |_, cx| {
+                                    cx.emit(MarkdownViewEvent::OpenMermaidLightbox {
+                                        diagram: d,
+                                        source: s,
+                                    });
+                                });
+                            }),
+                    );
+                }
+                header_actions = header_actions.child(
+                    Button::new(ElementId::Name(format!("{id_prefix}-mermaid-toggle").into()))
+                        .ghost()
+                        .xsmall()
+                        .icon(if show_source {
+                            LucideIcon::Eye
+                        } else {
+                            LucideIcon::Code
+                        })
+                        .label(if show_source {
+                            s.md_view_diagram
+                        } else {
+                            s.md_view_source
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            view_entity_toggle.update(cx, |this, cx| {
+                                if !this.mermaid_source_blocks.remove(&block_key) {
+                                    this.mermaid_source_blocks.insert(block_key);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            header_actions = header_actions.child(
+                Button::new(ElementId::Name(format!("{id_prefix}-copy-btn").into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(if is_copied {
+                        IconName::Check
+                    } else {
+                        IconName::Copy
+                    })
+                    .label(if is_copied { s.copied } else { s.copy_code })
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(code_for_copy.clone()));
+                        view_entity_copy.update(cx, |this, cx| {
+                            this.copied_block = Some((block_key, Instant::now()));
+                            cx.notify();
+                        });
+                    }),
+            );
+
+            let body: AnyElement = if !show_source {
+                if let Some(diagram) = &parsed_mermaid {
+                    let diag_click = Arc::clone(diagram);
+                    let src_click = code.clone();
+                    let ent_click = ctx.view_entity.clone();
+                    render_mermaid_inline(
+                        id_prefix,
+                        diagram,
+                        ctx.available_diagram_width,
+                        ctx.is_dark,
+                        &ctx.colors,
+                        move |_, cx| {
+                            let d = Arc::clone(&diag_click);
+                            let s = src_click.clone();
+                            ent_click.update(cx, |_, cx| {
+                                cx.emit(MarkdownViewEvent::OpenMermaidLightbox {
+                                    diagram: d,
+                                    source: s,
+                                });
+                            });
+                        },
+                    )
+                } else {
+                    div().into_any_element()
+                }
+            } else {
+                let cache_ix = top_block_ix.unwrap_or_else(|| stable_hash_str(id_prefix));
+                let spans = {
+                    let mut cache = ctx.code_cache.borrow_mut();
+                    if let Some(hit) = cache.get(&(cache_ix, ctx.is_dark)) {
+                        Arc::clone(hit)
+                    } else {
+                        let computed =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                highlight_code_block(lang.as_deref(), code, ctx.is_dark)
+                            }))
+                            .unwrap_or_default();
+                        let computed = Arc::new(computed);
+                        cache.insert((cache_ix, ctx.is_dark), Arc::clone(&computed));
+                        computed
+                    }
+                };
+
+                let code_text_id = format!("{id_prefix}-code");
+                let mut highlights: Vec<(Range<usize>, HighlightStyle)> = spans
+                    .iter()
+                    .filter(|sp| {
+                        sp.byte_range.end <= code.len()
+                            && code.is_char_boundary(sp.byte_range.start)
+                            && code.is_char_boundary(sp.byte_range.end)
+                    })
+                    .map(|sp| {
+                        (
+                            sp.byte_range.clone(),
+                            HighlightStyle {
+                                color: Some(rgb_u32_to_hsla(sp.rgb)),
+                                font_weight: sp.bold.then_some(FontWeight::BOLD),
+                                font_style: sp.italic.then_some(FontStyle::Italic),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect();
+
+                highlights = overlay_search_highlights(highlights, code, ctx);
+                highlights = overlay_selection(
+                    highlights,
+                    selection_range(
+                        ctx.preview_select_all,
+                        ctx.selected_text_id.as_deref(),
+                        &code_text_id,
+                        ctx.selected_range.as_ref(),
+                        code.len(),
+                    ),
+                    ctx.colors.selection,
+                );
+
+                let prepainted_bounds = Rc::new(Cell::new(None));
+                let bounds_writer = Rc::clone(&prepainted_bounds);
+                let styled_code =
+                    StyledText::new(SharedString::from(code.clone())).with_highlights(highlights);
+                ctx.rendered_texts.borrow_mut().push(RenderedMdText {
+                    text_id: code_text_id,
+                    text_len: code.len(),
+                    full_text: code.clone(),
+                    text_layout: styled_code.layout().clone(),
+                    prepainted_bounds,
+                });
+
+                div()
+                    .id(ElementId::Name(format!("{id_prefix}-code-scroll").into()))
+                    .w_full()
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .rounded_bl(px(7.0))
+                    .rounded_br(px(7.0))
+                    .child(
+                        div()
+                            .min_w_full()
+                            .flex_shrink_0()
+                            .px_4()
+                            .py_3()
+                            .font_family(ctx.mono_font.clone())
+                            .text_size(px((ctx.base_fs - 1.0).max(11.0)))
+                            .line_height(px((ctx.base_fs - 1.0).max(11.0) * 1.55))
+                            .child(
+                                div()
+                                    .relative()
+                                    .whitespace_nowrap()
+                                    .child(styled_code)
+                                    .child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| bounds_writer.set(Some(bounds)),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            };
 
             div()
                 .w_full()
-                .my_1p5()
-                .rounded_md()
+                .my_2()
+                .rounded(px(8.0))
                 .border_1()
                 .border_color(ctx.colors.border.opacity(0.75))
                 .bg(code_bg)
-                .overflow_hidden()
                 .child(
                     div()
                         .w_full()
                         .px_3()
                         .py_1()
+                        .rounded_tl(px(7.0))
+                        .rounded_tr(px(7.0))
                         .flex()
                         .items_center()
                         .justify_between()
                         .border_b_1()
-                        .border_color(ctx.colors.border.opacity(0.5))
-                        .bg(ctx.colors.muted.opacity(0.65))
+                        .border_color(ctx.colors.border.opacity(0.55))
+                        .bg(header_bg)
                         .child(
                             div()
                                 .text_size(px(11.5))
@@ -786,70 +990,59 @@ fn render_block(
                                 .text_color(ctx.colors.muted_foreground)
                                 .child(lang_label),
                         )
-                        .child(
-                            Button::new(ElementId::Name(format!("{id_prefix}-copy-btn").into()))
-                                .ghost()
-                                .xsmall()
-                                .icon(if ctx.copied {
-                                    IconName::Check
-                                } else {
-                                    IconName::Copy
-                                })
-                                .label(if ctx.copied { s.copied } else { s.copy_code })
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        code_for_copy.clone(),
-                                    ));
-                                    view_entity.update(cx, |this, cx| {
-                                        this.copied_block = Some((copy_block_ix, Instant::now()));
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
+                        .child(header_actions),
                 )
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("{id_prefix}-code-scroll").into()))
-                        .relative()
-                        .w_full()
-                        .overflow_x_scroll()
-                        .p_3()
-                        .font_family(ctx.mono_font.clone())
-                        .text_size(px((ctx.base_fs - 1.0).max(11.0)))
-                        .line_height(px((ctx.base_fs - 1.0).max(11.0) * 1.5))
-                        .child(styled_code)
-                        .child(
-                            gpui::canvas(
-                                move |bounds, _, _| bounds_writer.set(Some(bounds)),
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        ),
-                )
+                .child(body)
                 .into_any_element()
         }
 
-        MdBlock::BlockQuote { blocks, .. } => div()
-            .w_full()
-            .my_1()
-            .pl_4()
-            .pr_3()
-            .py_1p5()
-            .border_l_4()
-            .border_color(ctx.colors.primary.opacity(0.7))
-            .bg(ctx.colors.muted.opacity(0.28))
-            .rounded_r_sm()
-            .text_color(ctx.colors.muted_foreground)
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .children(blocks.iter().enumerate().map(|(i, b)| {
-                let child_prefix = format!("{id_prefix}-q{i}");
-                render_block(&child_prefix, None, b, ctx)
-            }))
-            .into_any_element(),
+        MdBlock::MathBlock { tex, .. } => {
+            let block_key = top_block_ix.unwrap_or_else(|| stable_hash_str(id_prefix));
+            let is_copied = ctx.copied_block == Some(block_key);
+            let view_entity = ctx.view_entity.clone();
+            render_math_block(
+                MathRenderProps {
+                    id_prefix,
+                    tex,
+                    base_fs: ctx.base_fs,
+                    is_dark: ctx.is_dark,
+                    colors: &ctx.colors,
+                    mono_font: ctx.mono_font.clone(),
+                    copied: is_copied,
+                    copy_label: s.copy_code,
+                    copied_label: s.copied,
+                },
+                move |_, cx| {
+                    view_entity.update(cx, |this, cx| {
+                        this.copied_block = Some((block_key, Instant::now()));
+                        cx.notify();
+                    });
+                },
+            )
+        }
+
+        MdBlock::BlockQuote { alert, blocks, .. } => match alert {
+            Some(kind) => render_alert_blockquote(id_prefix, *kind, blocks, ctx),
+            None => div()
+                .w_full()
+                .my_1p5()
+                .pl_4()
+                .pr_3()
+                .py_2()
+                .border_l_4()
+                .border_color(ctx.colors.primary.opacity(0.7))
+                .bg(ctx.colors.muted.opacity(0.28))
+                .rounded_r(px(6.0))
+                .text_color(ctx.colors.muted_foreground)
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .children(blocks.iter().enumerate().map(|(i, b)| {
+                    let child_prefix = format!("{id_prefix}-q{i}");
+                    render_block(&child_prefix, None, b, ctx)
+                }))
+                .into_any_element(),
+        },
 
         MdBlock::List {
             ordered_start,
@@ -971,7 +1164,8 @@ fn render_table(
         .w_full()
         .my_2()
         .overflow_x_scroll()
-        .rounded_md()
+        .restrict_scroll_to_axis()
+        .rounded(px(8.0))
         .border_1()
         .border_color(ctx.colors.border)
         .flex()
@@ -981,6 +1175,8 @@ fn render_table(
         let mut head_row = div()
             .w_full()
             .flex()
+            .rounded_tl(px(7.0))
+            .rounded_tr(px(7.0))
             .bg(ctx.colors.muted.opacity(0.65))
             .border_b_1()
             .border_color(ctx.colors.border)
@@ -1062,22 +1258,31 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
     let mut link_urls: Vec<String> = Vec::new();
 
     for span in spans {
+        let display: Cow<'_, str> = if span.math {
+            Cow::Owned(format_inline_math(&span.text))
+        } else {
+            Cow::Borrowed(&span.text)
+        };
         let start = full.len();
-        full.push_str(&span.text);
+        full.push_str(&display);
         let end = full.len();
         if start == end {
             continue;
         }
 
-        let has_style =
-            span.bold || span.italic || span.strikethrough || span.code || span.link_url.is_some();
+        let has_style = span.bold
+            || span.italic
+            || span.strikethrough
+            || span.code
+            || span.math
+            || span.link_url.is_some();
 
         if has_style {
             let mut hs = HighlightStyle::default();
             if span.bold {
                 hs.font_weight = Some(FontWeight::BOLD);
             }
-            if span.italic {
+            if span.italic || span.math {
                 hs.font_style = Some(FontStyle::Italic);
             }
             if span.strikethrough {
@@ -1089,6 +1294,23 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
             if span.code {
                 hs.background_color = Some(ctx.colors.muted.opacity(0.75));
                 hs.color = Some(ctx.colors.accent_foreground);
+            }
+            if span.math {
+                hs.background_color = Some(ctx.colors.primary.opacity(if ctx.is_dark {
+                    0.14
+                } else {
+                    0.08
+                }));
+                hs.color = Some(if ctx.is_dark {
+                    Hsla::from(Rgba {
+                        r: 0.76,
+                        g: 0.87,
+                        b: 1.0,
+                        a: 1.0,
+                    })
+                } else {
+                    ctx.colors.foreground
+                });
             }
             if let Some(url) = &span.link_url {
                 hs.color = Some(ctx.colors.link);
@@ -1614,4 +1836,113 @@ fn rgb_u32_to_hsla(rgb: u32) -> Hsla {
     let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
     let b = (rgb & 0xFF) as f32 / 255.0;
     Hsla::from(Rgba { r, g, b, a: 1.0 })
+}
+
+fn render_alert_blockquote(
+    id_prefix: &str,
+    kind: AlertKind,
+    blocks: &[MdBlock],
+    ctx: &MdRenderCtx,
+) -> AnyElement {
+    let s = strings(ctx.locale);
+    let (title, icon, accent) = match kind {
+        AlertKind::Note => (
+            s.md_alert_note,
+            LucideIcon::Info,
+            if ctx.is_dark {
+                Hsla::from(Rgba { r: 0.38, g: 0.65, b: 0.98, a: 1.0 })
+            } else {
+                Hsla::from(Rgba { r: 0.15, g: 0.39, b: 0.92, a: 1.0 })
+            },
+        ),
+        AlertKind::Tip => (
+            s.md_alert_tip,
+            LucideIcon::Lightbulb,
+            if ctx.is_dark {
+                Hsla::from(Rgba { r: 0.20, g: 0.83, b: 0.60, a: 1.0 })
+            } else {
+                Hsla::from(Rgba { r: 0.02, g: 0.59, b: 0.41, a: 1.0 })
+            },
+        ),
+        AlertKind::Important => (
+            s.md_alert_important,
+            LucideIcon::CircleAlert,
+            if ctx.is_dark {
+                Hsla::from(Rgba { r: 0.65, g: 0.55, b: 0.98, a: 1.0 })
+            } else {
+                Hsla::from(Rgba { r: 0.49, g: 0.23, b: 0.93, a: 1.0 })
+            },
+        ),
+        AlertKind::Warning => (
+            s.md_alert_warning,
+            LucideIcon::TriangleAlert,
+            if ctx.is_dark {
+                Hsla::from(Rgba { r: 0.98, g: 0.75, b: 0.14, a: 1.0 })
+            } else {
+                Hsla::from(Rgba { r: 0.85, g: 0.47, b: 0.02, a: 1.0 })
+            },
+        ),
+        AlertKind::Caution => (
+            s.md_alert_caution,
+            LucideIcon::OctagonAlert,
+            if ctx.is_dark {
+                Hsla::from(Rgba { r: 0.97, g: 0.44, b: 0.44, a: 1.0 })
+            } else {
+                Hsla::from(Rgba { r: 0.86, g: 0.15, b: 0.15, a: 1.0 })
+            },
+        ),
+    };
+
+    div()
+        .w_full()
+        .my_2()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(accent.opacity(if ctx.is_dark { 0.35 } else { 0.28 }))
+        .bg(accent.opacity(if ctx.is_dark { 0.10 } else { 0.06 }))
+        .pr_4()
+        .py_3()
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .gap_3()
+        .child(
+            div()
+                .w(px(3.5))
+                .ml_2p5()
+                .rounded_full()
+                .bg(accent)
+                .flex_shrink_0(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(ctx.base_fs.max(13.0)))
+                        .child(svg().path(icon.path()).size(px(16.0)).text_color(accent))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_color(ctx.colors.foreground.opacity(0.92))
+                        .children(blocks.iter().enumerate().map(|(i, b)| {
+                            let child_prefix = format!("{id_prefix}-alert-{i}");
+                            render_block(&child_prefix, None, b, ctx)
+                        })),
+                ),
+        )
+        .into_any_element()
 }

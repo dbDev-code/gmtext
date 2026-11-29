@@ -27,6 +27,16 @@ pub enum TableAlign {
     Right,
 }
 
+/// GFM alert / callout kind (`> [!NOTE]`, `> [!TIP]`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
 /// Inline styled text run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MdSpan {
@@ -35,6 +45,7 @@ pub struct MdSpan {
     pub italic: bool,
     pub strikethrough: bool,
     pub code: bool,
+    pub math: bool,
     pub link_url: Option<String>,
 }
 
@@ -66,7 +77,12 @@ pub enum MdBlock {
         code: String,
         source_lines: Range<usize>,
     },
+    MathBlock {
+        tex: String,
+        source_lines: Range<usize>,
+    },
     BlockQuote {
+        alert: Option<AlertKind>,
         blocks: Vec<MdBlock>,
         source_lines: Range<usize>,
     },
@@ -99,6 +115,7 @@ impl MdBlock {
             MdBlock::Heading { source_lines, .. }
             | MdBlock::Paragraph { source_lines, .. }
             | MdBlock::CodeBlock { source_lines, .. }
+            | MdBlock::MathBlock { source_lines, .. }
             | MdBlock::BlockQuote { source_lines, .. }
             | MdBlock::List { source_lines, .. }
             | MdBlock::Table { source_lines, .. }
@@ -153,6 +170,7 @@ fn append_block_text(out: &mut String, block: &MdBlock, max_bytes: usize) -> boo
             append_spans(out, spans, max_bytes)
         }
         MdBlock::CodeBlock { code, .. } => push_capped(out, code, max_bytes),
+        MdBlock::MathBlock { tex, .. } => push_capped(out, tex, max_bytes),
         MdBlock::BlockQuote { blocks, .. } => {
             for child in blocks {
                 if !append_block_text(out, child, max_bytes) || !push_capped(out, "\n", max_bytes) {

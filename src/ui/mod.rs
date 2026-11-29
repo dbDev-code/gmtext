@@ -5,6 +5,8 @@ pub mod command_palette;
 pub mod file_icons;
 pub mod goto_line;
 pub mod markdown_view;
+pub mod math_view;
+pub mod mermaid_view;
 pub mod search_bar;
 pub mod settings_modal;
 pub mod sidebar;

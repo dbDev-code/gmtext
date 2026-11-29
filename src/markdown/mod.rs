@@ -1,14 +1,22 @@
 //! Markdown GFM parsing, TOC extraction, and Source/Preview synchronization.
 
 pub mod blocks;
+pub mod math;
+pub mod mermaid;
 pub mod parser;
 pub mod paths;
 pub mod remote_image;
 pub mod sync;
 
 pub use blocks::{
-    HUGE_MD_PREVIEW_THRESHOLD, MarkdownDoc, MarkdownViewMode, MdBlock, MdListItem, MdSpan,
-    TableAlign, TocItem,
+    AlertKind, HUGE_MD_PREVIEW_THRESHOLD, MarkdownDoc, MarkdownViewMode, MdBlock, MdListItem,
+    MdSpan, TableAlign, TocItem,
+};
+pub use math::{MathNode, MathStyle, format_inline_math, parse_math};
+pub use mermaid::{
+    EdgeStyle, FlowDirection, FlowEdgeLayout, FlowNodeLayout, FlowchartLayout, MermaidDiagram,
+    NodeShape, SequenceItemLayout, SequenceLayout, SequenceParticipantLayout, SubgraphLayout,
+    parse_mermaid,
 };
 pub use parser::{normalize_heading_slug, parse_markdown};
 pub use paths::{

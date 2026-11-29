@@ -58,6 +58,10 @@ pub enum TabSessionEvent {
         title: String,
         external_url: Option<String>,
     },
+    OpenMermaidLightbox {
+        diagram: Arc<crate::markdown::MermaidDiagram>,
+        source: String,
+    },
     ContextMenu {
         position: Point<Pixels>,
         has_selection: bool,
@@ -308,6 +312,12 @@ impl TabSession {
                     path: path.clone(),
                     title: title.clone(),
                     external_url: external_url.clone(),
+                });
+            }
+            MarkdownViewEvent::OpenMermaidLightbox { diagram, source } => {
+                cx.emit(TabSessionEvent::OpenMermaidLightbox {
+                    diagram: Arc::clone(diagram),
+                    source: source.clone(),
                 });
             }
             MarkdownViewEvent::ContextMenu {

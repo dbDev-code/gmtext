@@ -3,15 +3,19 @@
 //! Encoding Picker popover, interactive StatusBar, async native file dialogs,
 //! drag-and-drop file loading, and preference persistence.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathPromptOptions, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
-    WindowBounds, WindowControlArea, div, img, prelude::FluentBuilder as _, px, relative,
+    App, AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
+    WindowBounds, WindowControlArea, div, img, point, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -30,10 +34,11 @@ use crate::config::{
 };
 use crate::engine::{Document, TextEncoding, ViewportHighlighter};
 use crate::i18n::strings;
-use crate::markdown::MarkdownViewMode;
+use crate::markdown::{MarkdownViewMode, MermaidDiagram};
 use crate::ui::command_palette::{CommandPaletteModal, PaletteCommand, PaletteEvent};
 use crate::ui::file_icons::file_icon_and_color;
 use crate::ui::goto_line::{GotoLineEvent, GotoLineModal};
+use crate::ui::mermaid_view::render_mermaid_canvas;
 use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
 use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
@@ -47,6 +52,18 @@ const HEADER_HEIGHT: f32 = 38.0;
 struct TabEntry {
     session: Entity<TabSession>,
     _sub: gpui::Subscription,
+}
+
+#[derive(Clone)]
+struct MermaidLightboxState {
+    diagram: Arc<MermaidDiagram>,
+    source: String,
+    zoom: f32,
+    pan: Point<Pixels>,
+    dragging: bool,
+    drag_start: Point<Pixels>,
+    pan_start: Point<Pixels>,
+    frame_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// Root application view inside `gpui_component::Root`.
@@ -66,6 +83,7 @@ pub struct GmtextApp {
     tab_context_menu: Option<(usize, Point<Pixels>)>,
     viewport_context_menu: Option<(Point<Pixels>, bool)>,
     lightbox: Option<(PathBuf, String, Option<String>)>,
+    mermaid_lightbox: Option<MermaidLightboxState>,
     last_window_title: String,
     focus_handle: FocusHandle,
     toast_message: Option<(String, bool, Instant)>,
@@ -160,6 +178,7 @@ impl GmtextApp {
             tab_context_menu: None,
             viewport_context_menu: None,
             lightbox: None,
+            mermaid_lightbox: None,
             last_window_title: String::new(),
             focus_handle: cx.focus_handle(),
             toast_message: None,
@@ -938,6 +957,28 @@ impl GmtextApp {
                 self.lightbox = Some((path.clone(), title.clone(), external_url.clone()));
                 cx.notify();
             }
+            TabSessionEvent::OpenMermaidLightbox { diagram, source } => {
+                let vp = window.viewport_size();
+                let modal_w = (f32::from(vp.width) * 0.90).max(400.0);
+                let modal_h = (f32::from(vp.height) * 0.78).max(300.0);
+                let (dw, dh) = diagram.size();
+                let fit = ((modal_w - 56.0) / dw.max(1.0))
+                    .min((modal_h - 56.0) / dh.max(1.0))
+                    .clamp(0.35, 1.15);
+                let pan_x = (modal_w - dw * fit) * 0.5;
+                let pan_y = (modal_h - dh * fit) * 0.5;
+                self.mermaid_lightbox = Some(MermaidLightboxState {
+                    diagram: Arc::clone(diagram),
+                    source: source.clone(),
+                    zoom: fit,
+                    pan: point(px(pan_x), px(pan_y)),
+                    dragging: false,
+                    drag_start: Point::default(),
+                    pan_start: Point::default(),
+                    frame_bounds: Rc::new(Cell::new(None)),
+                });
+                cx.notify();
+            }
             TabSessionEvent::ContextMenu {
                 position,
                 has_selection,
@@ -1133,6 +1174,10 @@ impl GmtextApp {
     }
 
     fn act_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
+        if self.mermaid_lightbox.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.lightbox.take().is_some() {
             cx.notify();
             return;
@@ -2641,6 +2686,255 @@ impl Render for GmtextApp {
                         ),
                 )
             })
+            // Interactive Mermaid Zoom/Pan Lightbox overlay
+            .when_some(self.mermaid_lightbox.clone(), |d, lb| {
+                let is_dark = cx.theme().is_dark();
+                let zoom_pct = format!("{}%", (lb.zoom * 100.0).round() as i32);
+                let src_for_copy = lb.source.clone();
+                let bounds_writer = Rc::clone(&lb.frame_bounds);
+                let canvas_el = render_mermaid_canvas(&lb.diagram, lb.zoom, is_dark, &colors);
+
+                d.child(
+                    div()
+                        .id("mermaid-lightbox-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::black().opacity(0.76))
+                        .occlude()
+                        .on_scroll(|_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .p_5()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.mermaid_lightbox = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .id("mermaid-lightbox-frame")
+                                .w(relative(0.92))
+                                .h(relative(0.82))
+                                .rounded_xl()
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.background)
+                                .shadow_xl()
+                                .overflow_hidden()
+                                .relative()
+                                .cursor(if lb.dragging {
+                                    CursorStyle::ClosedHand
+                                } else {
+                                    CursorStyle::OpenHand
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ref mut state) = this.mermaid_lightbox {
+                                            state.dragging = true;
+                                            state.drag_start = ev.position;
+                                            state.pan_start = state.pan;
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    |this, ev: &MouseMoveEvent, _, cx| {
+                                        if let Some(ref mut state) = this.mermaid_lightbox
+                                            && state.dragging
+                                        {
+                                            state.pan = point(
+                                                state.pan_start.x + (ev.position.x - state.drag_start.x),
+                                                state.pan_start.y + (ev.position.y - state.drag_start.y),
+                                            );
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                        if let Some(ref mut state) = this.mermaid_lightbox
+                                            && state.dragging
+                                        {
+                                            state.dragging = false;
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let Some(ref mut state) = this.mermaid_lightbox else {
+                                        return;
+                                    };
+                                    let delta = ev.delta.pixel_delta(px(24.0));
+                                    if delta.y == px(0.0) {
+                                        return;
+                                    }
+                                    let factor = if delta.y > px(0.0) {
+                                        1.15f32
+                                    } else {
+                                        1.0 / 1.15f32
+                                    };
+                                    let old_zoom = state.zoom;
+                                    let new_zoom = (old_zoom * factor).clamp(0.25, 3.0);
+                                    if (new_zoom - old_zoom).abs() <= 0.001 {
+                                        return;
+                                    }
+                                    let ratio = new_zoom / old_zoom;
+                                    let (anchor_x, anchor_y) = match state.frame_bounds.get() {
+                                        Some(b) => (
+                                            f32::from(ev.position.x - b.origin.x),
+                                            f32::from(ev.position.y - b.origin.y),
+                                        ),
+                                        None => (400.0, 260.0),
+                                    };
+                                    let new_pan_x =
+                                        anchor_x - (anchor_x - f32::from(state.pan.x)) * ratio;
+                                    let new_pan_y =
+                                        anchor_y - (anchor_y - f32::from(state.pan.y)) * ratio;
+                                    state.zoom = new_zoom;
+                                    state.pan = point(px(new_pan_x), px(new_pan_y));
+                                    cx.notify();
+                                }))
+                                .child(
+                                    gpui::canvas(
+                                        move |bounds, _, _| bounds_writer.set(Some(bounds)),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(lb.pan.x)
+                                        .top(lb.pan.y)
+                                        .child(canvas_el),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("mermaid-lightbox-bar")
+                                .px_3()
+                                .py_1p5()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.popover)
+                                .shadow_md()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .pr_2()
+                                        .text_size(px(12.0))
+                                        .text_color(colors.muted_foreground)
+                                        .child(s.mermaid_lightbox_hint),
+                                )
+                                .child(
+                                    Button::new("mermaid-lb-zoom-out")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(LucideIcon::ZoomOut)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(ref mut state) = this.mermaid_lightbox {
+                                                zoom_lightbox_around_center(
+                                                    state,
+                                                    (state.zoom / 1.2).clamp(0.25, 3.0),
+                                                );
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("mermaid-lb-zoom-reset")
+                                        .xsmall()
+                                        .outline()
+                                        .label(zoom_pct)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(ref mut state) = this.mermaid_lightbox {
+                                                center_lightbox_at_zoom(state, 1.0, window);
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("mermaid-lb-zoom-in")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(LucideIcon::ZoomIn)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(ref mut state) = this.mermaid_lightbox {
+                                                zoom_lightbox_around_center(
+                                                    state,
+                                                    (state.zoom * 1.2).clamp(0.25, 3.0),
+                                                );
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("mermaid-lb-fit")
+                                        .xsmall()
+                                        .outline()
+                                        .icon(LucideIcon::Maximize2)
+                                        .label(s.mermaid_lightbox_fit)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(ref mut state) = this.mermaid_lightbox {
+                                                let (bw, bh) = lightbox_frame_dims(state, window);
+                                                let (dw, dh) = state.diagram.size();
+                                                let fit = ((bw - 48.0) / dw.max(1.0))
+                                                    .min((bh - 48.0) / dh.max(1.0))
+                                                    .clamp(0.25, 2.0);
+                                                center_lightbox_at_zoom(state, fit, window);
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("mermaid-lb-copy")
+                                        .xsmall()
+                                        .outline()
+                                        .icon(LucideIcon::Copy)
+                                        .label(s.copy_code)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                src_for_copy.clone(),
+                                            ));
+                                            this.set_toast(
+                                                strings(this.config.locale).copied.to_string(),
+                                                false,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("mermaid-lb-close")
+                                        .xsmall()
+                                        .primary()
+                                        .icon(LucideIcon::Close)
+                                        .label(s.lightbox_close)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.mermaid_lightbox = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            })
             .when_some(tab_ctx_menu, |d, (tab_ix, pos, path)| {
                 let path_str = path.display().to_string();
                 let parent_dir = path.parent().map(PathBuf::from);
@@ -2808,4 +3102,45 @@ fn build_recent_entries(config: &AppConfig) -> Vec<RecentFileEntry> {
 
 fn format_bytes(bytes: u64) -> String {
     format_file_size(bytes)
+}
+
+fn lightbox_frame_dims(state: &MermaidLightboxState, window: &Window) -> (f32, f32) {
+    match state.frame_bounds.get() {
+        Some(b) if f32::from(b.size.width) > 100.0 && f32::from(b.size.height) > 100.0 => {
+            (f32::from(b.size.width), f32::from(b.size.height))
+        }
+        _ => {
+            let vp = window.viewport_size();
+            (
+                (f32::from(vp.width) * 0.90).max(400.0),
+                (f32::from(vp.height) * 0.78).max(300.0),
+            )
+        }
+    }
+}
+
+fn zoom_lightbox_around_center(state: &mut MermaidLightboxState, new_zoom: f32) {
+    let old_zoom = state.zoom;
+    if (new_zoom - old_zoom).abs() <= 0.001 {
+        return;
+    }
+    let ratio = new_zoom / old_zoom;
+    let (cx, cy) = match state.frame_bounds.get() {
+        Some(b) => (f32::from(b.size.width) * 0.5, f32::from(b.size.height) * 0.5),
+        None => (450.0, 280.0),
+    };
+    let nx = cx - (cx - f32::from(state.pan.x)) * ratio;
+    let ny = cy - (cy - f32::from(state.pan.y)) * ratio;
+    state.zoom = new_zoom;
+    state.pan = point(px(nx), px(ny));
+}
+
+fn center_lightbox_at_zoom(state: &mut MermaidLightboxState, zoom: f32, window: &Window) {
+    let (bw, bh) = lightbox_frame_dims(state, window);
+    let (dw, dh) = state.diagram.size();
+    state.zoom = zoom;
+    state.pan = point(
+        px((bw - dw * zoom) * 0.5),
+        px((bh - dh * zoom) * 0.5),
+    );
 }
