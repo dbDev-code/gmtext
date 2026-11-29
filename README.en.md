@@ -13,8 +13,8 @@ Opens files read-only. It does not rewrite them.
 
 - Files up to 4 MB load into memory. Larger files use a read-only `memmap2` mapping and stay in that mapping.
 - A sparse line index stores one byte offset every 64 lines (`CHECKPOINT_STRIDE = 64`, scanned with `memchr`). One hundred million lines cost about 12.5 MB of index. The first 4 MB is indexed synchronously and the first screen paints at once. The rest merges in 8 MB background chunks and cancels when the tab closes.
-- Word wrap is off by default. The viewport uses `gpui::uniform_list` and lays out only visible lines, so scrolling stays smooth. Word wrap switches to `gpui::list`.
-- Lines longer than 16 KB split on UTF-8 boundaries. Copy is capped at 32 MB.
+- Word wrap is on by default. The viewport uses `gpui::list`. Turn it off with Alt+Z or the status bar; with wrap off, the viewport uses `gpui::uniform_list` and lays out only visible lines, so scrolling stays smooth.
+- Lines longer than 16 KB are split on UTF-8 character boundaries into scrollable virtual lines. Scrolling shows the whole line; nothing is dropped. Copy is capped at 32 MB.
 
 ### Encoding and search
 

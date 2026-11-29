@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Lines longer than 16 KB are split on UTF-8 character boundaries into scrollable virtual lines. The full line stays readable by scrolling; content is no longer truncated.
+
+### Changed
+- New installations default to word wrap on. An existing config that sets `word_wrap` to false stays off and is not rewritten. Toggle wrap with Alt+Z or the status bar. Settings → Word Wrap follows the same value, updates immediately, and is saved with the rest of the config.
+
 ## [0.1.2] - 2026-11-28
 
 ### Fixed

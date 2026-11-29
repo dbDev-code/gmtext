@@ -1,5 +1,5 @@
 //! Huge-file document model with hybrid storage, background indexing,
-//! long-line segmentation protection, and safe range extraction.
+//! long-line segmentation, and safe range extraction.
 
 use std::fs::{self, File};
 use std::ops::Range;
@@ -20,8 +20,7 @@ use crate::engine::line_index::{BG_CHUNK_BYTES, INITIAL_SYNC_BYTES, SparseLineIn
 /// Files up to 4 MB are loaded into `Arc<[u8]>` so external truncation cannot cause SIGBUS.
 pub const IN_MEMORY_THRESHOLD: u64 = 4 * 1024 * 1024;
 
-/// Maximum UTF-8 bytes displayed on a single virtual line before safe truncation.
-pub const MAX_DISPLAY_LINE_BYTES: usize = 16 * 1024;
+pub use crate::engine::line_index::MAX_DISPLAY_LINE_BYTES;
 
 /// Maximum bytes copied to the system clipboard in a single operation (32 MB).
 pub const MAX_COPY_BYTES: usize = 32 * 1024 * 1024;
@@ -44,13 +43,13 @@ impl BackingStore {
     }
 }
 
-/// Decoded line ready for viewport layout and rendering.
+/// Decoded virtual line ready for viewport layout and rendering.
 #[derive(Debug, Clone)]
 pub struct DecodedLine {
     pub text: String,
     pub byte_range: Range<usize>,
-    pub truncated: bool,
-    pub original_byte_len: usize,
+    /// The next virtual line continues this same physical line (no newline between them).
+    pub continues_to_next: bool,
 }
 
 /// Read-only document backing both small files and multi-GB memory-mapped files.
@@ -172,11 +171,18 @@ impl Document {
                         let guard = doc.index.read();
                         guard.next_chunk_params(bytes.len(), BG_CHUNK_BYTES)
                     };
-                    let Some((start, target, base_nl, bom_len, enc)) = params else {
+                    let Some((start, target, base_nl, bom_len, enc, segment_start)) = params else {
                         return;
                     };
-                    let chunk =
-                        SparseLineIndex::scan_chunk(bytes, start, target, base_nl, bom_len, enc);
+                    let chunk = SparseLineIndex::scan_chunk(
+                        bytes,
+                        start,
+                        target,
+                        base_nl,
+                        bom_len,
+                        enc,
+                        segment_start,
+                    );
                     let mut guard = doc.index.write();
                     if guard.is_complete() {
                         return;
@@ -299,41 +305,34 @@ impl Document {
             .line_byte_range(self.store.as_bytes(), line_idx)
     }
 
-    /// Reads and decodes line `line_idx`, applying [`MAX_DISPLAY_LINE_BYTES`] protection.
+    /// Physical newline index for a virtual line.
+    ///
+    /// Overlong physical lines occupy several virtual lines. Files with no line
+    /// over [`MAX_DISPLAY_LINE_BYTES`] return `virtual_line` unchanged.
+    pub fn physical_line(&self, virtual_line: usize) -> usize {
+        self.index.read().physical_line(virtual_line)
+    }
+
+    /// First virtual line of the 0-based physical line `physical`.
+    pub fn first_virtual_line(&self, physical: usize) -> usize {
+        self.index.read().first_virtual_line(physical)
+    }
+
+    /// Reads and decodes virtual line `line_idx`.
+    ///
+    /// Each returned line is one segment of at most [`MAX_DISPLAY_LINE_BYTES`]
+    /// UTF-8 bytes. Segments of one physical line are adjacent virtual lines;
+    /// concatenating them restores the physical line with nothing omitted.
     pub fn read_line(&self, line_idx: usize) -> Option<DecodedLine> {
         let range = self.line_byte_range(line_idx)?;
         let raw = self.bytes_in(range.clone())?;
         let enc = self.encoding();
-
-        let original_byte_len = raw.len();
-        // Pre-cap raw bytes before decoding huge lines so a 100MB single-line JSON never
-        // allocates 100MB inside `decode_line`.
-        let pre_cap = if enc.is_utf16() {
-            (MAX_DISPLAY_LINE_BYTES * 2 + 16).min(raw.len()) & !1
-        } else {
-            (MAX_DISPLAY_LINE_BYTES + 16).min(raw.len())
-        };
-
-        let decoded = decode_line(&raw[..pre_cap], enc);
-        let mut truncated = pre_cap < raw.len();
-
-        let text = if decoded.len() > MAX_DISPLAY_LINE_BYTES {
-            truncated = true;
-            let end = floor_char_boundary(&decoded, MAX_DISPLAY_LINE_BYTES);
-            decoded[..end].to_string()
-        } else if truncated {
-            // Trim possible trailing replacement artifact if pre_cap split a multibyte char.
-            let safe_end = floor_char_boundary(&decoded, decoded.len().saturating_sub(4));
-            decoded[..safe_end].to_string()
-        } else {
-            decoded.into_owned()
-        };
-
+        let text = decode_line(raw, enc).into_owned();
+        let continues_to_next = self.index.read().continues_to_next(line_idx);
         Some(DecodedLine {
             text,
             byte_range: range,
-            truncated,
-            original_byte_len,
+            continues_to_next,
         })
     }
 
@@ -409,11 +408,14 @@ impl Document {
             }
 
             if line_idx < e_line {
-                if out.len() + 1 > MAX_COPY_BYTES {
-                    capped = true;
-                    break;
+                let continues = self.index.read().continues_to_next(line_idx);
+                if !continues {
+                    if out.len() + 1 > MAX_COPY_BYTES {
+                        capped = true;
+                        break;
+                    }
+                    out.push('\n');
                 }
-                out.push('\n');
             }
         }
 
@@ -456,18 +458,124 @@ mod tests {
     use super::*;
 
     #[test]
-    fn huge_single_line_is_safely_truncated_at_utf8_boundary() {
-        // Construct > 40 KB single line of 3-byte Chinese characters.
+    fn huge_single_line_is_segmented_on_utf8_boundaries_without_dropping_bytes() {
+        // 15_000 × 3-byte '中' = 45_000 bytes, well over the 16 KB segment size.
         let line = "中".repeat(15_000);
-        let doc = Document::from_bytes("huge_single.json", line.into_bytes());
+        let doc = Document::from_bytes("huge_single.json", line.clone().into_bytes());
         doc.wait_for_indexing();
 
-        assert_eq!(doc.total_lines(), 1);
-        let decoded = doc.read_line(0).unwrap();
-        assert!(decoded.truncated);
-        assert!(decoded.text.len() <= MAX_DISPLAY_LINE_BYTES);
-        assert_eq!(decoded.original_byte_len, 45_000);
-        assert!(decoded.text.chars().all(|c| c == '中'));
+        assert!(doc.total_lines() > 1);
+        let mut joined = String::new();
+        for idx in 0..doc.total_lines() {
+            let decoded = doc.read_line(idx).unwrap();
+            assert!(
+                decoded.text.len() <= MAX_DISPLAY_LINE_BYTES,
+                "segment {idx} is {} bytes",
+                decoded.text.len()
+            );
+            assert!(
+                decoded.text.chars().all(|c| c == '中'),
+                "segment {idx} split a multibyte character"
+            );
+            let continues = idx + 1 < doc.total_lines();
+            assert_eq!(decoded.continues_to_next, continues);
+            joined.push_str(&decoded.text);
+        }
+        assert_eq!(joined, line);
+        assert_eq!(doc.physical_line(0), 0);
+        assert_eq!(doc.physical_line(doc.total_lines() - 1), 0);
+        assert_eq!(doc.first_virtual_line(0), 0);
+    }
+
+    #[test]
+    fn segment_boundaries_keep_lines_just_under_at_and_over_the_cap_intact() {
+        let under = "a".repeat(MAX_DISPLAY_LINE_BYTES - 1);
+        let exact = "b".repeat(MAX_DISPLAY_LINE_BYTES);
+        let over = "c".repeat(MAX_DISPLAY_LINE_BYTES + 1);
+        // 5461 × '中' = 16_383 bytes (one under the cap). 5462 × '中' = 16_386 bytes,
+        // so the cap lands inside a 3-byte character.
+        let under_chars = "中".repeat((MAX_DISPLAY_LINE_BYTES - 1) / 3);
+        let over_chars = "中".repeat((MAX_DISPLAY_LINE_BYTES / 3) + 1);
+        let source = format!("{under}\n{exact}\n{over}\n{under_chars}\n{over_chars}");
+
+        let doc = Document::from_bytes("bounds.txt", source.into_bytes());
+        doc.wait_for_indexing();
+
+        assert_eq!(doc.read_line(0).unwrap().text, under);
+        assert!(!doc.read_line(0).unwrap().continues_to_next);
+        assert_eq!(doc.read_line(1).unwrap().text, exact);
+        assert!(!doc.read_line(1).unwrap().continues_to_next);
+
+        let mut over_joined = String::new();
+        let mut idx = 2usize;
+        loop {
+            let decoded = doc.read_line(idx).unwrap();
+            assert!(decoded.text.len() <= MAX_DISPLAY_LINE_BYTES);
+            over_joined.push_str(&decoded.text);
+            if !decoded.continues_to_next {
+                break;
+            }
+            idx += 1;
+        }
+        assert_eq!(over_joined, over);
+        assert!(idx > 2);
+
+        idx += 1;
+        assert_eq!(doc.read_line(idx).unwrap().text, under_chars);
+        assert!(!doc.read_line(idx).unwrap().continues_to_next);
+
+        idx += 1;
+        let mut chars_joined = String::new();
+        let split_at = idx;
+        loop {
+            let decoded = doc.read_line(idx).unwrap();
+            assert!(decoded.text.is_char_boundary(decoded.text.len()));
+            assert!(decoded.text.chars().all(|c| c == '中'));
+            assert!(decoded.text.len() <= MAX_DISPLAY_LINE_BYTES);
+            chars_joined.push_str(&decoded.text);
+            if !decoded.continues_to_next {
+                break;
+            }
+            idx += 1;
+        }
+        assert_eq!(chars_joined, over_chars);
+        assert!(idx > split_at);
+        let (copied, capped) = doc.extract_range(split_at, 0, idx, usize::MAX).unwrap();
+        assert!(!capped);
+        assert_eq!(copied, over_chars);
+    }
+
+    #[test]
+    fn utf16_long_line_is_segmented_on_decoded_boundaries() {
+        let text = "a".repeat(MAX_DISPLAY_LINE_BYTES + 3) + "文";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let doc = Document::from_bytes("wide-utf16.txt", bytes);
+        doc.wait_for_indexing();
+        assert_eq!(doc.encoding(), TextEncoding::Utf16Le);
+        assert!(doc.total_lines() > 1);
+        let mut joined = String::new();
+        for idx in 0..doc.total_lines() {
+            let line = doc.read_line(idx).unwrap();
+            assert!(line.text.len() <= MAX_DISPLAY_LINE_BYTES);
+            joined.push_str(&line.text);
+        }
+        assert_eq!(joined, text);
+        assert!(joined.ends_with('文'));
+    }
+
+    #[test]
+    fn extract_range_does_not_insert_newlines_between_segments() {
+        let over = "d".repeat(MAX_DISPLAY_LINE_BYTES + 4);
+        let source = format!("head\n{over}\ntail");
+        let doc = Document::from_bytes("segments.txt", source.into_bytes());
+        doc.wait_for_indexing();
+        let last = doc.total_lines() - 1;
+        let (text, capped) = doc.extract_range(0, 0, last, usize::MAX).unwrap();
+        assert!(!capped);
+        assert_eq!(text, format!("head\n{over}\ntail"));
     }
 
     #[test]

@@ -115,14 +115,83 @@ fn huge_single_line_json_protection() {
 
     let doc = Document::open(&path).unwrap();
     doc.wait_for_indexing();
-    assert_eq!(doc.total_lines(), 1);
+    assert!(doc.total_lines() > 1);
 
     let t0 = Instant::now();
-    let line = doc.read_line(0).unwrap();
-    assert!(t0.elapsed().as_millis() < 50);
-    assert!(line.truncated);
-    assert!(line.text.len() <= MAX_DISPLAY_LINE_BYTES);
-    assert!(line.text.starts_with("{\"items\":["));
+    let mut joined = String::new();
+    for idx in 0..doc.total_lines() {
+        let line = doc.read_line(idx).unwrap();
+        assert!(line.text.len() <= MAX_DISPLAY_LINE_BYTES);
+        assert!(line.text.is_char_boundary(line.text.len()));
+        joined.push_str(&line.text);
+    }
+    assert!(t0.elapsed().as_millis() < 200);
+    assert_eq!(joined, json);
+    assert!(joined.starts_with("{\"items\":["));
+    assert!(joined.ends_with("]}"));
+}
+
+#[test]
+fn tens_of_mb_with_a_very_long_line_round_trips_every_segment() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("wide.log");
+
+    let long_len = 24 * 1024 * 1024;
+    let mut long = vec![b'x'; long_len];
+    long[..6].copy_from_slice(b"START!");
+    let mid = 2 * 1024 * 1024;
+    long[mid..mid + 6].copy_from_slice(b"MIDDLE");
+    long[long_len - 4..].copy_from_slice(b"END!");
+
+    let mut file_bytes = Vec::with_capacity(long_len + 4096);
+    for i in 0..40 {
+        file_bytes.extend(format!("head-{i:02}\n").into_bytes());
+    }
+    file_bytes.extend_from_slice(&long);
+    file_bytes.push(b'\n');
+    for i in 0..40 {
+        file_bytes.extend(format!("tail-{i:02}\n").into_bytes());
+    }
+    assert!(file_bytes.len() > 20 * 1024 * 1024);
+    fs::write(&path, &file_bytes).unwrap();
+
+    let doc = Document::open(&path).unwrap();
+    assert!(doc.is_mapped());
+    doc.wait_for_indexing();
+
+    assert_eq!(doc.read_line(0).unwrap().text, "head-00");
+    assert_eq!(doc.read_line(39).unwrap().text, "head-39");
+
+    let mut joined = String::new();
+    let mut idx = 40usize;
+    let first_segment = doc.read_line(idx).unwrap();
+    assert!(first_segment.text.starts_with("START!"));
+    assert!(first_segment.text.len() <= MAX_DISPLAY_LINE_BYTES);
+    assert!(first_segment.continues_to_next);
+    loop {
+        let line = doc.read_line(idx).unwrap();
+        assert!(line.text.len() <= MAX_DISPLAY_LINE_BYTES);
+        joined.push_str(&line.text);
+        if !line.continues_to_next {
+            break;
+        }
+        idx += 1;
+    }
+    assert_eq!(joined.len(), long_len);
+    assert!(joined.starts_with("START!"));
+    assert!(joined.contains("MIDDLE"));
+    assert!(joined.ends_with("END!"));
+    assert_eq!(joined.as_bytes(), long.as_slice());
+
+    let tail = doc.read_line(idx + 1).unwrap();
+    assert_eq!(tail.text, "tail-00");
+    assert_eq!(
+        doc.read_line(doc.total_lines() - 1).unwrap().text,
+        "tail-39"
+    );
+    assert_eq!(doc.physical_line(40), 40);
+    assert_eq!(doc.physical_line(idx), 40);
+    assert_eq!(doc.physical_line(idx + 1), 41);
 }
 
 #[test]
