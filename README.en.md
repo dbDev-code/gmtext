@@ -1,6 +1,6 @@
 # Gmtext
 
-[中文](README.md)
+[中文](README.md) · English · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
 **A read-only viewer for very large text and Markdown: first screen is fast, memory stays low, and scrolling and search stay smooth.**
 

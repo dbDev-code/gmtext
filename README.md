@@ -1,6 +1,6 @@
 # Gmtext
 
-[English](README.en.md)
+中文 · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
 **只读打开超大文本和 Markdown，首屏快，内存占用低，滚动和搜索保持顺滑。**
 
