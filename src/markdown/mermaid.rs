@@ -320,7 +320,10 @@ struct ParsedArrow {
     label: Option<String>,
 }
 
-fn parse_and_layout_flowchart(lines: &[String], direction: FlowDirection) -> Option<FlowchartLayout> {
+fn parse_and_layout_flowchart(
+    lines: &[String],
+    direction: FlowDirection,
+) -> Option<FlowchartLayout> {
     let mut builder = FlowBuilder::new();
     let mut statements = Vec::new();
     for line in lines {
@@ -1213,7 +1216,9 @@ fn layout_component(
         let mut sec_cursor = (max_secondary - secondary_totals[r]) * 0.5;
         let prim_base = match direction {
             FlowDirection::Lr | FlowDirection::Td => primary_offsets[r],
-            FlowDirection::Rl | FlowDirection::Bt => total_primary - primary_offsets[r] - primary_max[r],
+            FlowDirection::Rl | FlowDirection::Bt => {
+                total_primary - primary_offsets[r] - primary_max[r]
+            }
         };
         for &li in layer {
             let (w, h) = sizes[comp[li]];
@@ -1609,7 +1614,14 @@ fn split_alias(rest: &str) -> (&str, Option<String>) {
 
 fn parse_seq_message(line: &str) -> Option<(String, String, bool, String)> {
     let (left_right, raw_label) = line.split_once(':')?;
-    let arrows = [("-->>", true), ("->>", false), ("-->", true), ("->", false), ("--x", true), ("-x", false)];
+    let arrows = [
+        ("-->>", true),
+        ("->>", false),
+        ("-->", true),
+        ("->", false),
+        ("--x", true),
+        ("-x", false),
+    ];
     for (arr, dashed) in arrows {
         if let Some((from, to)) = left_right.split_once(arr) {
             let from_clean = from.trim();

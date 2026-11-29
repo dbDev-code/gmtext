@@ -405,10 +405,7 @@ impl<'a> MathParser<'a> {
     fn parse_raw_brace_text(&mut self) -> String {
         self.skip_ws();
         if self.peek_char() != Some('{') {
-            return self
-                .next_char()
-                .map(|c| c.to_string())
-                .unwrap_or_default();
+            return self.next_char().map(|c| c.to_string()).unwrap_or_default();
         }
         self.next_char();
         let mut depth = 1usize;
@@ -725,8 +722,8 @@ fn lookup_symbol(cmd: &str) -> Option<(&'static str, bool)> {
 
 fn render_inline_nodes(nodes: &[MathNode], out: &mut String) {
     for (idx, node) in nodes.iter().enumerate() {
-        let prev_is_comma = idx > 0
-            && matches!(nodes.get(idx - 1), Some(MathNode::Text(t)) if t == ",");
+        let prev_is_comma =
+            idx > 0 && matches!(nodes.get(idx - 1), Some(MathNode::Text(t)) if t == ",");
         if prev_is_comma && !out.ends_with(' ') {
             out.push(' ');
         }
@@ -920,7 +917,12 @@ mod tests {
         let sum = parse_math(r"\sum_{i=1}^{n} x_i^2");
         assert!(matches!(
             sum.first(),
-            Some(MathNode::Script { limits: true, sub: Some(_), sup: Some(_), .. })
+            Some(MathNode::Script {
+                limits: true,
+                sub: Some(_),
+                sup: Some(_),
+                ..
+            })
         ));
     }
 
@@ -937,10 +939,11 @@ mod tests {
             other => panic!("expected Matrix, got {other:?}"),
         }
 
-        let cases = parse_math(r"f(x) = \begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}");
-        assert!(cases
-            .iter()
-            .any(|n| matches!(n, MathNode::Matrix { left, rows, .. } if left == "{" && rows.len() == 2)));
+        let cases =
+            parse_math(r"f(x) = \begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}");
+        assert!(cases.iter().any(
+            |n| matches!(n, MathNode::Matrix { left, rows, .. } if left == "{" && rows.len() == 2)
+        ));
 
         assert_eq!(
             format_inline_math(r"\forall x \in \mathbb{R}, \alpha \le \beta"),
