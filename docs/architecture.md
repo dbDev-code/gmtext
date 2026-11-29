@@ -7,7 +7,7 @@ gmtext
 ├── src/engine/        # 纯 Rust 超大文本核心引擎（无 UI 依赖，可独立单测）
 │   ├── encoding.rs    # BOM + UTF-8 快速路径 + chardetng 检测 + encoding_rs 解码
 │   ├── line_index.rs  # 稀疏行索引 (STRIDE=64) + 渐进式后台 memchr 索引
-│   ├── document.rs    # InMemory/Mmap 混合存储 + 超长单行保护 + 选区范围提取
+│   ├── document.rs    # InMemory/Mmap 混合存储 + 超长单行分段 + 选区范围提取
 │   ├── search.rs      # 可取消后台流式搜索 (memmem / regex::bytes) + 视口即时高亮
 │   ├── highlighter.rs # two-face + syntect (regex-fancy) 视口按需 LRU 高亮
 │   └── selection.rs   # 跨虚拟行选区状态与词边界计算
@@ -27,7 +27,7 @@ gmtext
 1. **混合 BackingStore**：`<= 4 MB` 读入 `Arc<[u8]>` 避免小文件被外部覆盖截断时触发映射页错误；`> 4 MB` 采用只读 `memmap2::Mmap` 零拷贝映射。
 2. **稀疏行索引 (`CHECKPOINT_STRIDE = 64`)**：每 64 行存储一个 `u64` 字节偏移（1 亿行约占 12.5 MB）。单行定位通过 `checkpoints[line / 64]` O(1) 定位后至多向前扫描 63 个换行符；UTF-16LE/BE 文件按 2 字节对齐扫描 `0x000A`，防止误切。
 3. **首屏 4 MB 同步 + 后台分块**：文件打开时仅同步扫描前 4 MB（通常 < 3 ms），立即渲染首屏；其余部分在后台线程按 8 MB 分块增量合并，关闭标签页时通过 `AtomicBool` 立即取消线程。
-4. **超长单行分段保护**：单行超过 `16 KB`（`MAX_DISPLAY_LINE_BYTES`）时自动按合法 UTF-8 边界截断展示并标注提示，防止单行 100 MB 压缩 JSON 拖垮文本 shaping。
+4. **超长单行分段加载**：单行超过 `16 KB`（`MAX_DISPLAY_LINE_BYTES`）时，按合法 UTF-8 字符边界切成多条可滚动虚拟行。每段都完整显示，按顺序拼回去就是原来的整行，不会截掉内容。这样单行 100 MB 的压缩 JSON 也不会一次性送进文本 shaping。同一物理行的相邻虚拟段在复制时不插入换行。
 5. **剪贴板安全上限**：选区复制最大限制 `32 MB`（`MAX_COPY_BYTES`），防止全选超大文件导致内存激增。
 
 ## 3. Markdown 大文件保护与分栏联动

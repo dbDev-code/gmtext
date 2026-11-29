@@ -171,7 +171,7 @@ impl Default for AppConfig {
             line_height: DEFAULT_LINE_HEIGHT,
             mono_font_family: None,
             ui_font_family: None,
-            word_wrap: false,
+            word_wrap: true,
             show_line_numbers: true,
             sidebar_open: true,
             sidebar_width: 240.0,
@@ -483,6 +483,40 @@ mod tests {
         );
         assert!(loaded.recent_opened_at.contains_key("a.md"));
         assert!(loaded.recent_opened_at.contains_key("b.txt"));
+    }
+
+    #[test]
+    fn new_install_defaults_word_wrap_on_and_explicit_off_is_preserved() {
+        assert!(AppConfig::default().word_wrap);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::with_path(&path);
+
+        assert!(store.load().word_wrap);
+
+        fs::write(&path, r#"{"locale":"en","word_wrap":false}"#).unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.locale, Locale::En);
+        assert!(!loaded.word_wrap);
+        store.save(&loaded).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"word_wrap\": false"));
+        assert!(!store.load().word_wrap);
+
+        fs::write(&path, r#"{"word_wrap":true,"font_size":15.0}"#).unwrap();
+        let enabled = store.load();
+        assert!(enabled.word_wrap);
+        assert_eq!(enabled.font_size, 15.0);
+
+        // `#[serde(default)]` fills a missing field from `AppConfig::default()`.
+        // That is not a rewrite of an explicit `false`.
+        fs::write(&path, r#"{"locale":"ja","font_size":16.0}"#).unwrap();
+        let legacy = store.load();
+        assert_eq!(legacy.locale, Locale::Ja);
+        assert!(legacy.word_wrap);
+        let untouched = fs::read_to_string(&path).unwrap();
+        assert!(!untouched.contains("word_wrap"));
     }
 
     #[test]

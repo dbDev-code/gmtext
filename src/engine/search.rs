@@ -17,6 +17,7 @@ use regex::bytes::RegexBuilder as BytesRegexBuilder;
 use regex::{Regex, RegexBuilder as StrRegexBuilder};
 
 use crate::engine::document::Document;
+use crate::engine::line_index::utf8_segment_split_at_or_before;
 
 /// Maximum match coordinates retained in RAM for prev/next navigation.
 pub const MAX_CACHED_MATCHES: usize = 200_000;
@@ -236,9 +237,20 @@ impl LineCursor {
     #[inline]
     fn locate(&mut self, data: &[u8], abs_start: usize, abs_end: usize) -> (usize, usize, usize) {
         if abs_start > self.pos {
-            for nl in memchr::memchr_iter(b'\n', &data[self.pos..abs_start]) {
-                self.line_idx += 1;
-                self.line_start = self.pos + nl + 1;
+            let mut cursor = self.pos.max(self.line_start);
+            while cursor < abs_start {
+                if let Some(rel) = memchr::memchr(b'\n', &data[cursor..abs_start]) {
+                    let nl = cursor + rel;
+                    self.consume_segments_before(data, nl);
+                    if self.line_start <= nl {
+                        self.line_idx += 1;
+                        self.line_start = nl + 1;
+                    }
+                    cursor = nl + 1;
+                } else {
+                    self.consume_segments_before(data, abs_start);
+                    break;
+                }
             }
             self.pos = abs_start;
         }
@@ -247,6 +259,16 @@ impl LineCursor {
             abs_start.saturating_sub(self.line_start),
             abs_end.saturating_sub(self.line_start),
         )
+    }
+
+    fn consume_segments_before(&mut self, data: &[u8], limit: usize) {
+        while let Some(split) = utf8_segment_split_at_or_before(data, self.line_start, limit) {
+            self.line_idx += 1;
+            self.line_start = split;
+            if split >= limit {
+                break;
+            }
+        }
     }
 }
 
@@ -513,5 +535,33 @@ mod tests {
         assert_eq!(snap.total_count, 1);
         assert_eq!(snap.matches[0].line_idx, 170_000);
         assert_eq!(snap.matches[0].col_byte_start, 2);
+    }
+
+    #[test]
+    fn search_hit_inside_a_later_segment_uses_the_virtual_line() {
+        use crate::engine::MAX_DISPLAY_LINE_BYTES;
+
+        let mut line = "a".repeat(MAX_DISPLAY_LINE_BYTES + 10);
+        line.push_str("NEEDLE");
+        line.push('\n');
+        line.push_str("tail");
+        let doc = Document::from_bytes("long.log", line.into_bytes());
+        doc.wait_for_indexing();
+        let job = SearchJob::start(
+            Arc::clone(&doc),
+            SearchOptions {
+                query: "NEEDLE".into(),
+                case_sensitive: true,
+                use_regex: false,
+            },
+        );
+        job.wait();
+        let snap = job.snapshot();
+        assert_eq!(snap.total_count, 1);
+        assert_eq!(snap.matches[0].line_idx, 1);
+        assert_eq!(snap.matches[0].col_byte_start, 10);
+        let segment = doc.read_line(1).unwrap();
+        assert!(segment.text.contains("NEEDLE"));
+        assert_eq!(&segment.text[10..16], "NEEDLE");
     }
 }

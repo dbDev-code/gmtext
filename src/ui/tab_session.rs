@@ -116,7 +116,6 @@ impl TabSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let s = strings(prefs.locale);
         let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
         let base_dir = doc.path().parent().map(PathBuf::from);
         let (last_mtime, last_len) = read_file_stamp(doc.path(), doc.file_size());
@@ -130,7 +129,6 @@ impl TabSession {
                     line_height_ratio: prefs.line_height,
                     word_wrap: prefs.word_wrap,
                     show_line_numbers: prefs.show_line_numbers,
-                    truncated_badge: s.line_truncated_badge.into(),
                 },
                 cx,
             )
@@ -250,7 +248,8 @@ impl TabSession {
             if !self.sync_guard.try_begin(SyncOrigin::Source) {
                 return;
             }
-            let target_block = source_line_to_block(&md_doc.blocks, top_line);
+            let physical = self.doc.physical_line(top_line);
+            let target_block = source_line_to_block(&md_doc.blocks, physical);
             self.markdown_view.update(cx, |mv, cx| {
                 mv.scroll_to_block(target_block, cx);
             });
@@ -271,8 +270,9 @@ impl TabSession {
                 return;
             }
             let target_line = block_to_source_line(&md_doc.blocks, top_block);
+            let virtual_line = self.doc.first_virtual_line(target_line);
             self.text_viewport.update(cx, |tv, cx| {
-                tv.scroll_to_line(target_line, ScrollStrategy::Top, false, Some(window), cx);
+                tv.scroll_to_line(virtual_line, ScrollStrategy::Top, false, Some(window), cx);
             });
         }
     }
@@ -351,7 +351,8 @@ impl TabSession {
                     tv.scroll_to_line(m.line_idx, ScrollStrategy::Center, false, Some(window), cx);
                 });
                 if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
-                    let block_idx = source_line_to_block(&md_doc.blocks, m.line_idx);
+                    let physical = self.doc.physical_line(m.line_idx);
+                    let block_idx = source_line_to_block(&md_doc.blocks, physical);
                     self.markdown_view.update(cx, |mv, cx| {
                         mv.set_search_highlight(
                             query,
@@ -369,7 +370,8 @@ impl TabSession {
                 let active = self.search_bar.read(cx).active_match_coords();
                 let active_block = active.as_ref().and_then(|(line, _)| {
                     if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
-                        Some(source_line_to_block(&md_doc.blocks, *line))
+                        let physical = self.doc.physical_line(*line);
+                        Some(source_line_to_block(&md_doc.blocks, physical))
                     } else {
                         None
                     }
@@ -656,14 +658,9 @@ impl TabSession {
     }
 
     pub fn jump_to_toc(&mut self, item: &TocItem, window: &mut Window, cx: &mut Context<Self>) {
+        let virtual_line = self.doc.first_virtual_line(item.source_line);
         self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(
-                item.source_line,
-                ScrollStrategy::Top,
-                true,
-                Some(window),
-                cx,
-            );
+            tv.scroll_to_line(virtual_line, ScrollStrategy::Top, true, Some(window), cx);
         });
         self.markdown_view.update(cx, |mv, cx| {
             mv.scroll_to_block(item.block_idx, cx);
@@ -813,7 +810,6 @@ impl TabSession {
         self.locale = prefs.locale;
         self.sync_scroll_enabled = prefs.sync_scroll_enabled;
         self.md_huge_threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
-        let badge = strings(prefs.locale).line_truncated_badge;
 
         self.text_viewport.update(cx, |tv, cx| {
             tv.set_preferences(
@@ -822,7 +818,6 @@ impl TabSession {
                     line_height_ratio: prefs.line_height,
                     word_wrap: prefs.word_wrap,
                     show_line_numbers: prefs.show_line_numbers,
-                    truncated_badge: badge.into(),
                 },
                 cx,
             );

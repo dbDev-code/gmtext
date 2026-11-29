@@ -247,6 +247,21 @@ pub fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     idx
 }
 
+/// Largest index `<= idx` that starts a UTF-8 code point in raw `bytes`.
+///
+/// `idx == bytes.len()` stays at the end. Continuation bytes walk back at most
+/// three positions, matching [`str::floor_char_boundary`] for valid UTF-8.
+pub fn floor_utf8_boundary(bytes: &[u8], mut idx: usize) -> usize {
+    if idx >= bytes.len() {
+        return bytes.len();
+    }
+    let min = idx.saturating_sub(3);
+    while idx > min && (bytes[idx] & 0b1100_0000) == 0b1000_0000 {
+        idx -= 1;
+    }
+    idx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

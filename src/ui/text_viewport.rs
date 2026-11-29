@@ -83,7 +83,6 @@ pub struct TextViewportPrefs {
     pub line_height_ratio: f32,
     pub word_wrap: bool,
     pub show_line_numbers: bool,
-    pub truncated_badge: SharedString,
 }
 
 /// Virtualized text viewport entity.
@@ -113,7 +112,6 @@ pub struct TextViewport {
     search_job: SearchJob,
     search_version: u64,
     active_match: Option<(usize, Range<usize>)>,
-    truncated_badge: SharedString,
     on_copy_feedback: Option<CopyFeedbackCallback>,
     on_scroll_callback: Option<ScrollLineCallback>,
     on_active_line_callback: Option<ActiveLineCallback>,
@@ -164,7 +162,6 @@ impl TextViewport {
             search_job: SearchJob::empty(),
             search_version: 0,
             active_match: None,
-            truncated_badge: prefs.truncated_badge,
             on_copy_feedback: None,
             on_scroll_callback: None,
             on_active_line_callback: None,
@@ -215,7 +212,6 @@ impl TextViewport {
         self.line_height_ratio = prefs.line_height_ratio;
         self.word_wrap = prefs.word_wrap;
         self.show_line_numbers = prefs.show_line_numbers;
-        self.truncated_badge = prefs.truncated_badge;
 
         if wrap_changed || (typography_changed && self.word_wrap) {
             self.sync_wrap_list_state(Some(prev_top));
@@ -278,6 +274,11 @@ impl TextViewport {
         self.active_line
     }
 
+    /// Huge-file word-wrap skipping is not implemented.
+    ///
+    /// This stays false so the status bar never shows the unused
+    /// "换行: 超大文件跳过" label. Oversized lines are segmented instead,
+    /// and wrap lays out those segments.
     pub fn is_wrap_capped(&self) -> bool {
         false
     }
@@ -934,10 +935,7 @@ impl TextViewport {
         wrapped: bool,
     ) -> gpui::Stateful<gpui::Div> {
         let decoded = self.get_cached_line(line_idx);
-        let (line_text, truncated) = match decoded {
-            Some(d) => (d.text.clone(), d.truncated),
-            None => (String::new(), false),
-        };
+        let line_text = decoded.map(|d| d.text.clone()).unwrap_or_default();
 
         let is_active = line_idx == self.active_line;
         let is_flashed = self.flash_line.is_some_and(|(fl, _)| fl == line_idx);
@@ -1045,24 +1043,7 @@ impl TextViewport {
             );
         }
 
-        row = row.child(text_el);
-
-        if truncated {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .px_2()
-                    .mr_3()
-                    .my_auto()
-                    .rounded_sm()
-                    .bg(colors.warning.opacity(0.2))
-                    .text_color(colors.warning)
-                    .text_size(px(11.0))
-                    .child(self.truncated_badge.clone()),
-            );
-        }
-
-        row
+        row.child(text_el)
     }
 
     fn estimated_wrap_chunk_height(&self) -> f32 {
@@ -1431,7 +1412,10 @@ fn merge_line_highlights(
 
 #[cfg(test)]
 mod tests {
-    use super::{TextViewport, compute_wrap_chunk_size, merge_line_highlights};
+    use super::{
+        TextViewport, WRAP_LIST_MAX_LINES, WRAP_MAX_CHUNK_LINES, compute_wrap_chunk_size,
+        merge_line_highlights,
+    };
     use crate::engine::LineSpan;
     use gpui::{Hsla, Rgba};
 
@@ -1442,6 +1426,21 @@ mod tests {
         assert_eq!(compute_wrap_chunk_size(200_001), 3);
         assert_eq!(compute_wrap_chunk_size(1_000_000), 10);
         assert_eq!(compute_wrap_chunk_size(20_000_000), 128);
+    }
+
+    #[test]
+    fn segmented_huge_lines_stay_inside_normal_wrap_chunks() {
+        // A tens-of-MB physical line becomes a few thousand virtual lines,
+        // each at most 16 KB, so wrap keeps one list item per segment.
+        let segments = (40 * 1024 * 1024) / (16 * 1024);
+        assert!(segments > 1_000);
+        assert!(segments < WRAP_LIST_MAX_LINES);
+        assert_eq!(compute_wrap_chunk_size(segments), 1);
+
+        let millions = 5_000_000;
+        let chunk = compute_wrap_chunk_size(millions);
+        assert!(chunk >= 2);
+        assert!(chunk <= WRAP_MAX_CHUNK_LINES);
     }
 
     #[test]
