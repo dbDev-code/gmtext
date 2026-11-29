@@ -60,24 +60,26 @@ pub fn render_math_block(
                         .child("LaTeX"),
                 )
                 .child(
-                    Button::new(ElementId::Name(format!("{}-math-copy", props.id_prefix).into()))
-                        .ghost()
-                        .xsmall()
-                        .icon(if props.copied {
-                            IconName::Check
-                        } else {
-                            IconName::Copy
-                        })
-                        .label(if props.copied {
-                            props.copied_label
-                        } else {
-                            props.copy_label
-                        })
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(tex_copy.clone()));
-                            on_copy(window, cx);
-                        }),
+                    Button::new(ElementId::Name(
+                        format!("{}-math-copy", props.id_prefix).into(),
+                    ))
+                    .ghost()
+                    .xsmall()
+                    .icon(if props.copied {
+                        IconName::Check
+                    } else {
+                        IconName::Copy
+                    })
+                    .label(if props.copied {
+                        props.copied_label
+                    } else {
+                        props.copy_label
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(tex_copy.clone()));
+                        on_copy(window, cx);
+                    }),
                 ),
         )
         .child(
@@ -196,7 +198,13 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                         .justify_center()
                         .child(render_nodes(num, sub_fs, props)),
                 )
-                .child(div().w_full().min_w(px(14.0)).h(px(1.2)).bg(fg.opacity(0.85)))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(14.0))
+                        .h(px(1.2))
+                        .bg(fg.opacity(0.85)),
+                )
                 .child(
                     div()
                         .px_1p5()
@@ -257,19 +265,11 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                     .items_center()
                     .justify_center()
                     .when_some(sup.as_ref(), |d, s| {
-                        d.child(
-                            div()
-                                .mb(px(-2.0))
-                                .child(render_nodes(s, script_fs, props)),
-                        )
+                        d.child(div().mb(px(-2.0)).child(render_nodes(s, script_fs, props)))
                     })
                     .child(render_node(base, fs, props))
                     .when_some(sub.as_ref(), |d, s| {
-                        d.child(
-                            div()
-                                .mt(px(-2.0))
-                                .child(render_nodes(s, script_fs, props)),
-                        )
+                        d.child(div().mt(px(-2.0)).child(render_nodes(s, script_fs, props)))
                     })
                     .into_any_element()
             } else {

@@ -753,7 +753,10 @@ fn finish_paragraph(
     if !spans.iter().any(|s| s.code || s.link_url.is_some()) {
         let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
         let trimmed = combined.trim();
-        if let Some(inner) = trimmed.strip_prefix("\\[").and_then(|s| s.strip_suffix("\\]")) {
+        if let Some(inner) = trimmed
+            .strip_prefix("\\[")
+            .and_then(|s| s.strip_suffix("\\]"))
+        {
             let tex = normalize_line_endings(inner.trim());
             if !tex.is_empty() {
                 return Some(MdBlock::MathBlock { tex, source_lines });

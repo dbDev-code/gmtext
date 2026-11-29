@@ -37,7 +37,9 @@ pub fn render_mermaid_inline(
     };
 
     div()
-        .id(ElementId::Name(format!("{id_prefix}-mermaid-inline").into()))
+        .id(ElementId::Name(
+            format!("{id_prefix}-mermaid-inline").into(),
+        ))
         .w_full()
         .px_3()
         .py_3()
@@ -136,8 +138,11 @@ fn render_flowchart(
                 if edge.points.len() < 2 {
                     continue;
                 }
-                let scaled_pts: Vec<(f32, f32)> =
-                    edge.points.iter().map(|&(px0, py0)| (px0 * s, py0 * s)).collect();
+                let scaled_pts: Vec<(f32, f32)> = edge
+                    .points
+                    .iter()
+                    .map(|&(px0, py0)| (px0 * s, py0 * s))
+                    .collect();
                 let base_w = match edge.style {
                     EdgeStyle::Thick => 2.2,
                     _ => 1.4,
@@ -274,7 +279,13 @@ fn render_flow_node(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().w(px(dot)).h(px(dot)).rounded_full().bg(colors.foreground))
+                .child(
+                    div()
+                        .w(px(dot))
+                        .h(px(dot))
+                        .rounded_full()
+                        .bg(colors.foreground),
+                )
                 .into_any_element()
         }
         NodeShape::Diamond => div()
@@ -413,14 +424,13 @@ fn render_sequence(
                     if *is_self {
                         let loop_x = fx + 42.0 * s;
                         let loop_h = 24.0 * s;
-                        let pts = [(fx, sy), (loop_x, sy), (loop_x, sy + loop_h), (fx, sy + loop_h)];
-                        paint_smooth_polyline(
-                            &mut pb,
-                            ox,
-                            oy,
-                            &pts,
-                            (6.0 * s).clamp(2.5, 10.0),
-                        );
+                        let pts = [
+                            (fx, sy),
+                            (loop_x, sy),
+                            (loop_x, sy + loop_h),
+                            (fx, sy + loop_h),
+                        ];
+                        paint_smooth_polyline(&mut pb, ox, oy, &pts, (6.0 * s).clamp(2.5, 10.0));
                         if let Ok(path) = pb.build() {
                             window.paint_path(path, line_color);
                         }

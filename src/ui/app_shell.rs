@@ -3126,7 +3126,10 @@ fn zoom_lightbox_around_center(state: &mut MermaidLightboxState, new_zoom: f32) 
     }
     let ratio = new_zoom / old_zoom;
     let (cx, cy) = match state.frame_bounds.get() {
-        Some(b) => (f32::from(b.size.width) * 0.5, f32::from(b.size.height) * 0.5),
+        Some(b) => (
+            f32::from(b.size.width) * 0.5,
+            f32::from(b.size.height) * 0.5,
+        ),
         None => (450.0, 280.0),
     };
     let nx = cx - (cx - f32::from(state.pan.x)) * ratio;
@@ -3139,8 +3142,5 @@ fn center_lightbox_at_zoom(state: &mut MermaidLightboxState, zoom: f32, window: 
     let (bw, bh) = lightbox_frame_dims(state, window);
     let (dw, dh) = state.diagram.size();
     state.zoom = zoom;
-    state.pan = point(
-        px((bw - dw * zoom) * 0.5),
-        px((bh - dh * zoom) * 0.5),
-    );
+    state.pan = point(px((bw - dw * zoom) * 0.5), px((bh - dh * zoom) * 0.5));
 }

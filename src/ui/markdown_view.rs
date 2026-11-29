@@ -795,28 +795,30 @@ fn render_block(
                     );
                 }
                 header_actions = header_actions.child(
-                    Button::new(ElementId::Name(format!("{id_prefix}-mermaid-toggle").into()))
-                        .ghost()
-                        .xsmall()
-                        .icon(if show_source {
-                            LucideIcon::Eye
-                        } else {
-                            LucideIcon::Code
-                        })
-                        .label(if show_source {
-                            s.md_view_diagram
-                        } else {
-                            s.md_view_source
-                        })
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            view_entity_toggle.update(cx, |this, cx| {
-                                if !this.mermaid_source_blocks.remove(&block_key) {
-                                    this.mermaid_source_blocks.insert(block_key);
-                                }
-                                cx.notify();
-                            });
-                        }),
+                    Button::new(ElementId::Name(
+                        format!("{id_prefix}-mermaid-toggle").into(),
+                    ))
+                    .ghost()
+                    .xsmall()
+                    .icon(if show_source {
+                        LucideIcon::Eye
+                    } else {
+                        LucideIcon::Code
+                    })
+                    .label(if show_source {
+                        s.md_view_diagram
+                    } else {
+                        s.md_view_source
+                    })
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        view_entity_toggle.update(cx, |this, cx| {
+                            if !this.mermaid_source_blocks.remove(&block_key) {
+                                this.mermaid_source_blocks.insert(block_key);
+                            }
+                            cx.notify();
+                        });
+                    }),
                 );
             }
             header_actions = header_actions.child(
@@ -1296,11 +1298,12 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
                 hs.color = Some(ctx.colors.accent_foreground);
             }
             if span.math {
-                hs.background_color = Some(ctx.colors.primary.opacity(if ctx.is_dark {
-                    0.14
-                } else {
-                    0.08
-                }));
+                hs.background_color =
+                    Some(
+                        ctx.colors
+                            .primary
+                            .opacity(if ctx.is_dark { 0.14 } else { 0.08 }),
+                    );
                 hs.color = Some(if ctx.is_dark {
                     Hsla::from(Rgba {
                         r: 0.76,
@@ -1850,45 +1853,95 @@ fn render_alert_blockquote(
             s.md_alert_note,
             LucideIcon::Info,
             if ctx.is_dark {
-                Hsla::from(Rgba { r: 0.38, g: 0.65, b: 0.98, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.38,
+                    g: 0.65,
+                    b: 0.98,
+                    a: 1.0,
+                })
             } else {
-                Hsla::from(Rgba { r: 0.15, g: 0.39, b: 0.92, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.15,
+                    g: 0.39,
+                    b: 0.92,
+                    a: 1.0,
+                })
             },
         ),
         AlertKind::Tip => (
             s.md_alert_tip,
             LucideIcon::Lightbulb,
             if ctx.is_dark {
-                Hsla::from(Rgba { r: 0.20, g: 0.83, b: 0.60, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.20,
+                    g: 0.83,
+                    b: 0.60,
+                    a: 1.0,
+                })
             } else {
-                Hsla::from(Rgba { r: 0.02, g: 0.59, b: 0.41, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.02,
+                    g: 0.59,
+                    b: 0.41,
+                    a: 1.0,
+                })
             },
         ),
         AlertKind::Important => (
             s.md_alert_important,
             LucideIcon::CircleAlert,
             if ctx.is_dark {
-                Hsla::from(Rgba { r: 0.65, g: 0.55, b: 0.98, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.65,
+                    g: 0.55,
+                    b: 0.98,
+                    a: 1.0,
+                })
             } else {
-                Hsla::from(Rgba { r: 0.49, g: 0.23, b: 0.93, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.49,
+                    g: 0.23,
+                    b: 0.93,
+                    a: 1.0,
+                })
             },
         ),
         AlertKind::Warning => (
             s.md_alert_warning,
             LucideIcon::TriangleAlert,
             if ctx.is_dark {
-                Hsla::from(Rgba { r: 0.98, g: 0.75, b: 0.14, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.98,
+                    g: 0.75,
+                    b: 0.14,
+                    a: 1.0,
+                })
             } else {
-                Hsla::from(Rgba { r: 0.85, g: 0.47, b: 0.02, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.85,
+                    g: 0.47,
+                    b: 0.02,
+                    a: 1.0,
+                })
             },
         ),
         AlertKind::Caution => (
             s.md_alert_caution,
             LucideIcon::OctagonAlert,
             if ctx.is_dark {
-                Hsla::from(Rgba { r: 0.97, g: 0.44, b: 0.44, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.97,
+                    g: 0.44,
+                    b: 0.44,
+                    a: 1.0,
+                })
             } else {
-                Hsla::from(Rgba { r: 0.86, g: 0.15, b: 0.15, a: 1.0 })
+                Hsla::from(Rgba {
+                    r: 0.86,
+                    g: 0.15,
+                    b: 0.15,
+                    a: 1.0,
+                })
             },
         ),
     };
