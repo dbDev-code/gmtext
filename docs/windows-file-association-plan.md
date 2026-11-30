@@ -201,7 +201,9 @@ pub mod single_instance;
 - 右键菜单项：`settings_context_menu`（`"资源管理器右键菜单"`）、`settings_context_menu_desc`（`"在任意文件右键菜单中添加「使用 Gmtext 打开」"`）、`assoc_context_menu_label`（`"使用 Gmtext 打开"` / `"Open with Gmtext"` / `"Gmtext で開く"`）
 - 反馈文案：`assoc_feedback_registered`、`assoc_feedback_unregistered`、`assoc_feedback_ctx_enabled`、`assoc_feedback_ctx_disabled`、`assoc_feedback_failed`
 
-#### [MODIFY] `src/ui/settings_modal.rs`
+#### [MODIFY] `src/ui/settings_modal/`
+
+弹层已按职责拆开：`mod.rs` 持有 `SettingsModal`（`open` 与 `refresh_integration_status`），`state.rs` 持有 `integration_status` 与 `feedback`，`shell.rs` 绘制左侧栏反馈胶囊，`widgets.rs` 提供 `card_stacked_row` / `card_switch_row`，`integration.rs` 负责默认文件打开方式列表与关联动作，`sections/general.rs` 的 `render_general` 挂上系统集成卡片，`sections/mod.rs` 路由六个分区。
 
 - 在 `SettingsModal` 持有 `integration_status: IntegrationStatus`：
   - `open(...)` 时刷新一次 `query_integration_status()`；
