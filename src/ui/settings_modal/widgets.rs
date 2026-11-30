@@ -7,8 +7,8 @@ use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::Sizable as _;
 use gpui_component::switch::Switch;
+use gpui_component::{FocusableExt as _, Sizable as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 pub(super) fn settings_card(
@@ -134,8 +134,19 @@ pub(super) fn card_switch_row(
         title,
         desc,
         colors,
-        Switch::new(id).checked(checked).on_change(on_change),
+        FocusVisibleSwitch(Switch::new(id).checked(checked).on_change(on_change)),
     )
+}
+
+/// Draws the switch focus ring only after keyboard navigation, so a click does
+/// not leave a grey outline around the toggle.
+#[derive(IntoElement)]
+struct FocusVisibleSwitch(Switch);
+
+impl gpui::RenderOnce for FocusVisibleSwitch {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        self.0.focus_ring(window.last_input_was_keyboard())
+    }
 }
 
 pub(super) fn segmented_track<I: IntoIterator<Item = gpui::Stateful<gpui::Div>>>(
