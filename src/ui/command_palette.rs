@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window, div, px,
+    uniform_list,
 };
 use gpui_component::ActiveTheme as _;
+use gpui_component::FocusableExt as _;
 use gpui_component::Icon;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -89,6 +91,7 @@ pub struct CommandPaletteModal {
     known_files: Vec<PathBuf>,
     selected_ix: usize,
     scan_generation: u64,
+    list_scroll: UniformListScrollHandle,
     _sub: gpui::Subscription,
 }
 
@@ -116,6 +119,7 @@ impl CommandPaletteModal {
             known_files: Vec::new(),
             selected_ix: 0,
             scan_generation: 0,
+            list_scroll: UniformListScrollHandle::new(),
             _sub: sub,
         }
     }
@@ -196,6 +200,7 @@ impl CommandPaletteModal {
 
         self.visible = true;
         self.selected_ix = 0;
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         let initial_value = if command_mode { ">" } else { "" };
         self.input_state.update(cx, |state, cx| {
             state.set_value(initial_value, window, cx);
@@ -223,6 +228,7 @@ impl CommandPaletteModal {
         match event {
             InputEvent::Change => {
                 self.selected_ix = 0;
+                self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
@@ -244,11 +250,15 @@ impl CommandPaletteModal {
                 } else {
                     self.selected_ix - 1
                 };
+                self.list_scroll
+                    .scroll_to_item(self.selected_ix, ScrollStrategy::Nearest);
                 cx.stop_propagation();
                 cx.notify();
             }
             "down" => {
                 self.selected_ix = (self.selected_ix + 1) % count;
+                self.list_scroll
+                    .scroll_to_item(self.selected_ix, ScrollStrategy::Nearest);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -375,8 +385,11 @@ impl Render for CommandPaletteModal {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
         let is_dark = cx.theme().is_dark();
-        let entries = self.filtered_entries(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
+        let entries = std::rc::Rc::new(self.filtered_entries(cx));
         let selected_ix = self.selected_ix.min(entries.len().saturating_sub(1));
+        let count = entries.len();
+        let list_height = (count.clamp(1, 10) as f32) * PALETTE_ROW_H;
 
         div()
             .id("command-palette-backdrop")
@@ -421,7 +434,26 @@ impl Render for CommandPaletteModal {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.input_state).small()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(30.0))
+                                    .px_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.background)
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Input::new(&self.input_state)
+                                            .small()
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_ring(false)
+                                            .w_full(),
+                                    ),
+                            )
                             .child(
                                 Button::new("palette-close")
                                     .xsmall()
@@ -430,135 +462,173 @@ impl Render for CommandPaletteModal {
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                             ),
                     )
-                    .child(
+                    .child(if entries.is_empty() {
                         div()
-                            .max_h(px(380.0))
-                            .p_1p5()
+                            .h(px(64.0))
                             .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .when(entries.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .py_4()
-                                        .text_center()
-                                        .text_size(px(12.5))
-                                        .text_color(colors.muted_foreground)
-                                        .child(s.palette_no_results),
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.5))
+                            .text_color(colors.muted_foreground)
+                            .child(s.palette_no_results)
+                            .into_any_element()
+                    } else {
+                        let rows = std::rc::Rc::clone(&entries);
+                        let view = cx.entity().clone();
+                        div()
+                            .px_1p5()
+                            .py_1()
+                            .child(
+                                uniform_list(
+                                    "palette-entries",
+                                    count,
+                                    move |range, _window, _cx| {
+                                        range
+                                            .map(|ix| {
+                                                render_palette_row(
+                                                    ix,
+                                                    rows[ix].clone(),
+                                                    ix == selected_ix,
+                                                    is_dark,
+                                                    &colors,
+                                                    &mono_font,
+                                                    &view,
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                    },
                                 )
-                            })
-                            .children(entries.into_iter().enumerate().map(|(ix, entry)| {
-                                let is_sel = ix == selected_ix;
-                                let entry_click = entry.clone();
-                                let row = div()
-                                    .id(("palette-row", ix))
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(if is_sel {
-                                        colors.list_active
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .hover(|st| st.bg(colors.list_hover))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.activate_entry(entry_click.clone(), cx);
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2();
-
-                                match entry {
-                                    PaletteEntry::File {
-                                        path,
-                                        display_name,
-                                        subtitle,
-                                    } => {
-                                        let (ic, ic_color) = file_icon_and_color(&path, is_dark);
-                                        row.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_color(ic_color)
-                                                        .child(Icon::new(ic).small()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(colors.foreground)
-                                                        .child(display_name),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_size(px(11.0))
-                                                        .text_color(colors.muted_foreground)
-                                                        .truncate()
-                                                        .child(subtitle),
-                                                ),
-                                        )
-                                    }
-                                    PaletteEntry::Command {
-                                        label,
-                                        shortcut,
-                                        icon,
-                                        ..
-                                    } => row
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_color(colors.primary)
-                                                        .child(Icon::new(icon).small()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .text_color(colors.foreground)
-                                                        .truncate()
-                                                        .child(label),
-                                                ),
-                                        )
-                                        .when(!shortcut.is_empty(), |r| {
-                                            r.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(colors.muted)
-                                                    .border_1()
-                                                    .border_color(colors.border)
-                                                    .font_family(
-                                                        cx.theme().mono_font_family.clone(),
-                                                    )
-                                                    .text_size(px(10.5))
-                                                    .text_color(colors.muted_foreground)
-                                                    .child(SharedString::from(shortcut)),
-                                            )
-                                        }),
-                                }
-                            })),
-                    ),
+                                .h(px(list_height))
+                                .w_full()
+                                .track_scroll(&self.list_scroll),
+                            )
+                            .into_any_element()
+                    }),
             )
             .into_any_element()
     }
+}
+
+const PALETTE_ROW_H: f32 = 34.0;
+
+fn render_palette_row(
+    ix: usize,
+    entry: PaletteEntry,
+    selected: bool,
+    is_dark: bool,
+    colors: &gpui_component::ThemeColor,
+    mono_font: &SharedString,
+    view: &Entity<CommandPaletteModal>,
+) -> gpui::AnyElement {
+    let entry_click = entry.clone();
+    let view = view.clone();
+    let mut row = div()
+        .id(("palette-row", ix))
+        .w_full()
+        .h(px(PALETTE_ROW_H))
+        .px_2p5()
+        .rounded_md()
+        .cursor_pointer()
+        .bg(if selected {
+            colors.list_active
+        } else {
+            gpui::transparent_black()
+        })
+        .hover(|st| st.bg(colors.list_hover))
+        .on_click(move |_, _, cx| {
+            view.update(cx, |this, cx| {
+                this.activate_entry(entry_click.clone(), cx);
+            });
+        })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2();
+
+    match entry {
+        PaletteEntry::File {
+            path,
+            display_name,
+            subtitle,
+        } => {
+            let (ic, ic_color) = file_icon_and_color(&path, is_dark);
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(ic_color)
+                            .child(Icon::new(ic).small()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(colors.foreground)
+                            .child(display_name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.0))
+                            .text_color(colors.muted_foreground)
+                            .truncate()
+                            .child(subtitle),
+                    ),
+            );
+        }
+        PaletteEntry::Command {
+            label,
+            shortcut,
+            icon,
+            ..
+        } => {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(colors.primary)
+                            .child(Icon::new(icon).small()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(colors.foreground)
+                            .truncate()
+                            .child(label),
+                    ),
+            );
+            if !shortcut.is_empty() {
+                row = row.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(colors.muted)
+                        .border_1()
+                        .border_color(colors.border)
+                        .font_family(mono_font.clone())
+                        .text_size(px(10.5))
+                        .text_color(colors.muted_foreground)
+                        .child(SharedString::from(shortcut)),
+                );
+            }
+        }
+    }
+
+    row.into_any_element()
 }
 
 fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
