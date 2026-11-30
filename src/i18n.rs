@@ -99,6 +99,8 @@ pub struct Strings {
     pub mode_split: &'static str,
     pub sync_scroll_on: &'static str,
     pub sync_scroll_off: &'static str,
+    pub mode_table: &'static str,
+    pub table_truncated: &'static str,
 
     // Sidebar
     pub sidebar_files: &'static str,
@@ -374,6 +376,8 @@ static ZH_CN: Strings = Strings {
     mode_split: "分栏",
     sync_scroll_on: "同步滚动: 开",
     sync_scroll_off: "同步滚动: 关",
+    mode_table: "表格",
+    table_truncated: "预览已截断（上限 1,000 行 / 128 列）",
 
     sidebar_files: "文件",
     sidebar_outline: "大纲",
@@ -637,6 +641,8 @@ static EN: Strings = Strings {
     mode_split: "Split",
     sync_scroll_on: "Sync Scroll: On",
     sync_scroll_off: "Sync Scroll: Off",
+    mode_table: "Table",
+    table_truncated: "Preview truncated (limit: 1,000 rows / 128 columns)",
 
     sidebar_files: "Files",
     sidebar_outline: "Outline",
@@ -900,6 +906,8 @@ static JA: Strings = Strings {
     mode_split: "分割",
     sync_scroll_on: "スクロール同期: オン",
     sync_scroll_off: "スクロール同期: オフ",
+    mode_table: "表",
+    table_truncated: "プレビューは切り詰められています（上限 1,000 行 / 128 列）",
 
     sidebar_files: "ファイル",
     sidebar_outline: "アウトライン",

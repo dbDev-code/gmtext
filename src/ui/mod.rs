@@ -12,6 +12,7 @@ pub mod settings_modal;
 pub mod sidebar;
 pub mod split_view;
 pub mod tab_session;
+pub mod table_view;
 pub mod text_viewport;
 pub mod theme_palette;
 pub mod tray;

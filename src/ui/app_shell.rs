@@ -1347,6 +1347,7 @@ impl GmtextApp {
     fn render_header_bar(
         &self,
         active_mode: Option<(MarkdownViewMode, bool)>,
+        table_mode: Option<(bool, bool, bool)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -1621,6 +1622,51 @@ impl GmtextApp {
                     .items_center()
                     .gap_1()
                     .when_some(
+                        table_mode.filter(|(is_table, available, _)| *is_table && *available),
+                        |d, (_, _, visible)| {
+                            d.child(
+                                div()
+                                    .mr_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .p_0p5()
+                                    .rounded_md()
+                                    .bg(colors.muted.opacity(0.65))
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .child(
+                                        Button::new("table-mode-source")
+                                            .xsmall()
+                                            .with_variant(if visible {
+                                                ButtonVariant::Ghost
+                                            } else {
+                                                ButtonVariant::Primary
+                                            })
+                                            .icon(LucideIcon::Code)
+                                            .tooltip(s.mode_source)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_active_table_mode(false, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("table-mode-table")
+                                            .xsmall()
+                                            .with_variant(if visible {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .icon(LucideIcon::Table)
+                                            .tooltip(s.mode_table)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_active_table_mode(true, cx);
+                                            })),
+                                    ),
+                            )
+                        },
+                    )
+                    .when_some(
                         active_mode.filter(|(m, is_md)| *is_md || *m != MarkdownViewMode::Source),
                         |d, (mode, _)| {
                             d.child(
@@ -1860,6 +1906,9 @@ impl Render for GmtextApp {
                 sess.is_externally_modified(),
                 doc.is_markdown(),
                 sess.language_name(),
+                sess.is_table(),
+                sess.table_available(),
+                sess.table_visible(),
             )
         });
 
@@ -1949,6 +1998,9 @@ impl Render for GmtextApp {
             externally_modified,
             is_md,
             lang_name,
+            is_table,
+            _table_available,
+            table_visible,
         )) = active_meta
         {
             let pos_text = format!(
@@ -1995,10 +2047,14 @@ impl Render for GmtextApp {
                 );
             }
 
-            let mode_label = match mode {
-                MarkdownViewMode::Source => s.mode_source,
-                MarkdownViewMode::Preview => s.mode_preview,
-                MarkdownViewMode::Split => s.mode_split,
+            let mode_label = if is_table && table_visible {
+                s.mode_table
+            } else {
+                match mode {
+                    MarkdownViewMode::Source => s.mode_source,
+                    MarkdownViewMode::Preview => s.mode_preview,
+                    MarkdownViewMode::Split => s.mode_split,
+                }
             };
             status_bar = status_bar
                 .right(

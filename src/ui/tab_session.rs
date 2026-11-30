@@ -27,6 +27,7 @@ use crate::markdown::{
 use crate::ui::markdown_view::{MarkdownView, MarkdownViewEvent};
 use crate::ui::search_bar::{SearchBar, SearchBarEvent};
 use crate::ui::split_view::render_split_view;
+use crate::ui::table_view::TableView;
 use crate::ui::text_viewport::{TextViewport, TextViewportPrefs};
 
 /// Background Markdown parsing status.
@@ -37,6 +38,15 @@ pub enum MarkdownLoadState {
     Loading,
     Ready(Arc<MarkdownDoc>),
     Error(String),
+}
+
+/// CSV / TSV preview state. Files above the cap stay in the source view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableLoadState {
+    NotDelimited,
+    Loading,
+    Ready,
+    TooLarge,
 }
 
 /// Event emitted to parent `GmtextApp` for status bar / sidebar / tab updates.
@@ -93,6 +103,9 @@ pub struct TabSession {
     md_state: MarkdownLoadState,
     text_viewport: Entity<TextViewport>,
     markdown_view: Entity<MarkdownView>,
+    table_view: Entity<TableView>,
+    table_state: TableLoadState,
+    table_visible: bool,
     search_bar: Entity<SearchBar>,
     sync_guard: ScrollSyncGuard,
     sync_scroll_enabled: bool,
@@ -146,6 +159,24 @@ impl TabSession {
             )
         });
         let search_bar = cx.new(|cx| SearchBar::new(Arc::clone(&doc), prefs.locale, window, cx));
+        let table_state = if delimiter_for_path(doc.path()).is_some() {
+            if doc.file_size() > MAX_TABLE_BYTES as u64 {
+                TableLoadState::TooLarge
+            } else {
+                TableLoadState::Loading
+            }
+        } else {
+            TableLoadState::NotDelimited
+        };
+        let table_visible = matches!(table_state, TableLoadState::Loading);
+        let table_view = cx.new(|cx| {
+            TableView::new(
+                Arc::new(TableData::default()),
+                prefs.font_size,
+                prefs.locale,
+                cx,
+            )
+        });
 
         let threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
         let default_mode = match prefs.default_md_mode {
@@ -171,6 +202,9 @@ impl TabSession {
             md_state,
             text_viewport,
             markdown_view,
+            table_view,
+            table_state,
+            table_visible,
             search_bar,
             sync_guard: ScrollSyncGuard::default(),
             sync_scroll_enabled: prefs.sync_scroll_enabled,
@@ -188,6 +222,9 @@ impl TabSession {
         };
 
         session.wire_callbacks(cx);
+        if matches!(session.table_state, TableLoadState::Loading) {
+            session.start_table_parse(cx);
+        }
         if matches!(session.md_state, MarkdownLoadState::Loading) {
             session.start_markdown_parse(cx);
         }
@@ -794,6 +831,7 @@ impl TabSession {
                 self.start_markdown_parse(cx);
             }
         }
+        self.refresh_table_state(cx);
         self.ensure_background_poll(cx);
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
@@ -837,6 +875,12 @@ impl TabSession {
                 sb.set_locale(prefs.locale, window, cx);
             });
         }
+        self.table_view.update(cx, |tv, cx| {
+            tv.set_font_size(prefs.font_size, cx);
+            if locale_changed {
+                tv.set_locale(prefs.locale, cx);
+            }
+        });
         cx.notify();
     }
 
@@ -928,16 +972,20 @@ impl Render for TabSession {
             _ => None,
         };
 
-        let body: gpui::AnyElement = match self.view_mode {
-            MarkdownViewMode::Source => self.text_viewport.clone().into_any_element(),
-            MarkdownViewMode::Preview => self.markdown_view.clone().into_any_element(),
-            MarkdownViewMode::Split => render_split_view(
-                ("split-pane", cx.entity_id().as_u64()),
-                &self.text_viewport,
-                &self.markdown_view,
-                window,
-                cx,
-            ),
+        let body: gpui::AnyElement = if self.is_table() && self.table_visible {
+            self.table_view.clone().into_any_element()
+        } else {
+            match self.view_mode {
+                MarkdownViewMode::Source => self.text_viewport.clone().into_any_element(),
+                MarkdownViewMode::Preview => self.markdown_view.clone().into_any_element(),
+                MarkdownViewMode::Split => render_split_view(
+                    ("split-pane", cx.entity_id().as_u64()),
+                    &self.text_viewport,
+                    &self.markdown_view,
+                    window,
+                    cx,
+                ),
+            }
         };
 
         div()
