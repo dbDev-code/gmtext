@@ -84,6 +84,9 @@ pub struct Strings {
     pub switch_theme: &'static str,
     pub switch_language: &'static str,
     pub open_settings: &'static str,
+    pub open_with_system: &'static str,
+    pub more_actions: &'static str,
+    pub command_palette: &'static str,
 
     // Theme & color schemes
     pub theme_dark: &'static str,
@@ -366,6 +369,9 @@ static ZH_CN: Strings = Strings {
     switch_theme: "切换主题",
     switch_language: "切换语言",
     open_settings: "设置 (Ctrl+,)",
+    open_with_system: "用默认应用打开",
+    more_actions: "更多操作",
+    command_palette: "命令面板",
 
     theme_dark: "深色",
     theme_light: "浅色",
@@ -634,6 +640,9 @@ static EN: Strings = Strings {
     switch_theme: "Theme",
     switch_language: "Language",
     open_settings: "Settings (Ctrl+,)",
+    open_with_system: "Open in Default App",
+    more_actions: "More actions",
+    command_palette: "Command Palette",
 
     theme_dark: "Dark",
     theme_light: "Light",
@@ -902,6 +911,9 @@ static JA: Strings = Strings {
     switch_theme: "テーマ",
     switch_language: "言語",
     open_settings: "設定 (Ctrl+,)",
+    open_with_system: "既定のアプリで開く",
+    more_actions: "その他の操作",
+    command_palette: "コマンドパレット",
 
     theme_dark: "ダーク",
     theme_light: "ライト",

@@ -83,6 +83,8 @@ pub struct GmtextApp {
     loading_path: Option<PathBuf>,
     tab_context_menu: Option<(usize, Point<Pixels>)>,
     viewport_context_menu: Option<(Point<Pixels>, bool)>,
+    header_menu_open: bool,
+    bookmarks: SharedBookmarks,
     lightbox: Option<(PathBuf, String, Option<String>)>,
     mermaid_lightbox: Option<MermaidLightboxState>,
     last_window_title: String,
@@ -178,6 +180,8 @@ impl GmtextApp {
             loading_path: None,
             tab_context_menu: None,
             viewport_context_menu: None,
+            header_menu_open: false,
+            bookmarks: BookmarkStore::for_config_dir().share(),
             lightbox: None,
             mermaid_lightbox: None,
             last_window_title: String::new(),
@@ -1193,6 +1197,11 @@ impl GmtextApp {
             cx.notify();
             return;
         }
+        if self.header_menu_open {
+            self.header_menu_open = false;
+            cx.notify();
+            return;
+        }
         if self.tab_context_menu.take().is_some() {
             cx.notify();
             return;
@@ -1346,6 +1355,30 @@ impl GmtextApp {
         if let Some(tab) = self.active_session().cloned() {
             tab.update(cx, |sess, cx| sess.select_all(cx));
         }
+    }
+
+    fn set_theme_mode(
+        &mut self,
+        mode: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.theme_mode == mode {
+            return;
+        }
+        self.config.theme_mode = mode;
+        apply_theme(
+            mode,
+            self.config.color_scheme,
+            self.config.mono_font_family.as_deref(),
+            self.config.ui_font_family.as_deref(),
+            Some(window),
+            cx,
+        );
+        self.save_config();
+        self.settings_modal
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+        cx.notify();
     }
 
     fn act_cycle_theme(&mut self, _: &CycleTheme, window: &mut Window, cx: &mut Context<Self>) {
@@ -1799,31 +1832,22 @@ impl GmtextApp {
                                     }
                                 })),
                         )
+                        .child(
+                            Button::new("tb-more")
+                                .xsmall()
+                                .with_variant(if self.header_menu_open {
+                                    ButtonVariant::Secondary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .icon(LucideIcon::Ellipsis)
+                                .tooltip(s.more_actions)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.header_menu_open = !this.header_menu_open;
+                                    cx.notify();
+                                })),
+                        )
                     })
-                    .child(
-                        Button::new("tb-palette")
-                            .xsmall()
-                            .ghost()
-                            .icon(LucideIcon::Command)
-                            .tooltip(s.palette_tip)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_palette(true, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("tb-theme")
-                            .xsmall()
-                            .ghost()
-                            .icon(if is_dark {
-                                LucideIcon::Sun
-                            } else {
-                                LucideIcon::Moon
-                            })
-                            .tooltip(s.switch_theme)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.act_cycle_theme(&CycleTheme, window, cx);
-                            })),
-                    )
                     .child(
                         Button::new("tb-settings")
                             .xsmall()
@@ -2688,6 +2712,150 @@ impl Render for GmtextApp {
                                             cx.notify();
                                         }))
                                         .child(s.toggle_wrap),
+                                )
+                                .child(
+                                    div()
+                                        .id("vctx-bookmark")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.act_toggle_bookmark(
+                                                &ToggleBookmark,
+                                                window,
+                                                cx,
+                                            );
+                                            this.viewport_context_menu = None;
+                                            cx.notify();
+                                        }))
+                                        .child(s.ctx_toggle_bookmark),
+                                ),
+                        ),
+                )
+            })
+            // Header overflow menu
+            .when(self.header_menu_open, |d| {
+                d.child(
+                    div()
+                        .id("header-menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_scroll(|_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.header_menu_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .id("header-menu-card")
+                                .absolute()
+                                .top(px(HEADER_HEIGHT - 4.0))
+                                .right(px(8.0))
+                                .w(px(220.0))
+                                .p_1()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.popover)
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .id("header-menu-open-external")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(tab) = this.active_session() {
+                                                let path = tab
+                                                    .read(cx)
+                                                    .document()
+                                                    .path()
+                                                    .to_path_buf();
+                                                let _ = open::that(path);
+                                            }
+                                            this.header_menu_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(s.open_with_system),
+                                )
+                                .child(
+                                    div()
+                                        .id("header-menu-theme")
+                                        .px_2p5()
+                                        .pt_1()
+                                        .pb_0p5()
+                                        .text_size(px(11.5))
+                                        .text_color(colors.muted_foreground)
+                                        .child(s.switch_theme),
+                                )
+                                .children([
+                                    (ThemePreference::Dark, s.theme_dark, "header-theme-dark"),
+                                    (ThemePreference::Light, s.theme_light, "header-theme-light"),
+                                    (
+                                        ThemePreference::System,
+                                        s.theme_system,
+                                        "header-theme-system",
+                                    ),
+                                ]
+                                .into_iter()
+                                .map(|(mode, label, id)| {
+                                    div()
+                                        .id(id)
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.set_theme_mode(mode, window, cx);
+                                            this.header_menu_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(div().w(px(14.0)).when(
+                                            self.config.theme_mode == mode,
+                                            |d| {
+                                                d.child(
+                                                    Icon::new(LucideIcon::Check).xsmall(),
+                                                )
+                                            },
+                                        ))
+                                        .child(label)
+                                }))
+                                .child(
+                                    div()
+                                        .id("header-menu-palette")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.header_menu_open = false;
+                                            this.open_palette(true, window, cx);
+                                        }))
+                                        .child(s.command_palette),
                                 ),
                         ),
                 )
