@@ -8,7 +8,7 @@
 //! 5. Shortcuts & Data (2-column shortcut grid, Config Path actions, Clear Recent, Reset Defaults)
 //! 6. About (Brand identity, Support Environment tiles, GitHub repository)
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseButton,
@@ -16,6 +16,7 @@ use gpui::{
     Window, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
+use gpui_component::Disableable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
@@ -609,57 +610,12 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let status = &self.integration_status;
+        let is_dark = cx.theme().is_dark();
         let (status_text, status_color) = if status.registered {
             (s.assoc_status_registered, colors.success)
         } else {
             (s.assoc_status_unregistered, colors.muted_foreground)
         };
-
-        let pills = status
-            .extensions
-            .iter()
-            .map(|ext| {
-                let is_default = ext.is_default;
-                let text = if is_default {
-                    format!("{} · {}", ext.ext, s.assoc_status_default)
-                } else if let Some(handler) = ext.current_handler.as_deref() {
-                    format!("{} · {}", ext.ext, handler)
-                } else {
-                    ext.ext.to_string()
-                };
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if is_default {
-                        colors.primary.opacity(0.35)
-                    } else {
-                        colors.border.opacity(0.7)
-                    })
-                    .bg(if is_default {
-                        colors.primary.opacity(0.12)
-                    } else {
-                        colors.muted.opacity(0.5)
-                    })
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(11.0))
-                    .text_color(if is_default {
-                        colors.primary
-                    } else {
-                        colors.muted_foreground
-                    })
-                    .when(ext.ext == ".txt", |d| {
-                        d.font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .when(is_default, |d| {
-                        d.child(gpui_component::Icon::new(LucideIcon::Check).xsmall())
-                    })
-                    .child(text)
-            })
-            .collect::<Vec<_>>();
 
         let warnings = div()
             .flex()
@@ -671,19 +627,94 @@ impl SettingsModal {
             .when(status.is_debug_build_path, |d| {
                 d.child(assoc_warning(s.assoc_debug_path_notice, colors))
             });
+        let has_warnings = status.path_mismatch || status.is_debug_build_path;
 
-        let actions = div()
+        let header = div()
+            .px_4()
+            .pt_3p5()
+            .pb_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(colors.foreground)
+                    .child(s.settings_file_assoc),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(colors.muted_foreground)
+                    .child(s.settings_file_assoc_desc),
+            )
+            .when(has_warnings, |d| d.child(div().pt_2().child(warnings)));
+
+        let groups: [(&str, &[&str]); 2] = [
+            (s.assoc_group_text, &[".txt", ".log", ".md"]),
+            (s.assoc_group_configs, &[".json", ".toml", ".yaml"]),
+        ];
+        let mut list = div().flex().flex_col().pt_1p5();
+        let mut row_ix = 0usize;
+        let mut rendered_groups = 0usize;
+        for (group_label, exts) in groups {
+            let group_rows = status
+                .extensions
+                .iter()
+                .filter(|ext| exts.contains(&ext.ext))
+                .collect::<Vec<_>>();
+            if group_rows.is_empty() {
+                continue;
+            }
+            if rendered_groups > 0 {
+                list = list.child(
+                    div()
+                        .h(px(1.0))
+                        .mx_4()
+                        .my_1p5()
+                        .bg(colors.border.opacity(0.45)),
+                );
+            }
+            rendered_groups += 1;
+            list = list.child(
+                div()
+                    .px_4()
+                    .pt_1p5()
+                    .pb_1()
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(colors.muted_foreground.opacity(0.85))
+                    .child(group_label),
+            );
+            for ext in group_rows {
+                list = list.child(Self::render_assoc_row(row_ix, ext, s, colors, is_dark, cx));
+                row_ix += 1;
+            }
+        }
+
+        let footer = div()
+            .px_4()
+            .py_2p5()
+            .border_t_1()
+            .border_color(colors.border.opacity(0.55))
             .flex()
             .items_center()
             .gap_2()
             .child(
-                Button::new("assoc-set-default")
-                    .small()
-                    .primary()
-                    .icon(LucideIcon::ExternalLink)
-                    .label(s.assoc_open_default_apps)
-                    .on_click(cx.listener(|this, _, _, cx| this.register_assoc(true, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(status_color))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(status_color)
+                            .child(status_text),
+                    ),
             )
+            .child(div().flex_1())
             .when(status.path_mismatch, |d| {
                 d.child(
                     Button::new("assoc-update-path")
@@ -704,7 +735,6 @@ impl SettingsModal {
                         .on_click(cx.listener(|this, _, _, cx| this.unregister_assoc(cx))),
                 )
             })
-            .child(div().flex_1())
             .child(
                 Button::new("assoc-refresh")
                     .small()
@@ -718,39 +748,17 @@ impl SettingsModal {
                     })),
             );
 
-        let has_warnings = status.path_mismatch || status.is_debug_build_path;
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(status_color)
-                    .child(status_text),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1p5()
-                    .children(pills),
-            )
-            .when(has_warnings, |d| d.child(warnings))
-            .child(actions);
-
         settings_card(
             Some(s.settings_grp_system_integration),
             colors,
             vec![
-                card_stacked_row(
-                    s.settings_file_assoc,
-                    s.settings_file_assoc_desc,
-                    colors,
-                    body,
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .child(list)
+                    .child(footer)
+                    .into_any_element(),
                 card_switch_row(
                     "assoc-context-menu",
                     s.settings_context_menu,
@@ -764,6 +772,84 @@ impl SettingsModal {
             ],
         )
         .into_any_element()
+    }
+
+    fn render_assoc_row(
+        ix: usize,
+        ext: &crate::file_assoc::ExtensionStatus,
+        s: &Strings,
+        colors: &gpui_component::ThemeColor,
+        is_dark: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let icon_path = format!("file{}", ext.ext);
+        let (icon, accent) =
+            crate::ui::file_icons::file_icon_and_color(Path::new(&icon_path), is_dark);
+        let subtitle = if ext.is_default {
+            ext.ext.to_string()
+        } else if let Some(handler) = ext.current_handler.as_deref() {
+            format!("{} · {} {}", ext.ext, s.assoc_status_other, handler)
+        } else {
+            ext.ext.to_string()
+        };
+        let is_default = ext.is_default;
+
+        div()
+            .px_4()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .w(px(34.0))
+                    .h(px(34.0))
+                    .flex_shrink_0()
+                    .rounded_lg()
+                    .bg(accent.opacity(0.14))
+                    .text_color(accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(gpui_component::Icon::new(icon).small()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(colors.foreground)
+                            .child(assoc_type_label(ext.ext, s)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(colors.muted_foreground)
+                            .truncate()
+                            .child(subtitle),
+                    ),
+            )
+            .child(if is_default {
+                Button::new(("assoc-default-state", ix))
+                    .small()
+                    .disabled(true)
+                    .label(s.assoc_status_default)
+                    .into_any_element()
+            } else {
+                Button::new(("assoc-set-default", ix))
+                    .small()
+                    .label(s.assoc_set_default)
+                    .tooltip(s.assoc_open_default_apps)
+                    .on_click(cx.listener(|this, _, _, cx| this.register_assoc(true, cx)))
+                    .into_any_element()
+            })
+            .into_any_element()
     }
 
     fn render_appearance(&self, s: &Strings, cx: &mut Context<Self>) -> AnyElement {
@@ -2164,6 +2250,18 @@ fn assoc_warning(text: &'static str, colors: &gpui_component::ThemeColor) -> Any
         .child(gpui_component::Icon::new(LucideIcon::TriangleAlert).xsmall())
         .child(text)
         .into_any_element()
+}
+
+fn assoc_type_label(ext: &'static str, s: &Strings) -> &'static str {
+    match ext {
+        ".txt" => s.assoc_type_plain_text,
+        ".log" => s.assoc_type_log,
+        ".md" => s.assoc_type_markdown,
+        ".json" => s.assoc_type_json,
+        ".toml" => s.assoc_type_toml,
+        ".yaml" => s.assoc_type_yaml,
+        other => other,
+    }
 }
 
 fn segmented_track<I: IntoIterator<Item = gpui::Stateful<gpui::Div>>>(
