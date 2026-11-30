@@ -36,6 +36,7 @@ En macOS, el `Ctrl` de esta lista es `Cmd`. La lista completa está en [Atajos d
 | `Alt+Z` | Alternar ajuste de línea |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Fuente / vista previa / dividida |
 | `Ctrl+,` | Ajustes |
+| `F2` / `Shift+F2` | Siguiente / anterior marcador |
 
 ## Documentación
 

@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-11-30
+
+### Changed
+- The header overflow menu lists Dark, Light, and System themes with the active one checked, instead of cycling blindly. Bookmark actions are reachable from the text context menu and the command palette, and their shortcuts work even when the text view is not focused.
+- Hovering the line-number gutter reveals a hollow bookmark dot with a tooltip; clicking it toggles the bookmark. Bookmarked lines keep a filled dot.
+
+### Added
+- Markdown previews show leading YAML frontmatter as a key/value properties panel. Nested or block-scalar frontmatter falls back to a highlighted YAML block.
+- The header bar has an "Open in Default App" button that hands the current file to the system handler.
+- Dragging on the line-number gutter selects whole lines in either direction, including auto-scroll at the viewport edges. `Ctrl+C` copies the selected lines.
+- Line bookmarks are stored per file in a `bookmarks.json` sidecar. `Ctrl+F2` toggles the current line, `F2` / `Shift+F2` jump to the next / previous bookmark, and a dot marks bookmarked lines in the gutter.
+- CSV and TSV files up to 1 MiB open as a virtualized table with a source/table toggle. Larger files and tables past 1,000 rows or 128 columns stay in the source view or show a truncation notice.
+
+### Fixed
+- Line hit-testing used bounds one row below each line, so gutter clicks and text selection resolved to the previous line.
+- In word-wrap mode, a wrapped row's line background no longer shows through the line-number column beside its wrapped visual lines.
+- Command palette results scroll in a fixed-height list instead of being clipped at the bottom, and arrow-key selection keeps the active row in view. The search field renders as a single bordered control instead of a doubled focus ring.
+
 ## [0.1.2] - 2026-11-30
 
 ### Added

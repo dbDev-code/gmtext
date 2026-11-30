@@ -36,6 +36,7 @@ macOS 上 `Ctrl` 对应 `Cmd`。完整列表见 [快捷键一览](docs/shortcuts
 | `Alt+Z` | 切换自动换行 |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 源码 / 预览 / 分栏 |
 | `Ctrl+,` | 设置 |
+| `F2` / `Shift+F2` | 下一个 / 上一个书签 |
 
 ## 文档
 

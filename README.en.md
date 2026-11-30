@@ -36,6 +36,7 @@ On macOS, `Ctrl` in this list is `Cmd`. The full list is in [Keyboard shortcuts]
 | `Alt+Z` | Toggle word wrap |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Source / preview / split |
 | `Ctrl+,` | Settings |
+| `F2` / `Shift+F2` | Next / previous bookmark |
 
 ## Docs
 

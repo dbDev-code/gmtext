@@ -14,6 +14,8 @@ New installs default to word wrap on. A saved config with `word_wrap` set to fal
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换上/下一个标签页 | Next / Previous Tab |
 | `Ctrl+F` | 打开或聚焦搜索栏 | Find in Document |
 | `F3` / `Shift+F3` | 下一个 / 上一个匹配项 | Next / Previous Match |
+| `F2` / `Shift+F2` | 下一个 / 上一个书签 | Next / Previous Bookmark |
+| `Ctrl+F2` | 在当前行添加或移除书签 | Toggle Bookmark |
 | `Ctrl+G` | 跳转到指定行号 | Go to Line |
 | `Ctrl+B` | 折叠或展开左侧栏 | Toggle Sidebar |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 切换 源码 / 预览 / 分栏 模式 | Source / Preview / Split Mode |
