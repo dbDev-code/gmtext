@@ -1,5 +1,5 @@
 ---
-name: Code Review
+name: code-review
 description: Use when reviewing a Gmtext pull request or local diff. Focuses on Rust and GPUI correctness, large-file safety, UI-thread blocking, platform differences, i18n, and test coverage.
 ---
 

@@ -1,5 +1,5 @@
 ---
-name: Release Notes
+name: release-notes
 description: Use when preparing a Gmtext GitHub Release, including version choice, CHANGELOG updates, bilingual release notes, tagging, and publishing.
 ---
 

@@ -197,9 +197,10 @@ fn project_skills_have_discoverable_frontmatter() {
             .take_while(|line| line.trim() != "---")
             .collect::<Vec<_>>()
             .join("\n");
+        let expected_name = format!("name: {}", entry.file_name().to_string_lossy());
         assert!(
-            frontmatter.contains("name:"),
-            "{} has no frontmatter name",
+            frontmatter.lines().any(|line| line.trim() == expected_name),
+            "{} frontmatter name must match its directory ({expected_name})",
             file.display()
         );
         assert!(

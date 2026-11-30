@@ -1,5 +1,5 @@
 ---
-name: Docs Maintenance
+name: docs-maintenance
 description: Use when editing or auditing Gmtext documentation, README files, CHANGELOG, shortcuts, architecture notes, or release notes. Keeps each fact in one owner and checks links, versions, and commands.
 ---
 

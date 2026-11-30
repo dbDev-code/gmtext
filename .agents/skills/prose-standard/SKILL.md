@@ -1,5 +1,5 @@
 ---
-name: Prose Standard
+name: prose-standard
 description: Use when writing, reviewing, or revising Gmtext release notes, README, docs, UI strings, or comments. Keeps Chinese and English copy factual, direct, and consistent.
 ---
 

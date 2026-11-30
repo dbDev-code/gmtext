@@ -1,5 +1,5 @@
 ---
-name: Pre-Push Checks
+name: pre-push-checks
 description: Use before pushing a Gmtext branch or claiming checks pass. Selects the smallest cargo checks that cover the diff, then reports exactly what ran and what did not.
 ---
 

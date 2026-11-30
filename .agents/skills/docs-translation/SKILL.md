@@ -1,5 +1,5 @@
 ---
-name: Docs Translation
+name: docs-translation
 description: Use when updating or translating Gmtext README translations. Keeps README.md, README.en.md, README.ja.md, README.ko.md, and README.es.md line-aligned and fact-identical.
 ---
 
