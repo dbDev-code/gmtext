@@ -36,6 +36,7 @@ pub enum PaletteCommand {
     ModeSource,
     ModePreview,
     ModeSplit,
+    ToggleBookmark,
     CycleTheme,
     CycleLocale,
     ReloadFile,
@@ -649,6 +650,12 @@ fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
                 label: s.mode_split,
                 shortcut: "Ctrl+3",
                 icon: LucideIcon::Columns2,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::ToggleBookmark,
+                label: s.ctx_toggle_bookmark,
+                shortcut: "Ctrl+F2",
+                icon: LucideIcon::Bookmark,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ToggleTail,

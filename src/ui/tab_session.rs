@@ -17,7 +17,9 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
+use crate::bookmarks::SharedBookmarks;
 use crate::config::DefaultMdMode;
+use crate::engine::delimited::{MAX_TABLE_BYTES, TableData, delimiter_for_path, parse_delimited};
 use crate::engine::{Document, SearchJob, TextEncoding, ViewportHighlighter, mapped_file_shrank};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
@@ -126,6 +128,7 @@ impl TabSession {
     pub fn new(
         doc: Arc<Document>,
         prefs: ViewerPrefs,
+        bookmarks: SharedBookmarks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -142,7 +145,9 @@ impl TabSession {
                     line_height_ratio: prefs.line_height,
                     word_wrap: prefs.word_wrap,
                     show_line_numbers: prefs.show_line_numbers,
+                    locale: prefs.locale,
                 },
+                bookmarks,
                 cx,
             )
         });
@@ -488,6 +493,95 @@ impl TabSession {
             }
         })
         .detach();
+    }
+
+    fn refresh_table_state(&mut self, cx: &mut Context<Self>) {
+        if delimiter_for_path(self.doc.path()).is_none() {
+            self.table_state = TableLoadState::NotDelimited;
+            self.table_visible = false;
+            return;
+        }
+        if self.doc.file_size() > MAX_TABLE_BYTES as u64 {
+            self.table_state = TableLoadState::TooLarge;
+            self.table_visible = false;
+            return;
+        }
+        self.table_state = TableLoadState::Loading;
+        self.table_visible = true;
+        self.start_table_parse(cx);
+    }
+
+    /// Parses a CSV / TSV file off the UI thread. Files above the cap stay in source view.
+    fn start_table_parse(&mut self, cx: &mut Context<Self>) {
+        let doc = Arc::clone(&self.doc);
+        let Some(delimiter) = delimiter_for_path(doc.path()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    doc.full_text_if_within(MAX_TABLE_BYTES)
+                        .map(|text| parse_delimited(&text, delimiter))
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                match parsed {
+                    Some(data) => {
+                        this.table_view
+                            .update(cx, |tv, cx| tv.set_data(Arc::new(data), cx));
+                        this.table_state = TableLoadState::Ready;
+                    }
+                    None => {
+                        this.table_state = TableLoadState::TooLarge;
+                        this.table_visible = false;
+                    }
+                }
+                cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        self.text_viewport
+            .update(cx, |tv, cx| tv.toggle_bookmark(cx));
+    }
+
+    pub fn next_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_viewport
+            .update(cx, |tv, cx| tv.next_bookmark(window, cx));
+    }
+
+    pub fn prev_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_viewport
+            .update(cx, |tv, cx| tv.prev_bookmark(window, cx));
+    }
+
+    pub fn is_table(&self) -> bool {
+        self.table_state != TableLoadState::NotDelimited
+    }
+    /// Loading or ready: the table/source toggle is meaningful.
+    pub fn table_available(&self) -> bool {
+        matches!(
+            self.table_state,
+            TableLoadState::Loading | TableLoadState::Ready
+        )
+    }
+
+    pub fn table_visible(&self) -> bool {
+        self.table_visible
+    }
+
+    pub fn set_table_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !self.table_available() || self.table_visible == visible {
+            return;
+        }
+        self.table_visible = visible;
+        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+        cx.notify();
     }
 
     pub fn start_markdown_parse(&mut self, cx: &mut Context<Self>) {
@@ -856,6 +950,7 @@ impl TabSession {
                     line_height_ratio: prefs.line_height,
                     word_wrap: prefs.word_wrap,
                     show_line_numbers: prefs.show_line_numbers,
+                    locale: prefs.locale,
                 },
                 cx,
             );

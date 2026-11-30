@@ -4,7 +4,7 @@
 mod actions;
 mod ui;
 
-pub use gmtext::{config, engine, file_assoc, i18n, markdown, single_instance};
+pub use gmtext::{bookmarks, config, engine, file_assoc, i18n, markdown, single_instance};
 
 use std::borrow::Cow;
 use std::path::PathBuf;

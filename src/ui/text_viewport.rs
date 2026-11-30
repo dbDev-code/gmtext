@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId, FocusHandle,
-    Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, MouseButton,
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId, Entity,
+    FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
     ScrollEvent, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
     Task, TextLayout, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
@@ -25,16 +25,19 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::tooltip::Tooltip;
 use lru::LruCache;
 
 use crate::actions::{
-    CopySelection, MoveLineDown, MoveLineUp, PageDown, PageUp, ScrollToBottom, ScrollToTop,
-    SelectAll, ZoomIn, ZoomOut,
+    CopySelection, MoveLineDown, MoveLineUp, NextBookmark, PageDown, PageUp, PrevBookmark,
+    ScrollToBottom, ScrollToTop, SelectAll, ToggleBookmark, ZoomIn, ZoomOut,
 };
+use crate::bookmarks::SharedBookmarks;
 use crate::engine::{
     DecodedLine, Document, LineSpan, SearchJob, TextPosition, TextSelection, ViewportHighlighter,
     floor_char_boundary, word_range_at,
 };
+use crate::i18n::{Locale, strings};
 use crate::ui::virtual_scrollbar::ProportionalListScrollHandle;
 
 /// Up to 200k lines use 1-line items in `gpui::list`; larger files automatically
@@ -83,6 +86,7 @@ pub struct TextViewportPrefs {
     pub line_height_ratio: f32,
     pub word_wrap: bool,
     pub show_line_numbers: bool,
+    pub locale: Locale,
 }
 
 /// Virtualized text viewport entity.
@@ -99,12 +103,18 @@ pub struct TextViewport {
     line_height_ratio: f32,
     word_wrap: bool,
     show_line_numbers: bool,
+    locale: Locale,
     selection: TextSelection,
     dragging: bool,
+    /// Set while a drag started on the line-number gutter: whole lines are selected.
+    line_drag_anchor: Option<usize>,
+    /// Line whose gutter dot is revealed by the pointer (VSCode-like bookmark affordance).
+    hovered_gutter_line: Option<usize>,
     drag_pointer_pos: Option<Point<Pixels>>,
     drag_scroll_task: Option<Task<()>>,
     active_line: usize,
     flash_line: Option<(usize, Instant)>,
+    bookmarks: SharedBookmarks,
     last_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     rendered_rows: Rc<RefCell<Vec<RenderedLineLayout>>>,
     decoded_cache: RefCell<LruCache<usize, Arc<DecodedLine>>>,
@@ -131,6 +141,7 @@ impl TextViewport {
         doc: Arc<Document>,
         highlighter: Arc<ViewportHighlighter>,
         prefs: TextViewportPrefs,
+        bookmarks: SharedBookmarks,
         cx: &mut Context<Self>,
     ) -> Self {
         let id = ElementId::Name(format!("text-viewport-{}", cx.entity_id()).into());
@@ -147,12 +158,16 @@ impl TextViewport {
             line_height_ratio: prefs.line_height_ratio,
             word_wrap: prefs.word_wrap,
             show_line_numbers: prefs.show_line_numbers,
+            locale: prefs.locale,
             selection: TextSelection::default(),
             dragging: false,
+            line_drag_anchor: None,
+            hovered_gutter_line: None,
             drag_pointer_pos: None,
             drag_scroll_task: None,
             active_line: 0,
             flash_line: None,
+            bookmarks,
             last_viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             rendered_rows: Rc::new(RefCell::new(Vec::new())),
             decoded_cache: RefCell::new(LruCache::new(
@@ -212,6 +227,7 @@ impl TextViewport {
         self.line_height_ratio = prefs.line_height_ratio;
         self.word_wrap = prefs.word_wrap;
         self.show_line_numbers = prefs.show_line_numbers;
+        self.locale = prefs.locale;
 
         if wrap_changed || (typography_changed && self.word_wrap) {
             self.sync_wrap_list_state(Some(prev_top));
@@ -501,12 +517,43 @@ impl TextViewport {
         }
         let digits = self.doc.total_lines().max(1).ilog10() as usize + 1;
         let char_w = self.font_size * 0.62;
-        px((digits.max(4) as f32 * char_w + 26.0).ceil())
+        px((digits.max(4) as f32 * char_w + 40.0).ceil())
     }
 
     #[inline]
     fn approx_char_width(&self) -> f32 {
         (self.font_size * 0.60).max(6.0)
+    }
+
+    fn line_byte_len(&self, line: usize) -> usize {
+        self.get_cached_line(line)
+            .map(|l| l.text.len())
+            .unwrap_or(0)
+    }
+
+    /// Whether `x` (window coordinates) falls in the line-number gutter column.
+    fn is_over_gutter(&self, x: Pixels) -> bool {
+        let bounds = self.last_viewport_bounds.get();
+        bounds.size.width > px(0.0) && x - bounds.origin.x < self.gutter_width()
+    }
+
+    /// Moves the drag head, extending whole lines when the drag began on the gutter.
+    /// Returns whether the selection changed.
+    fn extend_selection_to(&mut self, pos: TextPosition) -> bool {
+        if let Some(anchor) = self.line_drag_anchor {
+            let next = whole_line_selection(anchor, pos.line, |line| self.line_byte_len(line));
+            if next == self.selection {
+                return false;
+            }
+            self.selection = next;
+        } else {
+            if pos == self.selection.head {
+                return false;
+            }
+            self.selection.head = pos;
+        }
+        self.active_line = pos.line;
+        true
     }
 
     /// Resolves pixel coordinates to exact `(line, utf8_byte_col)` using prepainted GPUI `TextLayout`s,
@@ -597,6 +644,17 @@ impl TextViewport {
         let pos = self.position_from_mouse(ev.position);
         self.set_active_line(pos.line, window, cx);
 
+        if self.show_line_numbers && self.is_over_gutter(ev.position.x) {
+            self.line_drag_anchor = Some(pos.line);
+            self.selection =
+                whole_line_selection(pos.line, pos.line, |line| self.line_byte_len(line));
+            self.dragging = true;
+            self.drag_pointer_pos = Some(ev.position);
+            self.start_drag_scroll_task(cx);
+            cx.notify();
+            return;
+        }
+
         if ev.click_count >= 3 {
             let line_len = self
                 .get_cached_line(pos.line)
@@ -634,6 +692,7 @@ impl TextViewport {
 
     fn stop_dragging(&mut self) {
         self.dragging = false;
+        self.line_drag_anchor = None;
         self.drag_pointer_pos = None;
         self.drag_scroll_task = None;
     }
@@ -703,9 +762,7 @@ impl TextViewport {
             pointer.y
         };
         let pos = self.position_from_mouse(Point::new(pointer.x, probe_y));
-        if pos != self.selection.head {
-            self.selection.head = pos;
-            self.active_line = pos.line;
+        if self.extend_selection_to(pos) {
             cx.notify();
         }
     }
@@ -730,9 +787,9 @@ impl TextViewport {
                 .y
                 .clamp(bounds.top() + px(2.0), bounds.bottom() - px(2.0));
             let pos = self.position_from_mouse(Point::new(pointer.x, probe_y));
-            self.selection.head = pos;
-            self.active_line = pos.line;
-            cx.notify();
+            if self.extend_selection_to(pos) {
+                cx.notify();
+            }
         }
         true
     }
@@ -743,14 +800,22 @@ impl TextViewport {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dragging {
+        if self.dragging {
+            if !ev.dragging() {
+                self.stop_dragging();
+            } else {
+                self.update_drag_selection_at(ev.position, cx);
+            }
             return;
         }
-        if !ev.dragging() {
-            self.stop_dragging();
-            return;
+
+        // Reveal the bookmark dot for the line under the pointer's gutter.
+        let hovered = (self.show_line_numbers && self.is_over_gutter(ev.position.x))
+            .then(|| self.position_from_mouse(ev.position).line);
+        if hovered != self.hovered_gutter_line {
+            self.hovered_gutter_line = hovered;
+            cx.notify();
         }
-        self.update_drag_selection_at(ev.position, cx);
     }
 
     fn handle_mouse_up(
@@ -769,6 +834,9 @@ impl TextViewport {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        // The context menu acts on the line under the pointer (bookmark toggle).
+        let pos = self.position_from_mouse(ev.position);
+        self.set_active_line(pos.line, window, cx);
         if self.on_context_menu.is_some() {
             let pos = ev.position;
             let has_selection = !self.selection.is_empty();
@@ -860,6 +928,53 @@ impl TextViewport {
         self.scroll_to_line(last, ScrollStrategy::Bottom, false, Some(window), cx);
     }
 
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        self.toggle_bookmark_at(self.active_line, cx);
+    }
+
+    pub fn toggle_bookmark_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        let clamped = line.min(self.doc.total_lines().saturating_sub(1));
+        self.bookmarks.borrow_mut().toggle(self.doc.path(), clamped);
+        cx.notify();
+    }
+
+    fn act_toggle_bookmark(
+        &mut self,
+        _: &ToggleBookmark,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_bookmark(cx);
+    }
+
+    pub fn next_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let store = self.bookmarks.borrow();
+            store.next(self.doc.path(), self.active_line)
+        };
+        if let Some(line) = target {
+            self.scroll_to_line(line, ScrollStrategy::Center, true, Some(window), cx);
+        }
+    }
+
+    fn act_next_bookmark(&mut self, _: &NextBookmark, window: &mut Window, cx: &mut Context<Self>) {
+        self.next_bookmark(window, cx);
+    }
+
+    pub fn prev_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let store = self.bookmarks.borrow();
+            store.prev(self.doc.path(), self.active_line)
+        };
+        if let Some(line) = target {
+            self.scroll_to_line(line, ScrollStrategy::Center, true, Some(window), cx);
+        }
+    }
+
+    fn act_prev_bookmark(&mut self, _: &PrevBookmark, window: &mut Window, cx: &mut Context<Self>) {
+        self.prev_bookmark(window, cx);
+    }
+
     fn build_line_highlights(
         &self,
         line_idx: usize,
@@ -927,6 +1042,7 @@ impl TextViewport {
 
     fn render_line_row(
         &self,
+        entity: &Entity<TextViewport>,
         line_idx: usize,
         row_h: Pixels,
         gutter_w: Pixels,
@@ -934,11 +1050,14 @@ impl TextViewport {
         colors: &gpui_component::ThemeColor,
         wrapped: bool,
     ) -> gpui::Stateful<gpui::Div> {
+        let s = strings(self.locale);
         let decoded = self.get_cached_line(line_idx);
         let line_text = decoded.map(|d| d.text.clone()).unwrap_or_default();
 
         let is_active = line_idx == self.active_line;
         let is_flashed = self.flash_line.is_some_and(|(fl, _)| fl == line_idx);
+        let is_bookmarked = self.bookmarks.borrow().contains(self.doc.path(), line_idx);
+        let is_hovered = self.hovered_gutter_line == Some(line_idx);
 
         let highlights = if line_text.is_empty() {
             Vec::new()
@@ -955,37 +1074,84 @@ impl TextViewport {
             .when(!wrapped, |d| d.h(row_h).overflow_hidden())
             .when(wrapped, |d| d.min_h(row_h))
             .flex()
-            .items_start()
+            .items_stretch()
             .when(is_flashed, |d| d.bg(flash_bg))
             .when(!is_flashed && is_active, |d| d.bg(active_bg));
 
         if self.show_line_numbers {
+            // The gutter stretches to the whole wrapped row so the line background
+            // never shows through the number column below the first visual line.
             row = row.child(
                 div()
                     .w(gutter_w)
                     .flex_shrink_0()
-                    .pr_3()
-                    .pl_2()
-                    .h(row_h)
-                    .flex()
-                    .items_center()
-                    .justify_end()
                     .bg(colors.background)
+                    .when(self.show_line_numbers, |d| d.cursor(CursorStyle::Arrow))
                     .when(is_active, |d| d.border_l_2().border_color(colors.primary))
                     .border_r_1()
                     .border_color(colors.border.opacity(0.45))
-                    .text_size(px((self.font_size * 0.85).max(11.0)))
-                    .text_color(if is_active {
-                        colors.foreground
-                    } else {
-                        colors.muted_foreground.opacity(0.7)
-                    })
-                    .child(format!("{}", line_idx + 1)),
+                    .child(
+                        div()
+                            .h(row_h)
+                            .w_full()
+                            .pl_2()
+                            .pr_3()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .text_size(px((self.font_size * 0.85).max(11.0)))
+                            .text_color(if is_active {
+                                colors.foreground
+                            } else {
+                                colors.muted_foreground.opacity(0.7)
+                            })
+                            .child({
+                                let tip: SharedString = if is_bookmarked {
+                                    s.bookmark_remove.into()
+                                } else {
+                                    s.bookmark_add.into()
+                                };
+                                let dot_entity = entity.clone();
+                                div()
+                                    .id(("bookmark-dot", line_idx))
+                                    .w(px(14.0))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                                        cx.stop_propagation();
+                                        dot_entity.update(cx, |tv, cx| {
+                                            tv.toggle_bookmark_at(line_idx, cx)
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .rounded_full()
+                                            .when(is_bookmarked, |d| d.bg(colors.danger))
+                                            .when(!is_bookmarked && is_hovered, |d| {
+                                                d.border_1().border_color(
+                                                    colors.muted_foreground.opacity(0.75),
+                                                )
+                                            }),
+                                    )
+                            })
+                            .child(format!("{}", line_idx + 1)),
+                    ),
             );
         }
 
         let prepainted_bounds = Rc::new(Cell::new(None));
         let bounds_writer = Rc::clone(&prepainted_bounds);
+        // `top_0/left_0` are required: an absolute element without insets keeps its
+        // static position, which is one text row below the line it belongs to.
         let bounds_canvas = gpui::canvas(
             move |bounds, _window, _cx| {
                 bounds_writer.set(Some(bounds));
@@ -993,6 +1159,8 @@ impl TextViewport {
             |_, _, _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
 
         let indent_guides = if self.highlighter.is_active() && !wrapped {
@@ -1141,7 +1309,9 @@ impl Render for TextViewport {
                             .highlight_range(&this.doc, start..end, is_dark);
                         if end - start == 1 {
                             return this
-                                .render_line_row(start, row_h, gutter_w, is_dark, &colors, true)
+                                .render_line_row(
+                                    &e_list, start, row_h, gutter_w, is_dark, &colors, true,
+                                )
                                 .into_any_element();
                         }
                         div()
@@ -1150,7 +1320,7 @@ impl Render for TextViewport {
                             .flex_col()
                             .children((start..end).map(|line_idx| {
                                 this.render_line_row(
-                                    line_idx, row_h, gutter_w, is_dark, &colors, true,
+                                    &e_list, line_idx, row_h, gutter_w, is_dark, &colors, true,
                                 )
                             }))
                             .into_any_element()
@@ -1173,7 +1343,7 @@ impl Render for TextViewport {
                         let mut rows = Vec::with_capacity(range.len());
                         for line_idx in range {
                             rows.push(this.render_line_row(
-                                line_idx, row_h, gutter_w, is_dark, &colors, false,
+                                &e_ulist, line_idx, row_h, gutter_w, is_dark, &colors, false,
                             ));
                         }
                         rows
@@ -1216,6 +1386,9 @@ impl Render for TextViewport {
             .on_action(cx.listener(Self::act_page_down))
             .on_action(cx.listener(Self::act_scroll_top))
             .on_action(cx.listener(Self::act_scroll_bottom))
+            .on_action(cx.listener(Self::act_toggle_bookmark))
+            .on_action(cx.listener(Self::act_next_bookmark))
+            .on_action(cx.listener(Self::act_prev_bookmark))
             .child({
                 let is_dragging = self.dragging;
                 let drag_entity = view_entity.clone();
@@ -1293,6 +1466,20 @@ fn byte_col_at_x(text: &str, local_x: f32, char_w: f32) -> usize {
         acc += w;
     }
     text.len()
+}
+
+/// Whole-line selection spanning `anchor` and `current`, covering every touched line
+/// fully in either drag direction.
+fn whole_line_selection(
+    anchor: usize,
+    current: usize,
+    line_len: impl Fn(usize) -> usize,
+) -> TextSelection {
+    let (first, last) = (anchor.min(current), anchor.max(current));
+    TextSelection::new(
+        TextPosition::new(first, 0),
+        TextPosition::new(last, line_len(last)),
+    )
 }
 
 fn rgb_u32_to_hsla(rgb: u32) -> Hsla {
@@ -1414,9 +1601,9 @@ fn merge_line_highlights(
 mod tests {
     use super::{
         TextViewport, WRAP_LIST_MAX_LINES, WRAP_MAX_CHUNK_LINES, compute_wrap_chunk_size,
-        merge_line_highlights,
+        merge_line_highlights, whole_line_selection,
     };
-    use crate::engine::LineSpan;
+    use crate::engine::{LineSpan, TextPosition, TextSelection};
     use gpui::{Hsla, Rgba};
 
     #[test]
@@ -1441,6 +1628,20 @@ mod tests {
         let chunk = compute_wrap_chunk_size(millions);
         assert!(chunk >= 2);
         assert!(chunk <= WRAP_MAX_CHUNK_LINES);
+    }
+
+    #[test]
+    fn gutter_drag_selects_every_touched_line_in_both_directions() {
+        let lens = |line: usize| [3usize, 0, 5][line];
+        let down = whole_line_selection(0, 2, lens);
+        assert_eq!(
+            down,
+            TextSelection::new(TextPosition::new(0, 0), TextPosition::new(2, 5))
+        );
+        assert_eq!(down.line_selection(0, 3), Some(0..3));
+        assert_eq!(down.line_selection(2, 5), Some(0..5));
+        assert_eq!(whole_line_selection(2, 0, lens), down);
+        assert_eq!(whole_line_selection(1, 1, lens).line_selection(1, 0), None);
     }
 
     #[test]

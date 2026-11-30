@@ -28,9 +28,10 @@ use gpui_component::{Icon, IconName as ComponentIcon};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::actions::*;
+use crate::bookmarks::{BookmarkStore, SharedBookmarks};
 use crate::config::{
     AppConfig, ConfigStore, DEFAULT_FONT_SIZE, DefaultMdMode, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    SessionTabState, WindowGeometry,
+    SessionTabState, ThemePreference, WindowGeometry,
 };
 use crate::engine::{Document, TextEncoding, ViewportHighlighter};
 use crate::i18n::strings;
@@ -525,7 +526,8 @@ impl GmtextApp {
                 }
                 let prefs = this.current_viewer_prefs();
                 for (doc, item) in loaded {
-                    let session = cx.new(|cx| TabSession::new(doc, prefs, window, cx));
+                    let session = cx
+                        .new(|cx| TabSession::new(doc, prefs, this.bookmarks.clone(), window, cx));
                     let mode = item.view_mode.map(|m| match m {
                         DefaultMdMode::Source => MarkdownViewMode::Source,
                         DefaultMdMode::Preview => MarkdownViewMode::Preview,
@@ -621,7 +623,9 @@ impl GmtextApp {
                 match res {
                     Ok(doc) => {
                         let prefs = this.current_viewer_prefs();
-                        let session = cx.new(|cx| TabSession::new(doc, prefs, window, cx));
+                        let session = cx.new(|cx| {
+                            TabSession::new(doc, prefs, this.bookmarks.clone(), window, cx)
+                        });
                         if let Some(fragment) = fragment_bg.clone() {
                             session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
                         }
@@ -1018,6 +1022,9 @@ impl GmtextApp {
                 PaletteCommand::ModeSource => self.set_active_mode(MarkdownViewMode::Source, cx),
                 PaletteCommand::ModePreview => self.set_active_mode(MarkdownViewMode::Preview, cx),
                 PaletteCommand::ModeSplit => self.set_active_mode(MarkdownViewMode::Split, cx),
+                PaletteCommand::ToggleBookmark => {
+                    self.act_toggle_bookmark(&ToggleBookmark, window, cx)
+                }
                 PaletteCommand::CycleTheme => self.act_cycle_theme(&CycleTheme, window, cx),
                 PaletteCommand::CycleLocale => self.act_cycle_locale(&CycleLocale, window, cx),
                 PaletteCommand::ReloadFile => self.act_reload(&ReloadFile, window, cx),
@@ -1248,6 +1255,37 @@ impl GmtextApp {
     fn set_active_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_session().cloned() {
             tab.update(cx, |sess, cx| sess.set_view_mode(mode, cx));
+        }
+    }
+
+    fn set_active_table_mode(&mut self, table: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.set_table_visible(table, cx));
+        }
+        cx.notify();
+    }
+
+    fn act_toggle_bookmark(
+        &mut self,
+        _: &ToggleBookmark,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.toggle_bookmark(cx));
+        }
+        cx.notify();
+    }
+
+    fn act_next_bookmark(&mut self, _: &NextBookmark, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.next_bookmark(window, cx));
+        }
+    }
+
+    fn act_prev_bookmark(&mut self, _: &PrevBookmark, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.prev_bookmark(window, cx));
         }
     }
 
@@ -1921,7 +1959,12 @@ impl Render for GmtextApp {
             window.set_window_title(&desired_title);
         }
 
-        let header_bar = self.render_header_bar(active_meta.map(|m| (m.0, m.10)), window, cx);
+        let header_bar = self.render_header_bar(
+            active_meta.map(|m| (m.0, m.10)),
+            active_meta.map(|m| (m.12, m.13, m.14)),
+            window,
+            cx,
+        );
 
         // --- Main Content ---
         let main_content = if let Some(tab) = self.active_session() {
@@ -2243,6 +2286,9 @@ impl Render for GmtextApp {
             .on_action(cx.listener(Self::act_cycle_theme))
             .on_action(cx.listener(Self::act_cycle_locale))
             .on_action(cx.listener(Self::act_reload))
+            .on_action(cx.listener(Self::act_toggle_bookmark))
+            .on_action(cx.listener(Self::act_next_bookmark))
+            .on_action(cx.listener(Self::act_prev_bookmark))
             .child(header_bar)
             .child(
                 div()
