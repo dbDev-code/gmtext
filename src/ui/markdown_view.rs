@@ -739,6 +739,56 @@ fn render_block(
             .child(render_spans(&format!("{id_prefix}-p"), spans, ctx))
             .into_any_element(),
 
+        MdBlock::Frontmatter { entries, raw, .. } => {
+            if entries.is_empty() {
+                // Nested frontmatter falls back to the existing code-block view (and copy button).
+                let code = MdBlock::CodeBlock {
+                    lang: Some("yaml".to_string()),
+                    code: raw.clone(),
+                    source_lines: 0..0,
+                };
+                return render_block(id_prefix, top_block_ix, &code, ctx);
+            }
+            div()
+                .w_full()
+                .my_2()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(ctx.colors.border.opacity(0.7))
+                .bg(ctx
+                    .colors
+                    .muted
+                    .opacity(if ctx.is_dark { 0.32 } else { 0.42 }))
+                .px_4()
+                .py_3()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .children(entries.iter().map(|(key, value)| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .text_size(px((ctx.base_fs - 1.0).max(12.0)))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .min_w(px(120.0))
+                                .text_color(ctx.colors.muted_foreground)
+                                .child(key.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(ctx.colors.foreground)
+                                .child(value.clone()),
+                        )
+                }))
+                .into_any_element()
+        }
+
         MdBlock::CodeBlock { lang, code, .. } => {
             let block_key = top_block_ix.unwrap_or_else(|| stable_hash_str(id_prefix));
             let is_copied = ctx.copied_block == Some(block_key);

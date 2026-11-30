@@ -72,6 +72,12 @@ pub enum MdBlock {
         spans: Vec<MdSpan>,
         source_lines: Range<usize>,
     },
+    /// Leading YAML frontmatter, shown as properties (or raw YAML when nested).
+    Frontmatter {
+        entries: Vec<(String, String)>,
+        raw: String,
+        source_lines: Range<usize>,
+    },
     CodeBlock {
         lang: Option<String>,
         code: String,
@@ -114,6 +120,7 @@ impl MdBlock {
         match self {
             MdBlock::Heading { source_lines, .. }
             | MdBlock::Paragraph { source_lines, .. }
+            | MdBlock::Frontmatter { source_lines, .. }
             | MdBlock::CodeBlock { source_lines, .. }
             | MdBlock::MathBlock { source_lines, .. }
             | MdBlock::BlockQuote { source_lines, .. }
@@ -170,6 +177,18 @@ fn append_block_text(out: &mut String, block: &MdBlock, max_bytes: usize) -> boo
             append_spans(out, spans, max_bytes)
         }
         MdBlock::CodeBlock { code, .. } => push_capped(out, code, max_bytes),
+        MdBlock::Frontmatter { entries, raw, .. } => {
+            if entries.is_empty() {
+                push_capped(out, raw, max_bytes)
+            } else {
+                entries.iter().all(|(key, value)| {
+                    push_capped(out, key, max_bytes)
+                        && push_capped(out, ": ", max_bytes)
+                        && push_capped(out, value, max_bytes)
+                        && push_capped(out, "\n", max_bytes)
+                })
+            }
+        }
         MdBlock::MathBlock { tex, .. } => push_capped(out, tex, max_bytes),
         MdBlock::BlockQuote { blocks, .. } => {
             for child in blocks {

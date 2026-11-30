@@ -22,6 +22,11 @@ const MAX_MARKDOWN_DEPTH: usize = 32;
 pub fn parse_markdown(text: &str, base_dir: Option<&Path>) -> MarkdownDoc {
     let expanded = expand_wiki_embeds(text);
     let text = expanded.as_ref();
+    let frontmatter = detect_frontmatter(text);
+    let parse_text = match &frontmatter {
+        Some(fm) => Cow::Owned(mask_frontmatter(text, fm.end)),
+        None => Cow::Borrowed(text),
+    };
     let line_starts = build_line_starts(text);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -31,7 +36,7 @@ pub fn parse_markdown(text: &str, base_dir: Option<&Path>) -> MarkdownDoc {
         | Options::ENABLE_MATH
         | Options::ENABLE_GFM;
 
-    let mut parser = Parser::new_ext(text, options).into_offset_iter();
+    let mut parser = Parser::new_ext(parse_text.as_ref(), options).into_offset_iter();
     let mut blocks = Vec::new();
     let mut toc = Vec::new();
     let mut extra_blocks = Vec::new();
@@ -55,7 +60,136 @@ pub fn parse_markdown(text: &str, base_dir: Option<&Path>) -> MarkdownDoc {
         }
     }
 
+    if let Some(fm) = frontmatter
+        && !fm.yaml.trim().is_empty()
+    {
+        for item in &mut toc {
+            item.block_idx += 1;
+        }
+        blocks.insert(
+            0,
+            MdBlock::Frontmatter {
+                entries: frontmatter_entries(fm.yaml).unwrap_or_default(),
+                raw: fm.yaml.trim().to_string(),
+                source_lines: 0..fm.lines,
+            },
+        );
+    }
+
     MarkdownDoc { blocks, toc }
+}
+
+/// Frontmatter is only read at the very start of a document and up to this size, so a
+/// stray `---` later in a file can never hide the document behind a property panel.
+const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
+
+struct Frontmatter<'a> {
+    yaml: &'a str,
+    /// Byte index just past the closing fence line.
+    end: usize,
+    /// Source lines occupied by the fences and their content.
+    lines: usize,
+}
+
+fn detect_frontmatter(text: &str) -> Option<Frontmatter<'_>> {
+    let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let body = &text[bom..];
+    let open_end = body.find('\n')?;
+    if body[..open_end].trim_end_matches('\r') != "---" {
+        return None;
+    }
+    let mut line_start = open_end + 1;
+    while line_start <= body.len() {
+        if line_start - open_end > MAX_FRONTMATTER_BYTES {
+            return None;
+        }
+        let line_end = body[line_start..]
+            .find('\n')
+            .map_or(body.len(), |i| line_start + i);
+        let line = body[line_start..line_end].trim_end_matches('\r');
+        if line == "---" || line == "..." {
+            let yaml = &text[bom + open_end + 1..bom + line_start];
+            if !looks_like_yaml(yaml) {
+                return None;
+            }
+            let end = bom
+                + if line_end < body.len() {
+                    line_end + 1
+                } else {
+                    line_end
+                };
+            let lines = text[..end].bytes().filter(|b| *b == b'\n').count()
+                + usize::from(!text[..end].ends_with('\n'));
+            return Some(Frontmatter { yaml, end, lines });
+        }
+        if line_end >= body.len() {
+            return None;
+        }
+        line_start = line_end + 1;
+    }
+    None
+}
+
+/// Top-level `key: value` lines only; nested YAML is still accepted for the raw fallback.
+fn looks_like_yaml(yaml: &str) -> bool {
+    let mut keys = 0;
+    for line in yaml.lines() {
+        let line = line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with([' ', '\t']) || trimmed.starts_with('-') {
+            continue;
+        }
+        let Some((key, _)) = line.split_once(':') else {
+            return false;
+        };
+        let key = key.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            return false;
+        }
+        keys += 1;
+    }
+    keys > 0
+}
+
+/// Blanks the frontmatter bytes while keeping every byte offset and line break intact, so
+/// pulldown-cmark sees empty lines and all remaining source line numbers stay exact.
+fn mask_frontmatter(text: &str, end: usize) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    for byte in &mut bytes[..end] {
+        if *byte != b'\n' {
+            *byte = b' ';
+        }
+    }
+    String::from_utf8(bytes).expect("frontmatter mask keeps the text ASCII")
+}
+
+/// Simple top-level entries, or `None` for nested lists/maps and block scalars.
+fn frontmatter_entries(yaml: &str) -> Option<Vec<(String, String)>> {
+    let mut entries = Vec::new();
+    for line in yaml.lines() {
+        let line = line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with([' ', '\t', '-']) {
+            return None;
+        }
+        let (key, value) = line.split_once(':')?;
+        let key = key.trim();
+        if key.is_empty() || key.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let value = value.trim();
+        if value.starts_with(['|', '>']) {
+            return None;
+        }
+        entries.push((key.to_string(), value.to_string()));
+    }
+    Some(entries)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1119,6 +1253,62 @@ fn hi() {}
             other => panic!("expected Image block, got {:?}", other),
         }
         assert!(matches!(doc.blocks[8], MdBlock::ThematicBreak { .. }));
+    }
+
+    #[test]
+    fn frontmatter_becomes_a_property_block_and_keeps_line_numbers() {
+        let md = "---\ntitle: Demo\ntags: [a, b]\n---\n# Heading\n\nBody\n";
+        let doc = parse_markdown(md, None);
+
+        match &doc.blocks[0] {
+            MdBlock::Frontmatter {
+                entries,
+                source_lines,
+                ..
+            } => {
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0], ("title".to_string(), "Demo".to_string()));
+                assert_eq!(source_lines.clone(), 0usize..4);
+            }
+            other => panic!("expected frontmatter block, got {other:?}"),
+        }
+        match &doc.blocks[1] {
+            MdBlock::Heading {
+                level,
+                source_lines,
+                ..
+            } => {
+                assert_eq!(*level, 1);
+                assert_eq!(source_lines.clone(), 4usize..5);
+            }
+            other => panic!("expected heading after frontmatter, got {other:?}"),
+        }
+        assert_eq!(doc.toc.len(), 1);
+        assert_eq!(doc.toc[0].block_idx, 1);
+        assert_eq!(doc.toc[0].source_line, 4);
+
+        let crlf = parse_markdown("---\r\ntitle: X\r\n---\r\n# H\r\n", None);
+        assert!(matches!(crlf.blocks[0], MdBlock::Frontmatter { .. }));
+        assert!(matches!(crlf.blocks[1], MdBlock::Heading { level: 1, .. }));
+    }
+
+    #[test]
+    fn nested_frontmatter_falls_back_to_raw_yaml() {
+        let md = "---\ntitle: Demo\nauthors:\n  - Ada\n---\n# H\n";
+        let doc = parse_markdown(md, None);
+        match &doc.blocks[0] {
+            MdBlock::Frontmatter { entries, raw, .. } => {
+                assert!(entries.is_empty());
+                assert!(raw.contains("authors:"));
+            }
+            other => panic!("expected frontmatter block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leading_rule_without_yaml_is_not_frontmatter() {
+        let doc = parse_markdown("---\nNot metadata\n---\n", None);
+        assert!(matches!(doc.blocks[0], MdBlock::ThematicBreak { .. }));
     }
 
     #[test]
