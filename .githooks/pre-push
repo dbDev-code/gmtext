@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ "$(git config --get core.autocrlf)" = "true" ]; then
+  cargo fmt --all -- --check --config newline_style=Windows
+else
+  cargo fmt --all -- --check
+fi
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked

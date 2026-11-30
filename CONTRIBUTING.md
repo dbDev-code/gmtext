@@ -28,6 +28,19 @@ cargo test --release --test huge_file_bench -- --ignored --nocapture
 cargo build --release
 ```
 
+## Git Hooks
+
+Enable the repository hooks once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+- `pre-commit` checks whitespace, runs `cargo fmt` when Rust files are staged, and checks README/CHANGELOG/docs consistency when documentation changes.
+- `pre-push` runs `cargo fmt`, `cargo clippy`, and `cargo test`.
+
+CI still owns the full Windows/Linux/macOS matrix.
+
 ## Versioning
 
 Gmtext uses [semantic versions](https://semver.org/spec/v2.0.0.html). This follows the lightweight half of what [dbx](https://github.com/t8y2/dbx) does for its app: one version number, and git tags named `vX.Y.Z`.
