@@ -307,15 +307,6 @@ fn render_nav_item(
         .flex()
         .items_center()
         .gap_2p5()
-        .when(active, |d| {
-            d.child(
-                div()
-                    .w(px(3.0))
-                    .h(px(14.0))
-                    .rounded_full()
-                    .bg(colors.primary),
-            )
-        })
         .child(
             div()
                 .flex_shrink_0()
