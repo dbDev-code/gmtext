@@ -1040,6 +1040,7 @@ impl TextViewport {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_line_row(
         &self,
         entity: &Entity<TextViewport>,
