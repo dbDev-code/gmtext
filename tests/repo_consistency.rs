@@ -103,6 +103,7 @@ fn relative_markdown_links_resolve() {
         "README.es.md",
         "CHANGELOG.md",
         "CONTRIBUTING.md",
+        "AGENTS.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
     ] {
         files.push(root.join(name));
