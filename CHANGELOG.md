@@ -5,15 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] - 2026-11-30
 
 ### Added
 - Lines longer than 16 KB are split on UTF-8 character boundaries into scrollable virtual lines. The full line stays readable by scrolling; content is no longer truncated.
-
-### Changed
-- New installations default to word wrap on. An existing config that sets `word_wrap` to false stays off and is not rewritten. Toggle wrap with Alt+Z or the status bar. Settings → Word Wrap follows the same value, updates immediately, and is saved with the rest of the config.
-
-## [0.1.2] - 2026-11-28
 
 ### Fixed
 - Markdown preview no longer hands corrupt, empty, or oversized local images to GPUI. A 0×0 decode panics image layout, and a bitmap past the GPU limit can abort the process; those files now show a placeholder instead.
@@ -26,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preview `Ctrl+A` / `Cmd+A` selects the preview text. macOS Command shortcuts are registered alongside Ctrl.
 
 ### Changed
+- New installations default to word wrap on. An existing config that sets `word_wrap` to false stays off and is not rewritten. Toggle wrap with Alt+Z or the status bar. Settings → Word Wrap follows the same value, updates immediately, and is saved with the rest of the config.
+- The default file opener setting is now a grouped list that shows the current handler for each text and configuration format.
+- Settings navigation no longer shifts icons or labels when switching sections.
 - The package version in `Cargo.toml` now matches the newest changelog section. `0.1.1` was already documented while the manifest still said `0.1.0`.
 
 ## [0.1.1] - 2026-11-28
