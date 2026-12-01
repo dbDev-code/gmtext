@@ -79,7 +79,7 @@ pub(super) fn render(
             }),
     );
 
-    let mut session_rows = vec![
+    let session_rows = vec![
         card_switch_row(
             "set-restore-session",
             Some(LucideIcon::FileClock),
@@ -112,21 +112,20 @@ pub(super) fn render(
             &spec,
             sidebar_width_control,
         ),
+        #[cfg(target_os = "windows")]
+        card_switch_row(
+            "set-close-to-tray",
+            Some(LucideIcon::SlidersHorizontal),
+            s.settings_close_to_tray,
+            s.settings_close_to_tray_desc,
+            state.config.close_to_tray,
+            &colors,
+            &spec,
+            cx.listener(|this, checked: &bool, _, cx| {
+                this.commit(cx, |cfg| cfg.close_to_tray = *checked);
+            }),
+        ),
     ];
-
-    #[cfg(target_os = "windows")]
-    session_rows.push(card_switch_row(
-        "set-close-to-tray",
-        Some(LucideIcon::SlidersHorizontal),
-        s.settings_close_to_tray,
-        s.settings_close_to_tray_desc,
-        state.config.close_to_tray,
-        &colors,
-        &spec,
-        cx.listener(|this, checked: &bool, _, cx| {
-            this.commit(cx, |cfg| cfg.close_to_tray = *checked);
-        }),
-    ));
 
     let mut content = div()
         .flex()

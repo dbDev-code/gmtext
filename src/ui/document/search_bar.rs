@@ -53,6 +53,12 @@ impl Focusable for SearchBar {
     }
 }
 
+impl Drop for SearchBar {
+    fn drop(&mut self) {
+        self.job.cancel();
+    }
+}
+
 impl SearchBar {
     pub fn new(
         doc: Arc<Document>,
