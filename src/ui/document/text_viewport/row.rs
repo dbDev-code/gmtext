@@ -191,20 +191,8 @@ impl TextViewport {
             );
         }
 
-        let prepainted_bounds = Rc::new(Cell::new(None));
-        let bounds_writer = Rc::clone(&prepainted_bounds);
-        // `top_0/left_0` are required: an absolute element without insets keeps its
-        // static position, which is one text row below the line it belongs to.
-        let bounds_canvas = gpui::canvas(
-            move |bounds, _window, _cx| {
-                bounds_writer.set(Some(bounds));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        const WRAP_SUBCHUNK_TARGET_BYTES: usize = 1024;
+        const WRAP_SUBCHUNK_THRESHOLD_BYTES: usize = 2048;
 
         let indent_guides = if self.highlighter.is_active() && !wrapped {
             leading_indent_columns(&line_text) / 4
@@ -215,21 +203,6 @@ impl TextViewport {
         let guide_color = colors.border.opacity(0.42);
 
         let text_len = line_text.len();
-        let (text_layout, text_child) = if line_text.is_empty() {
-            (None, div().h(row_h).into_any_element())
-        } else {
-            let styled = StyledText::new(SharedString::from(line_text)).with_highlights(highlights);
-            let layout = styled.layout().clone();
-            (Some(layout), styled.into_any_element())
-        };
-
-        self.rendered_rows.borrow_mut().push(RenderedLineLayout {
-            line_idx,
-            text_len,
-            text_layout,
-            prepainted_bounds,
-        });
-
         let mut text_el = div()
             .relative()
             .flex_1()
@@ -237,9 +210,90 @@ impl TextViewport {
             .when(!wrapped, |d| d.flex_shrink_0().whitespace_nowrap())
             .pl_3()
             .pr_6()
-            .line_height(row_h)
-            .child(text_child)
-            .child(bounds_canvas);
+            .line_height(row_h);
+
+        if line_text.is_empty() {
+            let prepainted_bounds = Rc::new(Cell::new(None));
+            let bounds_writer = Rc::clone(&prepainted_bounds);
+            self.rendered_rows.borrow_mut().push(RenderedLineLayout {
+                line_idx,
+                byte_offset: 0,
+                text_len: 0,
+                text_layout: None,
+                prepainted_bounds,
+            });
+            text_el = text_el.child(div().h(row_h)).child(
+                gpui::canvas(
+                    move |bounds, _window, _cx| bounds_writer.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        } else if wrapped && text_len > WRAP_SUBCHUNK_THRESHOLD_BYTES {
+            let chunks = split_wrap_subchunks(&line_text, WRAP_SUBCHUNK_TARGET_BYTES);
+            let mut chunk_els = Vec::with_capacity(chunks.len());
+            for chunk in chunks {
+                let chunk_str = line_text[chunk.clone()].to_string();
+                let chunk_hl = slice_highlights_for_chunk(&highlights, chunk.clone());
+                let styled =
+                    StyledText::new(SharedString::from(chunk_str)).with_highlights(chunk_hl);
+                let layout = styled.layout().clone();
+                let prepainted_bounds = Rc::new(Cell::new(None));
+                let bounds_writer = Rc::clone(&prepainted_bounds);
+                self.rendered_rows.borrow_mut().push(RenderedLineLayout {
+                    line_idx,
+                    byte_offset: chunk.start,
+                    text_len: chunk.len(),
+                    text_layout: Some(layout),
+                    prepainted_bounds,
+                });
+                chunk_els.push(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(styled)
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _window, _cx| bounds_writer.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                        .into_any_element(),
+                );
+            }
+            text_el = text_el.child(div().w_full().flex().flex_col().children(chunk_els));
+        } else {
+            let prepainted_bounds = Rc::new(Cell::new(None));
+            let bounds_writer = Rc::clone(&prepainted_bounds);
+            let styled = StyledText::new(SharedString::from(line_text)).with_highlights(highlights);
+            let layout = styled.layout().clone();
+            self.rendered_rows.borrow_mut().push(RenderedLineLayout {
+                line_idx,
+                byte_offset: 0,
+                text_len,
+                text_layout: Some(layout),
+                prepainted_bounds,
+            });
+            text_el = text_el.child(styled).child(
+                // `top_0/left_0` are required: an absolute element without insets keeps its
+                // static position, which is one text row below the line it belongs to.
+                gpui::canvas(
+                    move |bounds, _window, _cx| bounds_writer.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        }
 
         for g in 0..indent_guides.min(12) {
             let x = px(12.0 + (g as f32) * guide_step_px);
@@ -418,4 +472,87 @@ pub(super) fn merge_line_highlights(
         }
     }
     out
+}
+
+pub(super) fn split_wrap_subchunks(text: &str, max_bytes: usize) -> Vec<Range<usize>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let step = max_bytes.max(64);
+    let mut chunks = Vec::with_capacity(text.len().div_ceil(step));
+    let mut start = 0usize;
+    while start < text.len() {
+        let target = start.saturating_add(step).min(text.len());
+        let mut end = floor_char_boundary(text, target);
+        if end <= start {
+            end = text[start..]
+                .chars()
+                .next()
+                .map(|c| start + c.len_utf8())
+                .unwrap_or(text.len());
+        }
+        chunks.push(start..end);
+        start = end;
+    }
+    chunks
+}
+
+pub(super) fn slice_highlights_for_chunk(
+    highlights: &[(Range<usize>, HighlightStyle)],
+    chunk: Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    for (r, style) in highlights {
+        if r.end <= chunk.start {
+            continue;
+        }
+        if r.start >= chunk.end {
+            break;
+        }
+        let s = r.start.max(chunk.start) - chunk.start;
+        let e = r.end.min(chunk.end) - chunk.start;
+        if s < e {
+            out.push((s..e, *style));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_wrap_subchunks_preserves_utf8_boundaries_and_concatenates_cleanly() {
+        let mut sample = String::new();
+        for i in 0..400 {
+            sample.push_str(&format!("{{\"id\":{i},\"label\":\"中文分段测试\"}},"));
+        }
+        let chunks = split_wrap_subchunks(&sample, 1024);
+        assert!(chunks.len() > 2);
+        let mut rebuilt = String::new();
+        for (ix, r) in chunks.iter().enumerate() {
+            assert!(sample.is_char_boundary(r.start));
+            assert!(sample.is_char_boundary(r.end));
+            assert!(r.len() <= 1024 || sample[r.clone()].chars().count() == 1);
+            if ix > 0 {
+                assert_eq!(r.start, chunks[ix - 1].end);
+            }
+            rebuilt.push_str(&sample[r.clone()]);
+        }
+        assert_eq!(rebuilt, sample);
+    }
+
+    #[test]
+    fn slice_highlights_for_chunk_clips_and_shifts_ranges() {
+        let style = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        let highlights = vec![(0..4, style), (8..20, style), (24..30, style)];
+        let sliced = slice_highlights_for_chunk(&highlights, 10..26);
+        assert_eq!(sliced.len(), 2);
+        assert_eq!(sliced[0].0, 0..10);
+        assert_eq!(sliced[1].0, 14..16);
+    }
 }

@@ -102,10 +102,11 @@ impl TextViewport {
         let idx = match layout.index_for_position(pos) {
             Ok(i) | Err(i) => i,
         };
+        let abs = row.byte_offset.saturating_add(idx.min(row.text_len));
         let clamped = if let Some(line) = self.get_cached_line(row.line_idx) {
-            floor_char_boundary(&line.text, idx.min(line.text.len()))
+            floor_char_boundary(&line.text, abs.min(line.text.len()))
         } else {
-            idx.min(row.text_len)
+            abs
         };
         TextPosition::new(row.line_idx, clamped)
     }

@@ -24,6 +24,8 @@ use crate::engine::document::Document;
 const LINE_CACHE_CAP: usize = 2048;
 const WARMUP_LOOKBACK_LINES: usize = 8;
 
+static EMPTY_SPANS: LazyLock<Arc<Vec<LineSpan>>> = LazyLock::new(|| Arc::new(Vec::new()));
+
 /// Lightweight syntax span decoupled from GPUI types for easy unit testing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineSpan {
@@ -195,6 +197,16 @@ impl ViewportHighlighter {
         !matches!(self.mode, HighlightMode::PlainText)
     }
 
+    /// Returns whether `line_idx` already has a cached span slice (always `true` for `PlainText`).
+    pub fn is_cached(&self, line_idx: usize, is_dark: bool) -> bool {
+        match self.mode {
+            HighlightMode::PlainText => true,
+            HighlightMode::Log | HighlightMode::Syntect(_) => {
+                self.cache.lock().contains(&(line_idx, is_dark))
+            }
+        }
+    }
+
     /// Highlights `line_idx` (`line_text`) on demand, caching the result in an LRU cache.
     pub fn highlight_line(
         &self,
@@ -204,11 +216,11 @@ impl ViewportHighlighter {
         is_dark: bool,
     ) -> Arc<Vec<LineSpan>> {
         if line_text.is_empty() || line_text.len() > 8 * 1024 {
-            return Arc::new(Vec::new());
+            return Arc::clone(&EMPTY_SPANS);
         }
 
         let syntax = match self.mode {
-            HighlightMode::PlainText => return Arc::new(Vec::new()),
+            HighlightMode::PlainText => return Arc::clone(&EMPTY_SPANS),
             HighlightMode::Log => {
                 if let Some(cached) = self.cache.lock().get(&(line_idx, is_dark)) {
                     return Arc::clone(cached);
@@ -274,13 +286,13 @@ impl ViewportHighlighter {
                 }
                 let mut computed = Vec::with_capacity(missing.len());
                 for line_idx in missing {
-                    if let Some(line) = doc.read_line(line_idx)
-                        && !line.text.is_empty()
-                        && line.text.len() <= 8 * 1024
-                    {
-                        computed
-                            .push((line_idx, Arc::new(highlight_log_line(&line.text, is_dark))));
-                    }
+                    let spans = match doc.read_line(line_idx) {
+                        Some(line) if !line.text.is_empty() && line.text.len() <= 8 * 1024 => {
+                            Arc::new(highlight_log_line(&line.text, is_dark))
+                        }
+                        _ => Arc::clone(&EMPTY_SPANS),
+                    };
+                    computed.push((line_idx, spans));
                 }
                 let mut guard = self.cache.lock();
                 for (line_idx, spans) in computed {
@@ -288,12 +300,23 @@ impl ViewportHighlighter {
                 }
             }
             HighlightMode::Syntect(syntax) => {
-                {
+                let (first_missing, last_missing) = {
                     let guard = self.cache.lock();
-                    if (range.clone()).all(|ix| guard.contains(&(ix, is_dark))) {
-                        return;
+                    let mut first = None;
+                    let mut last = 0usize;
+                    for ix in range {
+                        if !guard.contains(&(ix, is_dark)) {
+                            if first.is_none() {
+                                first = Some(ix);
+                            }
+                            last = ix;
+                        }
                     }
-                }
+                    let Some(first_ix) = first else {
+                        return;
+                    };
+                    (first_ix, last)
+                };
 
                 let assets = &*SYNTAX_ASSETS;
                 let theme = if is_dark {
@@ -303,8 +326,8 @@ impl ViewportHighlighter {
                 };
                 let mut hl = HighlightLines::new(syntax, theme);
 
-                let warmup_start = range.start.saturating_sub(WARMUP_LOOKBACK_LINES);
-                for prev_idx in warmup_start..range.start {
+                let warmup_start = first_missing.saturating_sub(WARMUP_LOOKBACK_LINES);
+                for prev_idx in warmup_start..first_missing {
                     if let Some(prev) = doc.read_line(prev_idx)
                         && prev.text.len() <= 8 * 1024
                     {
@@ -313,19 +336,18 @@ impl ViewportHighlighter {
                 }
 
                 let mut computed: Vec<(usize, Arc<Vec<LineSpan>>)> =
-                    Vec::with_capacity(range.len());
-                for line_idx in range {
-                    let Some(line) = doc.read_line(line_idx) else {
-                        continue;
+                    Vec::with_capacity(last_missing - first_missing + 1);
+                for line_idx in first_missing..=last_missing {
+                    let spans = match doc.read_line(line_idx) {
+                        Some(line) if !line.text.is_empty() && line.text.len() <= 8 * 1024 => {
+                            match hl.highlight_line(&line.text, &assets.syntaxes) {
+                                Ok(ranges) => Arc::new(convert_styles(&line.text, &ranges)),
+                                Err(_) => Arc::clone(&EMPTY_SPANS),
+                            }
+                        }
+                        _ => Arc::clone(&EMPTY_SPANS),
                     };
-                    if line.text.is_empty() || line.text.len() > 8 * 1024 {
-                        continue;
-                    }
-                    let spans = match hl.highlight_line(&line.text, &assets.syntaxes) {
-                        Ok(ranges) => convert_styles(&line.text, &ranges),
-                        Err(_) => Vec::new(),
-                    };
-                    computed.push((line_idx, Arc::new(spans)));
+                    computed.push((line_idx, spans));
                 }
 
                 let mut guard = self.cache.lock();
@@ -709,5 +731,32 @@ mod tests {
 
         let plain_hl = ViewportHighlighter::with_language_name("Plain Text");
         assert!(!plain_hl.is_active());
+    }
+
+    #[test]
+    fn highlight_range_caches_blank_and_oversized_lines() {
+        let mut long_line = "a".repeat(9000);
+        long_line.push('\n');
+        let content = format!("# Title\n\n{long_line}end\n");
+
+        let md_doc = Document::from_bytes("notes.md", content.as_bytes().to_vec());
+        let md_hl = ViewportHighlighter::for_document(&md_doc);
+        md_hl.highlight_range(&md_doc, 0..md_doc.total_lines(), true);
+        for ix in 0..md_doc.total_lines() {
+            assert!(
+                md_hl.is_cached(ix, true),
+                "syntax line {ix} should be cached even when blank or oversized"
+            );
+        }
+
+        let log_doc = Document::from_bytes("app.log", content.into_bytes());
+        let log_hl = ViewportHighlighter::for_document(&log_doc);
+        log_hl.highlight_range(&log_doc, 0..log_doc.total_lines(), false);
+        for ix in 0..log_doc.total_lines() {
+            assert!(
+                log_hl.is_cached(ix, false),
+                "log line {ix} should be cached even when blank or oversized"
+            );
+        }
     }
 }

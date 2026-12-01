@@ -79,6 +79,7 @@ type SearchLineCache = RefCell<LruCache<(u64, usize), Arc<Vec<Range<usize>>>>>;
 #[derive(Clone)]
 struct RenderedLineLayout {
     line_idx: usize,
+    byte_offset: usize,
     text_len: usize,
     text_layout: Option<TextLayout>,
     prepainted_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,

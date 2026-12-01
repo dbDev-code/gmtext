@@ -74,8 +74,13 @@ impl Render for TextViewport {
                         if start >= end {
                             return div().into_any_element();
                         }
-                        this.highlighter
-                            .highlight_range(&this.doc, start..end, is_dark);
+                        if (start..end).any(|ix| !this.highlighter.is_cached(ix, is_dark)) {
+                            // Prefetch up to 64 lines in one `HighlightLines` pass so adjacent
+                            // wrapped rows hit the cache instead of running per-line lookback.
+                            let batch_end = end.max((start + 64).min(total_lines));
+                            this.highlighter
+                                .highlight_range(&this.doc, start..batch_end, is_dark);
+                        }
                         if end - start == 1 {
                             return this
                                 .render_line_row(
