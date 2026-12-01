@@ -24,7 +24,7 @@ impl MarkdownView {
         }
     }
 
-    pub(super) fn hit_test_text(&self, pos: Point<Pixels>) -> Option<(String, usize, String)> {
+    fn hit_test_text(&self, pos: Point<Pixels>) -> Option<(String, usize, String)> {
         let texts = self.rendered_texts.borrow();
         for item in texts.iter() {
             let Some(bounds) = item.prepainted_bounds.get() else {
