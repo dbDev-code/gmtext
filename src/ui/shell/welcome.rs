@@ -16,7 +16,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, strings};
-use crate::ui::file_icons::file_icon_and_color;
+use crate::ui::common::file_icons::file_icon_and_color;
 
 /// Display entry for a recent file with cached size and last-opened/modified timestamp.
 #[derive(Debug, Clone, PartialEq, Eq)]

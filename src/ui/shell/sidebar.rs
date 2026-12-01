@@ -21,7 +21,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, strings};
 use crate::markdown::TocItem;
-use crate::ui::file_icons::file_icon_and_color;
+use crate::ui::common::file_icons::file_icon_and_color;
 
 const PLACEHOLDER_PREFIX: &str = "__placeholder__:";
 
@@ -33,7 +33,7 @@ pub enum SidebarTab {
     Outline,
 }
 
-/// Events emitted by [`Sidebar`] to [`super::GmtextApp`].
+/// Events emitted by [`Sidebar`] to [`super::app_shell::GmtextApp`].
 #[derive(Debug, Clone)]
 pub enum SidebarEvent {
     OpenFile(PathBuf),

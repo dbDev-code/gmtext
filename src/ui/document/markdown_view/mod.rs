@@ -39,9 +39,9 @@ use crate::markdown::{
     collect_remote_image_urls, fetch_remote_image_blocking, find_anchor_block, format_inline_math,
     lookup_remote_image, parse_mermaid, plan_image,
 };
-use crate::ui::math_view::{MathRenderProps, render_math_block};
-use crate::ui::mermaid_view::render_mermaid_inline;
-use crate::ui::virtual_scrollbar::ProportionalListScrollHandle;
+use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
+use crate::ui::document::math_view::{MathRenderProps, render_math_block};
+use crate::ui::document::mermaid_view::render_mermaid_inline;
 
 mod image;
 mod mouse;

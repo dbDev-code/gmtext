@@ -3,8 +3,8 @@
 use gpui::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 
-use crate::ui::markdown_view::MarkdownView;
-use crate::ui::text_viewport::TextViewport;
+use crate::ui::document::markdown_view::MarkdownView;
+use crate::ui::document::text_viewport::TextViewport;
 
 /// Renders a horizontally resizable split view for Source + Preview Markdown modes.
 pub fn render_split_view(

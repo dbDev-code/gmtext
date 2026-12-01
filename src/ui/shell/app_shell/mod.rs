@@ -36,16 +36,16 @@ use crate::config::{
 use crate::engine::{Document, TextEncoding, ViewportHighlighter};
 use crate::i18n::strings;
 use crate::markdown::{MarkdownViewMode, MermaidDiagram};
-use crate::ui::command_palette::{CommandPaletteModal, PaletteCommand, PaletteEvent};
-use crate::ui::file_icons::file_icon_and_color;
-use crate::ui::goto_line::{GotoLineEvent, GotoLineModal};
-use crate::ui::mermaid_view::render_mermaid_canvas;
+use crate::ui::common::file_icons::file_icon_and_color;
+use crate::ui::common::theme_palette::apply_theme;
+use crate::ui::document::mermaid_view::render_mermaid_canvas;
+use crate::ui::document::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
 use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
-use crate::ui::sidebar::{Sidebar, SidebarEvent};
-use crate::ui::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
-use crate::ui::theme_palette::apply_theme;
-use crate::ui::tray::{TrayCommand, TrayController, hide_window, show_and_focus_window};
-use crate::ui::welcome::{RecentFileEntry, WelcomeProps, format_file_size, render_welcome};
+use crate::ui::shell::command_palette::{CommandPaletteModal, PaletteCommand, PaletteEvent};
+use crate::ui::shell::goto_line::{GotoLineEvent, GotoLineModal};
+use crate::ui::shell::sidebar::{Sidebar, SidebarEvent};
+use crate::ui::shell::tray::{TrayCommand, TrayController, hide_window, show_and_focus_window};
+use crate::ui::shell::welcome::{RecentFileEntry, WelcomeProps, format_file_size, render_welcome};
 use gmtext::single_instance::SingleInstanceServer;
 
 const HEADER_HEIGHT: f32 = 38.0;

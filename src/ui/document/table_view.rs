@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::engine::TableData;
 use crate::i18n::{Locale, strings};
-use crate::ui::virtual_scrollbar::ProportionalListScrollHandle;
+use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
 
 const ROW_H: f32 = 26.0;
 const MIN_COL_CHARS: usize = 8;

@@ -38,7 +38,7 @@ use crate::engine::{
     floor_char_boundary, word_range_at,
 };
 use crate::i18n::{Locale, strings};
-use crate::ui::virtual_scrollbar::ProportionalListScrollHandle;
+use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
 
 mod mouse;
 mod render;

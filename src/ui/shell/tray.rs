@@ -106,7 +106,7 @@ mod win_impl {
         if let Ok(icon) = TrayIconImage::from_resource(1, Some((32, 32))) {
             return Ok(icon);
         }
-        let png_bytes = include_bytes!("../../assets/icons/gmtext.png");
+        let png_bytes = include_bytes!("../../../assets/icons/gmtext.png");
         let decoded = image::load_from_memory(png_bytes).context("Failed to decode tray PNG")?;
         let resized = decoded.resize_exact(32, 32, image::imageops::FilterType::Lanczos3);
         let rgba = resized.into_rgba8();

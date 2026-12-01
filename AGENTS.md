@@ -6,7 +6,7 @@ Gmtext is a read-only desktop viewer for very large text and Markdown. It is a R
 
 - `src/lib.rs` exports only UI-independent modules: `config`, `engine`, `file_assoc`, `i18n`, `markdown`, `pathnorm`, `single_instance`.
 - `src/main.rs` owns the binary-only `actions` and `ui` modules. Integration tests cannot reach UI code through `gmtext::`.
-- `src/ui/app_shell.rs` is the root view (`GmtextApp`); `src/ui/tab_session.rs` owns one tab; `src/ui/settings_modal/` is split by section.
+- `src/ui/shell/` is one window's chrome: `shell/app_shell/` is the root view (`GmtextApp`), with the command palette, side panels, tray and welcome page. `src/ui/document/` holds everything drawn inside a tab (`tab_session/`, `text_viewport/`, `markdown_view/`, tables, search, split view). `src/ui/common/` holds widgets shared by both. `src/ui/settings_modal/` is split by section.
 - `src/actions.rs` is the source of truth for keybindings. `docs/shortcuts.md` and the README shortcut tables must follow it.
 - `build.rs` embeds `assets/icons/gmtext.ico` as Windows resource id `1`. Moving or removing the icon breaks the taskbar and Explorer icon build.
 

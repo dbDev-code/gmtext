@@ -22,7 +22,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, Strings, strings};
-use crate::ui::file_icons::file_icon_and_color;
+use crate::ui::common::file_icons::file_icon_and_color;
 
 const MAX_WORKSPACE_FILES: usize = 4000;
 const MAX_RESULTS: usize = 12;
@@ -54,7 +54,7 @@ pub enum PaletteCommand {
     CloseAllTabs,
 }
 
-/// Events emitted by [`CommandPaletteModal`] to [`super::GmtextApp`].
+/// Events emitted by [`CommandPaletteModal`] to [`super::app_shell::GmtextApp`].
 #[derive(Debug, Clone)]
 pub enum PaletteEvent {
     OpenFile(PathBuf),

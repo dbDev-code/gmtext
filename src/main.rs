@@ -19,8 +19,8 @@ use gpui_kit_assets::AllAssets;
 use gmtext::config::ConfigStore;
 
 use crate::actions::register_keybindings;
-use crate::ui::app_shell::GmtextApp;
-use crate::ui::theme_palette::apply_theme;
+use crate::ui::common::theme_palette::apply_theme;
+use crate::ui::shell::app_shell::GmtextApp;
 
 const BRAND_LOGO_PATH: &str = "brand/gmtext.png";
 const BRAND_LOGO_BYTES: &[u8] = include_bytes!("../assets/icons/gmtext.png");

@@ -26,11 +26,11 @@ use crate::markdown::{
     MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem, block_to_source_line,
     parse_markdown, source_line_to_block,
 };
-use crate::ui::markdown_view::{MarkdownPrefs, MarkdownView, MarkdownViewEvent};
-use crate::ui::search_bar::{SearchBar, SearchBarEvent};
-use crate::ui::split_view::render_split_view;
-use crate::ui::table_view::TableView;
-use crate::ui::text_viewport::{TextViewport, TextViewportPrefs};
+use crate::ui::document::markdown_view::{MarkdownPrefs, MarkdownView, MarkdownViewEvent};
+use crate::ui::document::search_bar::{SearchBar, SearchBarEvent};
+use crate::ui::document::split_view::render_split_view;
+use crate::ui::document::table_view::TableView;
+use crate::ui::document::text_viewport::{TextViewport, TextViewportPrefs};
 
 mod loaders;
 mod prefs;

@@ -313,7 +313,8 @@ fn render_assoc_row(
     cx: &mut Context<SettingsModal>,
 ) -> AnyElement {
     let icon_path = format!("file{}", ext.ext);
-    let (icon, accent) = crate::ui::file_icons::file_icon_and_color(Path::new(&icon_path), is_dark);
+    let (icon, accent) =
+        crate::ui::common::file_icons::file_icon_and_color(Path::new(&icon_path), is_dark);
     let subtitle = row_subtitle(ext, s.assoc_status_other);
     let is_default = ext.is_default;
 
