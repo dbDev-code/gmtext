@@ -11,6 +11,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Strings, strings};
+use crate::ui::styles::active_style_spec;
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
@@ -62,6 +63,7 @@ pub(super) fn render(
     let mid = shortcuts.len().div_ceil(2);
     let (left_col, right_col) = shortcuts.split_at(mid);
     let mono_font = cx.theme().mono_font_family.clone();
+    let spec = active_style_spec(cx);
 
     let render_col = |items: &[(&'static str, &'static str)]| {
         div()
@@ -88,13 +90,14 @@ pub(super) fn render(
                             .text_color(colors.muted_foreground)
                             .child(desc),
                     )
-                    .child(render_keycaps(keys, mono_font.clone(), &colors))
+                    .child(render_keycaps(keys, mono_font.clone(), &colors, &spec))
             }))
     };
 
     let shortcuts_card = settings_card(
         Some(s.shortcuts_title),
         &colors,
+        &spec,
         vec![
             div()
                 .px_4()
@@ -143,7 +146,7 @@ pub(super) fn render(
                         .min_w_0()
                         .px_3()
                         .py_1p5()
-                        .rounded_lg()
+                        .rounded(px(spec.control_radius))
                         .border_1()
                         .border_color(colors.border.opacity(0.75))
                         .bg(colors.muted.opacity(0.4))
@@ -196,6 +199,10 @@ pub(super) fn render(
             Button::new("set-clear-recent")
                 .small()
                 .outline()
+                .rounded(px(spec.control_radius))
+                .when(spec.secondary_outline_ink && recent_count > 0, |b| {
+                    b.border_color(colors.foreground.opacity(0.7))
+                })
                 .disabled(recent_count == 0)
                 .when(recent_count > 0, |b| b.cursor_pointer())
                 .icon(LucideIcon::Trash)
@@ -206,6 +213,7 @@ pub(super) fn render(
             Button::new("set-reset-defaults")
                 .small()
                 .danger()
+                .rounded(px(spec.control_radius))
                 .cursor_pointer()
                 .icon(LucideIcon::RotateCcw)
                 .label(if state.confirm_reset {
@@ -225,6 +233,7 @@ pub(super) fn render(
         .child(settings_card(
             Some(s.settings_grp_config_data),
             &colors,
+            &spec,
             vec![config_path_row, data_actions_row],
         ))
         .into_any_element()

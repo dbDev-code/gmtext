@@ -25,6 +25,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 use crate::i18n::{Locale, strings};
 use crate::markdown::TocItem;
 use crate::ui::common::file_icons::file_icon_and_color;
+use crate::ui::styles::{active_style_spec, eyebrow_label};
 
 const PLACEHOLDER_PREFIX: &str = "__placeholder__:";
 const MAX_DIR_ENTRIES: usize = 2000;
@@ -359,6 +360,13 @@ impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+        let style = active_style_spec(cx);
+        let tab_btn_radius = if style.pill_sidebar_tabs {
+            9999.0
+        } else {
+            style.control_radius
+        };
+        let mono_font = cx.theme().mono_font_family.clone();
         let sidebar_entity = cx.entity().clone();
         let bm_entity = sidebar_entity.clone();
 
@@ -385,11 +393,17 @@ impl Render for Sidebar {
                         Button::new("sidebar-tab-files")
                             .xsmall()
                             .flex_1()
+                            .rounded(px(tab_btn_radius))
                             .cursor_pointer()
                             .with_variant(if self.active_tab == SidebarTab::Files {
                                 gpui_component::button::ButtonVariant::Secondary
                             } else {
                                 gpui_component::button::ButtonVariant::Ghost
+                            })
+                            .when(self.active_tab == SidebarTab::Files, |b| {
+                                b.bg(colors.popover)
+                                    .border_1()
+                                    .border_color(colors.border)
                             })
                             .icon(LucideIcon::FolderOpen)
                             .label(s.sidebar_files)
@@ -402,11 +416,17 @@ impl Render for Sidebar {
                         Button::new("sidebar-tab-outline")
                             .xsmall()
                             .flex_1()
+                            .rounded(px(tab_btn_radius))
                             .cursor_pointer()
                             .with_variant(if self.active_tab == SidebarTab::Outline {
                                 gpui_component::button::ButtonVariant::Secondary
                             } else {
                                 gpui_component::button::ButtonVariant::Ghost
+                            })
+                            .when(self.active_tab == SidebarTab::Outline, |b| {
+                                b.bg(colors.popover)
+                                    .border_1()
+                                    .border_color(colors.border)
                             })
                             .icon(LucideIcon::ListTree)
                             .label(s.sidebar_outline)
@@ -419,11 +439,17 @@ impl Render for Sidebar {
                         Button::new("sidebar-tab-bookmarks")
                             .xsmall()
                             .flex_1()
+                            .rounded(px(tab_btn_radius))
                             .cursor_pointer()
                             .with_variant(if self.active_tab == SidebarTab::Bookmarks {
                                 gpui_component::button::ButtonVariant::Secondary
                             } else {
                                 gpui_component::button::ButtonVariant::Ghost
+                            })
+                            .when(self.active_tab == SidebarTab::Bookmarks, |b| {
+                                b.bg(colors.popover)
+                                    .border_1()
+                                    .border_color(colors.border)
                             })
                             .icon(LucideIcon::Bookmark)
                             .label(if self.bookmarks.is_empty() {
@@ -508,7 +534,7 @@ impl Render for Sidebar {
                                                 } else {
                                                     LucideIcon::Folder
                                                 },
-                                                cx.theme().colors.primary,
+                                                cx.theme().colors.muted_foreground,
                                             )
                                         } else {
                                             file_icon_and_color(&path, is_dark)
@@ -634,7 +660,7 @@ impl Render for Sidebar {
                                                         .pl(px(8.0 + indent))
                                                         .pr_2()
                                                         .py_1()
-                                                        .rounded_sm()
+                                                        .rounded(px(style.control_radius * 0.75))
                                                         .cursor_pointer()
                                                         .when(is_current, |d| {
                                                             d.bg(colors.list_active)
@@ -724,10 +750,20 @@ impl Render for Sidebar {
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(if style.mono_eyebrow {
+                                                    10.5
+                                                } else {
+                                                    11.5
+                                                }))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(colors.muted_foreground)
-                                                .child(format!("{} ({count})", s.sidebar_bookmarks)),
+                                                .when(style.mono_eyebrow, |d| {
+                                                    d.font_family(mono_font.clone())
+                                                })
+                                                .child(eyebrow_label(
+                                                    &format!("{} ({count})", s.sidebar_bookmarks),
+                                                    &style,
+                                                )),
                                         )
                                         .child(
                                             Button::new("sidebar-clear-bookmarks")
@@ -767,7 +803,7 @@ impl Render for Sidebar {
                                                 div()
                                                     .id(("bm-card", ix))
                                                     .p_2()
-                                                    .rounded_md()
+                                                    .rounded(px(style.card_radius * 0.6))
                                                     .border_1()
                                                     .border_color(colors.border.opacity(0.65))
                                                     .bg(colors.background.opacity(0.55))
@@ -789,7 +825,7 @@ impl Render for Sidebar {
                                                                 div()
                                                                     .px_1p5()
                                                                     .py_0p5()
-                                                                    .rounded_sm()
+                                                                    .rounded(px(style.badge_radius))
                                                                     .bg(colors.danger.opacity(0.14))
                                                                     .text_size(px(11.0))
                                                                     .font_weight(
@@ -921,10 +957,23 @@ impl Render for Sidebar {
                                                             div()
                                                                 .px_2()
                                                                 .py_1()
-                                                                .rounded_sm()
-                                                                .bg(colors.primary.opacity(0.10))
+                                                                .rounded(px(
+                                                                    (style.control_radius - 2.0)
+                                                                        .max(2.0),
+                                                                ))
+                                                                .when(style.wireframe_badges, |d| {
+                                                                    d.bg(gpui::transparent_black())
+                                                                        .border_1()
+                                                                        .border_color(colors.border)
+                                                                        .text_color(
+                                                                            colors.foreground,
+                                                                        )
+                                                                })
+                                                                .when(!style.wireframe_badges, |d| {
+                                                                    d.bg(colors.primary.opacity(0.10))
+                                                                        .text_color(colors.primary)
+                                                                })
                                                                 .text_size(px(11.5))
-                                                                .text_color(colors.primary)
                                                                 .child(note_text),
                                                         )
                                                     })

@@ -68,6 +68,8 @@ impl GmtextApp {
     ) -> StatusBar {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let style = active_style_spec(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let mut status_bar = StatusBar::new();
 
         if let Some(meta) = active_meta {
@@ -83,6 +85,7 @@ impl GmtextApp {
                         Button::new("sb-ext-modified")
                             .xsmall()
                             .outline()
+                            .rounded(px(style.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::RefreshCw)
                             .label(s.status_file_changed)
@@ -127,6 +130,8 @@ impl GmtextApp {
                 Button::new("sb-goto-line")
                     .xsmall()
                     .ghost()
+                    .rounded(px(style.control_radius))
+                    .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                     .cursor_pointer()
                     .label(pos_text)
                     .tooltip(s.status_goto_tip)
@@ -156,6 +161,7 @@ impl GmtextApp {
                     Button::new("sb-ext-modified")
                         .xsmall()
                         .outline()
+                        .rounded(px(style.control_radius))
                         .cursor_pointer()
                         .icon(LucideIcon::RefreshCw)
                         .label(s.status_file_changed)
@@ -184,6 +190,7 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-bookmarks")
                         .xsmall()
+                        .rounded(px(style.control_radius))
                         .cursor_pointer()
                         .with_variant(if meta.bookmark_count > 0 {
                             ButtonVariant::Secondary
@@ -204,11 +211,14 @@ impl GmtextApp {
                     div()
                         .px_1p5()
                         .text_color(colors.muted_foreground)
+                        .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
                         .child(format_file_size(meta.file_size)),
                 )
                 .right(
                     Button::new("sb-tail")
                         .xsmall()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                         .cursor_pointer()
                         .with_variant(if meta.auto_reload {
                             ButtonVariant::Secondary
@@ -230,6 +240,8 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-language")
                         .xsmall()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                         .cursor_pointer()
                         .with_variant(if self.language_picker_open {
                             ButtonVariant::Secondary
@@ -250,6 +262,8 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-encoding")
                         .xsmall()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                         .cursor_pointer()
                         .with_variant(if self.encoding_picker_open {
                             ButtonVariant::Secondary
@@ -271,6 +285,8 @@ impl GmtextApp {
                     Button::new("sb-wrap")
                         .xsmall()
                         .ghost()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                         .cursor_pointer()
                         .label(if meta.wrap_capped {
                             s.status_wrap_capped
@@ -290,6 +306,8 @@ impl GmtextApp {
                     Button::new("sb-font-size")
                         .xsmall()
                         .ghost()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                         .cursor_pointer()
                         .label(format!("{}px", self.config.font_size.round() as i32))
                         .tooltip(s.open_settings)
@@ -302,21 +320,28 @@ impl GmtextApp {
                     div()
                         .px_1p5()
                         .text_color(colors.muted_foreground)
+                        .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
                         .child(mode_label),
                 );
             }
         } else {
-            status_bar = status_bar.left(div().px_1p5().text_color(colors.muted_foreground).child(
-                if self.loading_path.is_some() {
-                    s.status_loading_file
-                } else {
-                    s.status_ready
-                },
-            ));
+            status_bar = status_bar.left(
+                div()
+                    .px_1p5()
+                    .text_color(colors.muted_foreground)
+                    .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+                    .child(if self.loading_path.is_some() {
+                        s.status_loading_file
+                    } else {
+                        s.status_ready
+                    }),
+            );
             status_bar = status_bar.right(
                 Button::new("sb-locale")
                     .xsmall()
                     .ghost()
+                    .rounded(px(style.control_radius))
+                    .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
                     .cursor_pointer()
                     .icon(LucideIcon::Globe)
                     .label(self.config.locale.display_name())

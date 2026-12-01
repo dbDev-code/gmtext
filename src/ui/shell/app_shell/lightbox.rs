@@ -12,6 +12,7 @@ impl GmtextApp {
     ) -> gpui::AnyElement {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
         let open_target = ext_url.unwrap_or_else(|| path.display().to_string());
 
         div()
@@ -42,11 +43,11 @@ impl GmtextApp {
                     .max_w(relative(0.90))
                     .max_h(relative(0.84))
                     .p_2()
-                    .rounded_xl()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_xl()
+                    .when(spec.enable_shadow, |d| d.shadow(modal_shadows(&spec)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -56,7 +57,7 @@ impl GmtextApp {
                             .max_w(relative(0.86))
                             .max_h(relative(0.76))
                             .object_fit(gpui::ObjectFit::Contain)
-                            .rounded_lg(),
+                            .rounded(px((spec.panel_radius - 2.0).max(0.0))),
                     ),
             )
             .child(
@@ -64,7 +65,7 @@ impl GmtextApp {
                     .id("image-lightbox-bar")
                     .px_3()
                     .py_1p5()
-                    .rounded_lg()
+                    .rounded(px(spec.control_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
@@ -86,6 +87,7 @@ impl GmtextApp {
                         Button::new("lightbox-open-ext")
                             .xsmall()
                             .outline()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::ExternalLink)
                             .label(s.lightbox_open_external)
@@ -97,6 +99,7 @@ impl GmtextApp {
                         Button::new("lightbox-close-btn")
                             .xsmall()
                             .primary()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::Close)
                             .label(s.lightbox_close)
@@ -117,6 +120,7 @@ impl GmtextApp {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
         let is_dark = cx.theme().is_dark();
+        let spec = active_style_spec(cx);
         let zoom_pct = format!("{}%", (lb.zoom * 100.0).round() as i32);
         let src_for_copy = lb.source.clone();
         let bounds_writer = Rc::clone(&lb.frame_bounds);
@@ -149,11 +153,11 @@ impl GmtextApp {
                     .id("mermaid-lightbox-frame")
                     .w(relative(0.92))
                     .h(relative(0.82))
-                    .rounded_xl()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.background)
-                    .shadow_xl()
+                    .when(spec.enable_shadow, |d| d.shadow(modal_shadows(&spec)))
                     .overflow_hidden()
                     .relative()
                     .cursor(if lb.dragging {
@@ -249,11 +253,11 @@ impl GmtextApp {
                     .id("mermaid-lightbox-bar")
                     .px_3()
                     .py_1p5()
-                    .rounded_lg()
+                    .rounded(px(spec.control_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_md()
+                    .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -271,6 +275,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-zoom-out")
                             .xsmall()
                             .ghost()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::ZoomOut)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -287,6 +292,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-zoom-reset")
                             .xsmall()
                             .outline()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .label(zoom_pct)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -300,6 +306,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-zoom-in")
                             .xsmall()
                             .ghost()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::ZoomIn)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -316,6 +323,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-fit")
                             .xsmall()
                             .outline()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::Maximize2)
                             .label(s.mermaid_lightbox_fit)
@@ -335,6 +343,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-copy")
                             .xsmall()
                             .outline()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::Copy)
                             .label(s.copy_code)
@@ -353,6 +362,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-close")
                             .xsmall()
                             .primary()
+                            .rounded(px(spec.control_radius))
                             .cursor_pointer()
                             .icon(LucideIcon::Close)
                             .label(s.lightbox_close)

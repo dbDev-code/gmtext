@@ -476,22 +476,38 @@ impl TabSession {
                     let block_idx = source_line_to_block(&md_doc.blocks, physical);
                     self.markdown_view.update(cx, |mv, cx| {
                         mv.set_search_highlight(
-                            query,
+                            query.clone(),
                             case_sensitive,
                             use_regex,
                             Some(block_idx),
                             cx,
                         );
-                        mv.scroll_to_block(block_idx, cx);
+                        mv.scroll_to_block_for_search(block_idx, cx);
+                    });
+                }
+                if self.is_table() {
+                    let physical = self.doc.physical_line(m.line_idx);
+                    let table_row = TableView::source_line_to_data_row(physical, true);
+                    self.table_view.update(cx, |tv, cx| {
+                        tv.set_search_highlight(
+                            &query,
+                            case_sensitive,
+                            use_regex,
+                            Some(table_row),
+                            cx,
+                        );
+                        tv.scroll_to_row(table_row, cx);
                     });
                 }
             }
             SearchBarEvent::ResultsUpdated => {
                 let job = self.search_bar.read(cx).job();
                 let active = self.search_bar.read(cx).active_match_coords();
-                let active_block = active.as_ref().and_then(|(line, _)| {
+                let active_physical = active
+                    .as_ref()
+                    .map(|(line, _)| self.doc.physical_line(*line));
+                let active_block = active_physical.and_then(|physical| {
                     if let MarkdownLoadState::Ready(md_doc) = &self.md_state {
-                        let physical = self.doc.physical_line(*line);
                         Some(source_line_to_block(&md_doc.blocks, physical))
                     } else {
                         None
@@ -501,8 +517,21 @@ impl TabSession {
                     tv.set_search_state(job, active, cx);
                 });
                 self.markdown_view.update(cx, |mv, cx| {
-                    mv.set_search_highlight(query, case_sensitive, use_regex, active_block, cx);
+                    mv.set_search_highlight(
+                        query.clone(),
+                        case_sensitive,
+                        use_regex,
+                        active_block,
+                        cx,
+                    );
                 });
+                if self.is_table() {
+                    let active_row =
+                        active_physical.map(|p| TableView::source_line_to_data_row(p, true));
+                    self.table_view.update(cx, |tv, cx| {
+                        tv.set_search_highlight(&query, case_sensitive, use_regex, active_row, cx);
+                    });
+                }
                 self.ensure_background_poll(cx);
             }
             SearchBarEvent::Closed => {
@@ -512,6 +541,11 @@ impl TabSession {
                 self.markdown_view.update(cx, |mv, cx| {
                     mv.set_search_highlight(String::new(), false, false, None, cx);
                 });
+                if self.is_table() {
+                    self.table_view.update(cx, |tv, cx| {
+                        tv.set_search_highlight("", false, false, None, cx);
+                    });
+                }
             }
         }
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
@@ -805,6 +839,7 @@ impl TabSession {
         if self.table_available() {
             self.start_table_parse(cx);
         }
+        self.search_bar.update(cx, |sb, cx| sb.rerun_if_visible(cx));
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
     }

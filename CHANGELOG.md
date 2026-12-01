@@ -15,6 +15,7 @@ English | [中文](CHANGELOG.zh.md)
 - Drag the line-number gutter to select whole lines with edge auto-scroll.
 - Add "Open in Default App" in the header, virtualized Markdown outline, and a disk-change dot on tabs.
 - Add Welcome quick actions to reopen the last folder or session, plus first-launch OS language detection.
+- Add four independent UI styles (Notion, Vercel, Airbnb, SpaceX) with tuned light and dark palettes; legacy `color_scheme` configs migrate to Notion automatically.
 
 ### Improvements
 

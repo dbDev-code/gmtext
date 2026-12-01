@@ -105,9 +105,9 @@ pub(super) fn search_settings(query: &str, s: &Strings) -> Vec<SettingSearchHit>
             SettingsSection::Appearance,
             s.settings_sec_appearance,
             LucideIcon::Palette,
-            s.settings_color_scheme,
-            s.settings_color_scheme_desc,
-            "palette color scheme charcoal midnight paper 配色 护眼",
+            s.settings_ui_style,
+            s.settings_ui_style_desc,
+            "ui style notion vercel airbnb spacex palette 风格 界面 配色 style",
         ),
         (
             SettingsSection::Appearance,
@@ -411,6 +411,17 @@ mod tests {
                 .iter()
                 .any(|h| h.section == SettingsSection::Appearance)
         );
+
+        for query in [
+            "Notion", "Vercel", "Airbnb", "SpaceX", "UI", "风格", "style",
+        ] {
+            assert!(
+                search_settings(query, zh)
+                    .iter()
+                    .any(|h| h.section == SettingsSection::Appearance),
+                "search query {query} should reach Appearance"
+            );
+        }
 
         assert!(search_settings("nonexistent_xyz_token", zh).is_empty());
         assert!(search_settings("   ", zh).is_empty());

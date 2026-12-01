@@ -2,12 +2,17 @@
 
 use super::status_bar::ActiveTabMeta;
 use super::*;
+use crate::ui::styles::TabIndicatorKind;
 
 const MOD_KEY: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
     "Ctrl"
 };
+
+const HEADER_BTN_SIZE: f32 = 28.0;
+const HEADER_UTIL_ICON_SIZE: f32 = 15.0;
+const HEADER_WIN_ICON_SIZE: f32 = 14.0;
 
 impl GmtextApp {
     /// Unified 38px header bar hosting brand/tabs, view mode switcher, utility actions,
@@ -21,6 +26,40 @@ impl GmtextApp {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
         let is_dark = cx.theme().is_dark();
+        let style = active_style_spec(cx);
+        let header_btn_radius = style.control_radius.clamp(4.0, 8.0);
+        let tab_radius = match style.tab_indicator {
+            TabIndicatorKind::Bar => style.control_radius,
+            TabIndicatorKind::Hairline
+            | TabIndicatorKind::BottomUnderline
+            | TabIndicatorKind::Minimal => 0.0,
+        };
+        let mode_track_radius = if style.pill_sidebar_tabs {
+            9999.0
+        } else {
+            style.control_radius
+        };
+        let mode_btn_radius = if style.pill_sidebar_tabs {
+            9999.0
+        } else {
+            (style.control_radius - 1.0).max(2.0)
+        };
+        let mode_button = |id: &'static str, active: bool, is_split_sync: bool| {
+            Button::new(id)
+                .xsmall()
+                .rounded(px(mode_btn_radius))
+                .cursor_pointer()
+                .with_variant(if !active {
+                    ButtonVariant::Ghost
+                } else if style.restrained_chrome_accent || is_split_sync {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Primary
+                })
+                .when(active && style.restrained_chrome_accent, |b| {
+                    b.bg(colors.popover).border_1().border_color(colors.border)
+                })
+        };
         let is_windows = cfg!(target_os = "windows");
         let is_maximized = window.is_maximized();
         let has_tabs = !self.tabs.is_empty();
@@ -92,7 +131,7 @@ impl GmtextApp {
                                         .w(px(18.0))
                                         .h(px(18.0))
                                         .object_fit(gpui::ObjectFit::Contain)
-                                        .rounded_xs(),
+                                        .rounded(px((style.control_radius - 2.0).max(2.0))),
                                 )
                                 .child(
                                     div()
@@ -103,47 +142,43 @@ impl GmtextApp {
                                 ),
                         )
                     })
-                    .child(
-                        Button::new("tb-sidebar")
-                            .xsmall()
-                            .cursor_pointer()
-                            .with_variant(if self.config.sidebar_open {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .icon(LucideIcon::PanelLeft)
-                            .tooltip(s.toggle_sidebar)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.sidebar_open = !this.config.sidebar_open;
-                                this.save_config();
-                                cx.notify();
-                            })),
-                    )
+                    .child(render_header_icon_btn(
+                        "tb-sidebar",
+                        LucideIcon::PanelLeft,
+                        s.toggle_sidebar,
+                        self.config.sidebar_open,
+                        header_btn_radius,
+                        &colors,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.sidebar_open = !this.config.sidebar_open;
+                            this.save_config();
+                            cx.notify();
+                        }),
+                    ))
                     .when(has_tabs, |d| {
-                        d.child(
-                            Button::new("tb-open-file")
-                                .xsmall()
-                                .ghost()
-                                .cursor_pointer()
-                                .icon(LucideIcon::FilePlus)
-                                .tooltip(format!("{} ({MOD_KEY}+O)", s.open_file))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_file_dialog(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("tb-open-folder")
-                                .xsmall()
-                                .ghost()
-                                .cursor_pointer()
-                                .icon(LucideIcon::FolderOpen)
-                                .tooltip(format!("{} ({MOD_KEY}+Shift+O)", s.open_folder))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_folder_dialog(window, cx);
-                                })),
-                        )
-                        .child(div().mx_0p5().w(px(1.0)).h(px(16.0)).bg(colors.border))
+                        d.child(render_header_icon_btn(
+                            "tb-open-file",
+                            LucideIcon::FilePlus,
+                            format!("{} ({MOD_KEY}+O)", s.open_file),
+                            false,
+                            header_btn_radius,
+                            &colors,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_file_dialog(window, cx);
+                            }),
+                        ))
+                        .child(render_header_icon_btn(
+                            "tb-open-folder",
+                            LucideIcon::FolderOpen,
+                            format!("{} ({MOD_KEY}+Shift+O)", s.open_folder),
+                            false,
+                            header_btn_radius,
+                            &colors,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_folder_dialog(window, cx);
+                            }),
+                        ))
+                        .child(div().mx_0p5().w(px(1.0)).h(px(14.0)).bg(colors.border))
                     }),
             )
             // 2. Integrated Tab Strip + Drag Spacer
@@ -186,7 +221,7 @@ impl GmtextApp {
                                         .min_w(px(88.0))
                                         .max_w(px(200.0))
                                         .px_2p5()
-                                        .rounded_t_md()
+                                        .rounded_t(px(tab_radius))
                                         .cursor_pointer()
                                         .bg(if is_active {
                                             colors.background
@@ -194,20 +229,52 @@ impl GmtextApp {
                                             gpui::transparent_black()
                                         })
                                         .when(is_active, |tab_d| {
-                                            tab_d
-                                                .border_t_1()
-                                                .border_x_1()
-                                                .border_color(colors.border)
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .top_0()
-                                                        .left(px(6.0))
-                                                        .right(px(6.0))
-                                                        .h(px(2.0))
-                                                        .rounded_b_full()
-                                                        .bg(colors.primary),
-                                                )
+                                            let tab_d = match style.tab_indicator {
+                                                TabIndicatorKind::Bar => tab_d
+                                                    .border_t_1()
+                                                    .border_x_1()
+                                                    .border_color(colors.border),
+                                                TabIndicatorKind::Hairline => {
+                                                    tab_d.border_t_1().border_color(colors.border)
+                                                }
+                                                TabIndicatorKind::BottomUnderline => tab_d,
+                                                TabIndicatorKind::Minimal => {
+                                                    tab_d.border_t_1().border_color(colors.border)
+                                                }
+                                            };
+                                            let indicator = match style.tab_indicator {
+                                                TabIndicatorKind::Bar => div()
+                                                    .absolute()
+                                                    .top_0()
+                                                    .left(px(6.0))
+                                                    .right(px(6.0))
+                                                    .h(px(2.0))
+                                                    .rounded_b_full()
+                                                    .bg(colors.primary),
+                                                TabIndicatorKind::Hairline => div()
+                                                    .absolute()
+                                                    .top_0()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .h(px(1.0))
+                                                    .bg(colors.primary),
+                                                TabIndicatorKind::BottomUnderline => div()
+                                                    .absolute()
+                                                    .bottom_0()
+                                                    .left(px(6.0))
+                                                    .right(px(6.0))
+                                                    .h(px(2.0))
+                                                    .rounded_t_full()
+                                                    .bg(colors.foreground),
+                                                TabIndicatorKind::Minimal => div()
+                                                    .absolute()
+                                                    .top_0()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .h(px(1.0))
+                                                    .bg(colors.foreground),
+                                            };
+                                            tab_d.child(indicator)
                                         })
                                         .when(!is_active, |tab_d| {
                                             tab_d.hover(|st| st.bg(colors.tab_active.opacity(0.55)))
@@ -255,7 +322,13 @@ impl GmtextApp {
                                                 .min_w_0()
                                                 .text_size(px(12.0))
                                                 .font_weight(if is_active {
-                                                    gpui::FontWeight::MEDIUM
+                                                    if style.tab_indicator
+                                                        == TabIndicatorKind::BottomUnderline
+                                                    {
+                                                        gpui::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui::FontWeight::MEDIUM
+                                                    }
                                                 } else {
                                                     gpui::FontWeight::NORMAL
                                                 })
@@ -281,6 +354,7 @@ impl GmtextApp {
                                             Button::new(("close-tab", ix))
                                                 .xsmall()
                                                 .ghost()
+                                                .rounded(px((style.control_radius - 2.0).max(2.0)))
                                                 .cursor_pointer()
                                                 .icon(LucideIcon::Close)
                                                 .on_click(move |_, _, cx| {
@@ -293,25 +367,30 @@ impl GmtextApp {
                                 })),
                         )
                         .child(
-                            div().h_full().flex().items_center().child(
-                                Button::new("tabbar-new-open")
-                                    .xsmall()
-                                    .ghost()
-                                    .cursor_pointer()
-                                    .icon(LucideIcon::Plus)
-                                    .tooltip(format!("{} ({MOD_KEY}+O)", s.open_file))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                            div()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .child(render_header_icon_btn(
+                                    "tabbar-new-open",
+                                    LucideIcon::Plus,
+                                    format!("{} ({MOD_KEY}+O)", s.open_file),
+                                    false,
+                                    header_btn_radius,
+                                    &colors,
+                                    cx.listener(|this, _, window, cx| {
                                         this.open_file_dialog(window, cx);
-                                    })),
-                            ),
+                                    }),
+                                )),
                         )
                         .child(drag_spacer("header-drag-tabs")),
                 )
             })
             .when(!has_tabs, |d| d.child(drag_spacer("header-drag-main")))
-            // 3. Right Controls: Compact Markdown Mode Switcher + Utilities
+            // 3. Right Controls: Mode Switcher + Utilities + Divider + Window Controls (Min / Max / Close)
             .child(
                 div()
+                    .h_full()
                     .flex_shrink_0()
                     .pr_1p5()
                     .flex()
@@ -323,23 +402,17 @@ impl GmtextApp {
                             d.child(
                                 div()
                                     .mr_1()
+                                    .h(px(HEADER_BTN_SIZE))
                                     .flex()
                                     .items_center()
                                     .gap_0p5()
                                     .p_0p5()
-                                    .rounded_md()
-                                    .bg(colors.muted.opacity(0.65))
+                                    .rounded(px(mode_track_radius))
+                                    .bg(colors.muted)
                                     .border_1()
                                     .border_color(colors.border)
                                     .child(
-                                        Button::new("table-mode-source")
-                                            .xsmall()
-                                            .cursor_pointer()
-                                            .with_variant(if visible {
-                                                ButtonVariant::Ghost
-                                            } else {
-                                                ButtonVariant::Primary
-                                            })
+                                        mode_button("table-mode-source", !visible, false)
                                             .icon(LucideIcon::Code)
                                             .tooltip(s.mode_source)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -347,14 +420,7 @@ impl GmtextApp {
                                             })),
                                     )
                                     .child(
-                                        Button::new("table-mode-table")
-                                            .xsmall()
-                                            .cursor_pointer()
-                                            .with_variant(if visible {
-                                                ButtonVariant::Primary
-                                            } else {
-                                                ButtonVariant::Ghost
-                                            })
+                                        mode_button("table-mode-table", visible, false)
                                             .icon(LucideIcon::Table)
                                             .tooltip(s.mode_table)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -368,23 +434,17 @@ impl GmtextApp {
                         d.child(
                             div()
                                 .mr_1()
+                                .h(px(HEADER_BTN_SIZE))
                                 .flex()
                                 .items_center()
                                 .gap_0p5()
                                 .p_0p5()
-                                .rounded_md()
-                                .bg(colors.muted.opacity(0.65))
+                                .rounded(px(mode_track_radius))
+                                .bg(colors.muted)
                                 .border_1()
                                 .border_color(colors.border)
                                 .child(
-                                    Button::new("json-mode-raw")
-                                        .xsmall()
-                                        .cursor_pointer()
-                                        .with_variant(if pretty {
-                                            ButtonVariant::Ghost
-                                        } else {
-                                            ButtonVariant::Primary
-                                        })
+                                    mode_button("json-mode-raw", !pretty, false)
                                         .icon(LucideIcon::Code)
                                         .tooltip(s.mode_json_raw)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -392,14 +452,7 @@ impl GmtextApp {
                                         })),
                                 )
                                 .child(
-                                    Button::new("json-mode-pretty")
-                                        .xsmall()
-                                        .cursor_pointer()
-                                        .with_variant(if pretty {
-                                            ButtonVariant::Primary
-                                        } else {
-                                            ButtonVariant::Ghost
-                                        })
+                                    mode_button("json-mode-pretty", pretty, false)
                                         .icon(LucideIcon::FileBraces)
                                         .tooltip(s.mode_json_pretty)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -412,23 +465,17 @@ impl GmtextApp {
                         d.child(
                             div()
                                 .mr_1()
+                                .h(px(HEADER_BTN_SIZE))
                                 .flex()
                                 .items_center()
                                 .gap_0p5()
                                 .p_0p5()
-                                .rounded_md()
-                                .bg(colors.muted.opacity(0.65))
+                                .rounded(px(mode_track_radius))
+                                .bg(colors.muted)
                                 .border_1()
                                 .border_color(colors.border)
                                 .child(
-                                    Button::new("svg-mode-source")
-                                        .xsmall()
-                                        .cursor_pointer()
-                                        .with_variant(if preview {
-                                            ButtonVariant::Ghost
-                                        } else {
-                                            ButtonVariant::Primary
-                                        })
+                                    mode_button("svg-mode-source", !preview, false)
                                         .icon(LucideIcon::Code)
                                         .tooltip(s.mode_source)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -436,14 +483,7 @@ impl GmtextApp {
                                         })),
                                 )
                                 .child(
-                                    Button::new("svg-mode-preview")
-                                        .xsmall()
-                                        .cursor_pointer()
-                                        .with_variant(if preview {
-                                            ButtonVariant::Primary
-                                        } else {
-                                            ButtonVariant::Ghost
-                                        })
+                                    mode_button("svg-mode-preview", preview, false)
                                         .icon(LucideIcon::Eye)
                                         .tooltip(s.mode_image)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -458,151 +498,139 @@ impl GmtextApp {
                             d.child(
                                 div()
                                     .mr_1()
+                                    .h(px(HEADER_BTN_SIZE))
                                     .flex()
                                     .items_center()
                                     .gap_0p5()
                                     .p_0p5()
-                                    .rounded_md()
-                                    .bg(colors.muted.opacity(0.65))
+                                    .rounded(px(mode_track_radius))
+                                    .bg(colors.muted)
                                     .border_1()
                                     .border_color(colors.border)
                                     .child(
-                                        Button::new("mode-source")
-                                            .xsmall()
-                                            .cursor_pointer()
-                                            .with_variant(if mode == MarkdownViewMode::Source {
-                                                ButtonVariant::Primary
-                                            } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .icon(LucideIcon::Code)
-                                            .tooltip(format!("{} ({MOD_KEY}+1)", s.mode_source))
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        mode_button(
+                                            "mode-source",
+                                            mode == MarkdownViewMode::Source,
+                                            false,
+                                        )
+                                        .icon(LucideIcon::Code)
+                                        .tooltip(format!("{} ({MOD_KEY}+1)", s.mode_source))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.set_active_mode(MarkdownViewMode::Source, cx);
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        Button::new("mode-preview")
-                                            .xsmall()
-                                            .cursor_pointer()
-                                            .with_variant(if mode == MarkdownViewMode::Preview {
-                                                ButtonVariant::Primary
-                                            } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .icon(LucideIcon::Eye)
-                                            .tooltip(format!("{} ({MOD_KEY}+2)", s.mode_preview))
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        mode_button(
+                                            "mode-preview",
+                                            mode == MarkdownViewMode::Preview,
+                                            false,
+                                        )
+                                        .icon(LucideIcon::Eye)
+                                        .tooltip(format!("{} ({MOD_KEY}+2)", s.mode_preview))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.set_active_mode(MarkdownViewMode::Preview, cx);
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        Button::new("mode-split")
-                                            .xsmall()
-                                            .cursor_pointer()
-                                            .with_variant(if mode == MarkdownViewMode::Split {
-                                                ButtonVariant::Primary
-                                            } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .icon(LucideIcon::Columns2)
-                                            .tooltip(format!("{} ({MOD_KEY}+3)", s.mode_split))
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        mode_button(
+                                            "mode-split",
+                                            mode == MarkdownViewMode::Split,
+                                            false,
+                                        )
+                                        .icon(LucideIcon::Columns2)
+                                        .tooltip(format!("{} ({MOD_KEY}+3)", s.mode_split))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.set_active_mode(MarkdownViewMode::Split, cx);
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .when(mode == MarkdownViewMode::Split, |inner| {
                                         inner.child(
-                                            Button::new("toggle-sync-scroll")
-                                                .xsmall()
-                                                .cursor_pointer()
-                                                .with_variant(if self.config.sync_scroll {
-                                                    ButtonVariant::Secondary
-                                                } else {
-                                                    ButtonVariant::Ghost
-                                                })
-                                                .icon(LucideIcon::RefreshCw)
-                                                .tooltip(if self.config.sync_scroll {
-                                                    s.sync_scroll_on
-                                                } else {
-                                                    s.sync_scroll_off
-                                                })
-                                                .on_click(cx.listener(|this, _, window, cx| {
+                                            mode_button(
+                                                "toggle-sync-scroll",
+                                                self.config.sync_scroll,
+                                                true,
+                                            )
+                                            .icon(LucideIcon::RefreshCw)
+                                            .tooltip(if self.config.sync_scroll {
+                                                s.sync_scroll_on
+                                            } else {
+                                                s.sync_scroll_off
+                                            })
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
                                                     this.config.sync_scroll =
                                                         !this.config.sync_scroll;
                                                     this.save_config();
                                                     this.apply_preferences_to_all(window, cx);
-                                                })),
+                                                }),
+                                            ),
                                         )
                                     }),
                             )
                         },
                     )
-                    .when(has_tabs, |d| {
-                        d.when(!hide_search, |d| {
-                            d.child(
-                                Button::new("tb-search")
-                                    .xsmall()
-                                    .ghost()
-                                    .cursor_pointer()
-                                    .icon(LucideIcon::Search)
-                                    .tooltip(format!("{MOD_KEY}+F"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(tab) = this.active_session().cloned() {
-                                            tab.update(cx, |sess, cx| sess.open_search(window, cx));
-                                        }
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("tb-more")
-                                .xsmall()
-                                .cursor_pointer()
-                                .with_variant(if self.header_menu_open {
-                                    ButtonVariant::Secondary
-                                } else {
-                                    ButtonVariant::Ghost
-                                })
-                                .icon(LucideIcon::Ellipsis)
-                                .tooltip(s.more_actions)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.header_menu_open = !this.header_menu_open;
-                                    if this.header_menu_open {
-                                        this.focus_handle.focus(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                    .when(has_tabs && !hide_search, |d| {
+                        d.child(render_header_icon_btn(
+                            "tb-search",
+                            LucideIcon::Search,
+                            format!("{MOD_KEY}+F"),
+                            false,
+                            header_btn_radius,
+                            &colors,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(tab) = this.active_session().cloned() {
+                                    tab.update(cx, |sess, cx| sess.open_search(window, cx));
+                                }
+                            }),
+                        ))
                     })
+                    .child(render_header_icon_btn(
+                        "tb-more",
+                        LucideIcon::Ellipsis,
+                        s.more_actions,
+                        self.header_menu_open,
+                        header_btn_radius,
+                        &colors,
+                        cx.listener(|this, _, window, cx| {
+                            this.header_menu_open = !this.header_menu_open;
+                            if this.header_menu_open {
+                                this.focus_handle.focus(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(render_header_icon_btn(
+                        "tb-settings",
+                        LucideIcon::Settings,
+                        s.open_settings,
+                        self.settings_modal.read(cx).is_visible(),
+                        header_btn_radius,
+                        &colors,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                        }),
+                    ))
                     .child(
-                        Button::new("tb-settings")
-                            .xsmall()
-                            .cursor_pointer()
-                            .with_variant(if self.settings_modal.read(cx).is_visible() {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .icon(LucideIcon::Settings)
-                            .tooltip(s.open_settings)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(window, cx);
-                            })),
-                    ),
-            )
-            // 4. Native Windows / Desktop Window Controls (Min / Max / Close)
-            .child(
-                div()
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
+                        div()
+                            .mx_1()
+                            .w(px(1.0))
+                            .h(px(14.0))
+                            .flex_shrink_0()
+                            .bg(colors.border),
+                    )
                     .child(render_win_ctrl(
                         "win-min",
                         ComponentIcon::WindowMinimize,
                         WindowControlArea::Min,
                         false,
                         is_windows,
+                        header_btn_radius,
                         &colors,
                         |_, window, _| window.minimize_window(),
                     ))
@@ -616,6 +644,7 @@ impl GmtextApp {
                         WindowControlArea::Max,
                         false,
                         is_windows,
+                        header_btn_radius,
                         &colors,
                         |_, window, _| window.zoom_window(),
                     ))
@@ -625,6 +654,7 @@ impl GmtextApp {
                         WindowControlArea::Close,
                         true,
                         is_windows,
+                        header_btn_radius,
                         &colors,
                         |_, window, _| window.remove_window(),
                     )),
@@ -634,19 +664,64 @@ impl GmtextApp {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_header_icon_btn(
+    id: &'static str,
+    icon: LucideIcon,
+    tooltip: impl Into<SharedString>,
+    active: bool,
+    radius: f32,
+    colors: &gpui_component::ThemeColor,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let tip: SharedString = tooltip.into();
+    let hover_bg = colors.list_hover;
+    let active_bg = colors.secondary_active;
+    let fg = colors.foreground;
+
+    div()
+        .id(id)
+        .w(px(HEADER_BTN_SIZE))
+        .h(px(HEADER_BTN_SIZE))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(active, |d| {
+            d.bg(colors.list_hover)
+                .border_1()
+                .border_color(colors.border)
+                .text_color(colors.foreground)
+        })
+        .when(!active, |d| d.text_color(colors.muted_foreground))
+        .hover(move |st| st.bg(hover_bg).text_color(fg))
+        .active(move |st| st.bg(active_bg).text_color(fg))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(on_click)
+        .child(Icon::new(icon).size(px(HEADER_UTIL_ICON_SIZE)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_win_ctrl(
     id: &'static str,
     icon: ComponentIcon,
     area: WindowControlArea,
     is_close: bool,
     is_windows: bool,
+    radius: f32,
     colors: &gpui_component::ThemeColor,
     on_click_non_win: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let hover_bg = if is_close {
         colors.danger
     } else {
-        colors.secondary_hover
+        colors.list_hover
+    };
+    let active_bg = if is_close {
+        colors.danger_active
+    } else {
+        colors.secondary_active
     };
     let hover_fg = if is_close {
         colors.danger_foreground
@@ -656,14 +731,18 @@ fn render_win_ctrl(
 
     div()
         .id(id)
-        .w(px(40.0))
-        .h_full()
+        .w(px(HEADER_BTN_SIZE))
+        .h(px(HEADER_BTN_SIZE))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
         .text_color(colors.muted_foreground)
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        .active(move |st| st.bg(active_bg).text_color(hover_fg))
         .when(is_windows, |d| d.window_control_area(area))
         .when(!is_windows, |d| d.on_click(on_click_non_win))
-        .child(Icon::new(icon).small())
+        .child(Icon::new(icon).size(px(HEADER_WIN_ICON_SIZE)))
 }

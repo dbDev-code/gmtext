@@ -11,6 +11,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::config::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::i18n::Strings;
+use crate::ui::styles::active_style_spec;
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
@@ -26,6 +27,7 @@ pub(super) fn render(
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
+    let spec = active_style_spec(cx);
 
     let line_heights = [
         (1.35f32, s.settings_lh_compact),
@@ -98,7 +100,7 @@ pub(super) fn render(
     };
 
     let specimen_card = div()
-        .rounded(px(12.0))
+        .rounded(px(spec.card_radius))
         .border_1()
         .border_color(colors.border.opacity(0.75))
         .bg(colors.popover)
@@ -132,7 +134,7 @@ pub(super) fn render(
                             div()
                                 .px_1p5()
                                 .py_0p5()
-                                .rounded_sm()
+                                .rounded(px((spec.control_radius - 2.0).max(2.0)))
                                 .bg(colors.background)
                                 .border_1()
                                 .border_color(colors.border.opacity(0.6))
@@ -219,7 +221,7 @@ pub(super) fn render(
                     .id(("preset-fs", ix))
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .rounded(px((spec.control_radius - 1.0).max(3.0)))
                     .cursor_pointer()
                     .border_1()
                     .border_color(if active {
@@ -270,7 +272,7 @@ pub(super) fn render(
         .child(
             div()
                 .p(px(2.0))
-                .rounded_lg()
+                .rounded(px(spec.control_radius))
                 .bg(colors.muted.opacity(0.72))
                 .border_1()
                 .border_color(colors.border.opacity(0.65))
@@ -315,6 +317,7 @@ pub(super) fn render(
 
     let lh_control = segmented_track(
         &colors,
+        &spec,
         line_heights.into_iter().enumerate().map(|(ix, (lh, lbl))| {
             let active = (state.config.line_height - lh).abs() < 0.05;
             segment_item(
@@ -324,6 +327,7 @@ pub(super) fn render(
                 active,
                 is_dark,
                 &colors,
+                &spec,
                 cx.listener(move |this, _, _, cx| {
                     this.commit(cx, |cfg| cfg.line_height = lh);
                 }),
@@ -352,7 +356,7 @@ pub(super) fn render(
                     .id(("chip-mono-font", ix))
                     .px_3()
                     .py_1p5()
-                    .rounded_lg()
+                    .rounded(px(spec.badge_radius))
                     .cursor_pointer()
                     .border_1()
                     .border_color(if active {
@@ -392,12 +396,14 @@ pub(super) fn render(
         .child(settings_card(
             Some(s.settings_grp_typography),
             &colors,
+            &spec,
             vec![
                 card_inline_row(
                     Some(LucideIcon::Type),
                     s.settings_font_size,
                     s.settings_font_size_desc,
                     &colors,
+                    &spec,
                     font_size_controls,
                 ),
                 card_inline_row(
@@ -405,6 +411,7 @@ pub(super) fn render(
                     s.settings_line_height,
                     s.settings_line_height_desc,
                     &colors,
+                    &spec,
                     lh_control,
                 ),
                 card_stacked_row(
@@ -412,6 +419,7 @@ pub(super) fn render(
                     s.settings_mono_font,
                     s.settings_mono_font_desc,
                     &colors,
+                    &spec,
                     font_chips,
                 ),
             ],
@@ -419,6 +427,7 @@ pub(super) fn render(
         .child(settings_card(
             Some(s.settings_grp_view_display),
             &colors,
+            &spec,
             vec![
                 card_switch_row(
                     "set-word-wrap",
@@ -427,6 +436,7 @@ pub(super) fn render(
                     s.settings_word_wrap_desc,
                     state.config.word_wrap,
                     &colors,
+                    &spec,
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.commit(cx, |cfg| cfg.word_wrap = *checked);
                     }),
@@ -438,6 +448,7 @@ pub(super) fn render(
                     s.settings_line_numbers_desc,
                     state.config.show_line_numbers,
                     &colors,
+                    &spec,
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.commit(cx, |cfg| cfg.show_line_numbers = *checked);
                     }),

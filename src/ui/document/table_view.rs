@@ -4,9 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ListAlignment, ListState, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, Hsla, InteractiveElement as _,
+    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Render, Rgba,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::ThemeColor;
@@ -14,9 +15,10 @@ use gpui_component::scroll::ScrollableElement as _;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{CopySelection, SelectAll};
-use crate::engine::TableData;
+use crate::engine::{SearchOptions, TableData};
 use crate::i18n::{Locale, strings};
 use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
+use crate::ui::styles::{UiStyleSpec, active_style_spec, eyebrow_label};
 
 const ROW_H: f32 = 26.0;
 const MIN_COL_CHARS: usize = 8;
@@ -117,6 +119,8 @@ pub struct TableView {
     selection: Option<TableSelection>,
     dragging: bool,
     dragging_rows: bool,
+    search_regex: Option<regex::Regex>,
+    active_search_row: Option<usize>,
 }
 
 impl Focusable for TableView {
@@ -142,6 +146,8 @@ impl TableView {
             selection: None,
             dragging: false,
             dragging_rows: false,
+            search_regex: None,
+            active_search_row: None,
         };
         view.set_data(data, cx);
         view
@@ -154,6 +160,58 @@ impl TableView {
         self.selection = None;
         self.dragging = false;
         self.dragging_rows = false;
+        self.active_search_row = None;
+        cx.notify();
+    }
+
+    /// Maps a 0-based physical document line to a 0-based CSV data row index.
+    pub fn source_line_to_data_row(physical_line: usize, has_headers: bool) -> usize {
+        if has_headers {
+            physical_line.saturating_sub(1)
+        } else {
+            physical_line
+        }
+    }
+
+    pub fn set_search_highlight(
+        &mut self,
+        query: &str,
+        case_sensitive: bool,
+        use_regex: bool,
+        active_row: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_search_row = active_row;
+        self.search_regex = if query.is_empty() {
+            None
+        } else {
+            SearchOptions {
+                query: query.to_string(),
+                case_sensitive,
+                use_regex,
+            }
+            .compile_line_regex()
+            .ok()
+            .flatten()
+        };
+        cx.notify();
+    }
+
+    pub fn scroll_to_row(&mut self, row_ix: usize, cx: &mut Context<Self>) {
+        if self.data.rows.is_empty() {
+            return;
+        }
+        let clamped = row_ix.min(self.data.rows.len() - 1);
+        let vp_h = f32::from(self.list_state.viewport_bounds().size.height);
+        let lead = if vp_h > ROW_H * 2.0 {
+            ((vp_h * 0.35) / ROW_H).floor() as usize
+        } else {
+            4
+        };
+        self.list_state.scroll_to(ListOffset {
+            item_ix: clamped.saturating_sub(lead),
+            offset_in_item: px(0.),
+        });
         cx.notify();
     }
 
@@ -284,6 +342,8 @@ impl Render for TableView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+        let style = active_style_spec(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let data = Arc::clone(&self.data);
         if data.headers.is_empty() && data.rows.is_empty() {
             return div()
@@ -303,6 +363,8 @@ impl Render for TableView {
 
         let widths = Rc::clone(&self.widths);
         let selection = self.selection;
+        let search_regex = self.search_regex.clone();
+        let active_search_row = self.active_search_row;
         let cell_font = (self.font_size - 0.5).max(11.0);
         let row_num_digits = data.rows.len().max(1).ilog10() as usize + 1;
         let row_num_w = (16.0 + row_num_digits.max(3) as f32 * (cell_font * 0.62)).max(44.0);
@@ -326,13 +388,16 @@ impl Render for TableView {
                     .get(col)
                     .map(String::as_str)
                     .unwrap_or_default();
-                row = row.child(header_cell(label, *width, &colors, cell_font));
+                row = row.child(header_cell(
+                    label, *width, &colors, cell_font, &style, &mono_font,
+                ));
             }
             row
         };
 
         let list = gpui::list(self.list_state.clone(), move |row_ix, _window, cx| {
             let colors = cx.theme().colors;
+            let is_dark = cx.theme().is_dark();
             let Some(row) = data.rows.get(row_ix) else {
                 return div().into_any_element();
             };
@@ -355,6 +420,8 @@ impl Render for TableView {
                 let is_selected = selection.is_some_and(|sel| sel.contains(row_ix, col));
                 let is_head =
                     selection.is_some_and(|sel| sel.head.row == row_ix && sel.head.col == col);
+                let is_match = search_regex.as_ref().is_some_and(|re| re.is_match(raw));
+                let is_active_match = is_match && active_search_row == Some(row_ix);
                 line = line.child(data_cell(
                     row_ix,
                     col,
@@ -362,6 +429,9 @@ impl Render for TableView {
                     *width,
                     is_selected,
                     is_head,
+                    is_match,
+                    is_active_match,
+                    is_dark,
                     &colors,
                     cell_font,
                     &view_entity,
@@ -500,8 +570,15 @@ fn row_num_data_cell(
         .into_any_element()
 }
 
-fn header_cell(text: &str, width: f32, colors: &ThemeColor, font_size: f32) -> AnyElement {
-    let display = normalize_cell_display(text);
+fn header_cell(
+    text: &str,
+    width: f32,
+    colors: &ThemeColor,
+    font_size: f32,
+    style: &UiStyleSpec,
+    mono_font: &SharedString,
+) -> AnyElement {
+    let display = eyebrow_label(&normalize_cell_display(text), style);
     div()
         .w(px(width))
         .h_full()
@@ -511,8 +588,13 @@ fn header_cell(text: &str, width: f32, colors: &ThemeColor, font_size: f32) -> A
         .items_center()
         .border_r_1()
         .border_color(colors.border.opacity(0.35))
-        .text_size(px(font_size))
+        .text_size(px(if style.mono_eyebrow {
+            (font_size - 1.5).max(10.5)
+        } else {
+            font_size
+        }))
         .font_weight(gpui::FontWeight::SEMIBOLD)
+        .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
         .child(div().w_full().truncate().child(display))
         .into_any_element()
 }
@@ -525,6 +607,9 @@ fn data_cell(
     width: f32,
     selected: bool,
     is_head: bool,
+    is_match: bool,
+    is_active_match: bool,
+    is_dark: bool,
     colors: &ThemeColor,
     font_size: f32,
     view_entity: &gpui::Entity<TableView>,
@@ -532,6 +617,37 @@ fn data_cell(
     let display = normalize_cell_display(raw);
     let entity_down = view_entity.clone();
     let entity_move = view_entity.clone();
+    let match_bg = if is_active_match {
+        if is_dark {
+            Hsla::from(Rgba {
+                r: 0.98,
+                g: 0.52,
+                b: 0.14,
+                a: 0.50,
+            })
+        } else {
+            Hsla::from(Rgba {
+                r: 0.96,
+                g: 0.48,
+                b: 0.12,
+                a: 0.44,
+            })
+        }
+    } else if is_dark {
+        Hsla::from(Rgba {
+            r: 0.92,
+            g: 0.68,
+            b: 0.16,
+            a: 0.24,
+        })
+    } else {
+        Hsla::from(Rgba {
+            r: 0.98,
+            g: 0.78,
+            b: 0.18,
+            a: 0.30,
+        })
+    };
     let hover_bg = if selected {
         colors.selection.opacity(0.72)
     } else {
@@ -548,6 +664,7 @@ fn data_cell(
         .border_r_1()
         .border_color(colors.border.opacity(0.35))
         .when(selected, |d| d.bg(colors.selection.opacity(0.65)))
+        .when(!selected && is_match, |d| d.bg(match_bg))
         .when(is_head, |d| d.border_1().border_color(colors.primary))
         .text_size(px(font_size))
         .hover(move |st| st.bg(hover_bg))
@@ -648,5 +765,13 @@ mod tests {
             format_selection_tsv(&data, range),
             "\"line1\nline2\"\t\"a\tb\"\n\"has\"\"quote\"\tok"
         );
+    }
+
+    #[test]
+    fn source_line_to_data_row_offsets_header_line() {
+        assert_eq!(TableView::source_line_to_data_row(0, true), 0);
+        assert_eq!(TableView::source_line_to_data_row(1, true), 0);
+        assert_eq!(TableView::source_line_to_data_row(5, true), 4);
+        assert_eq!(TableView::source_line_to_data_row(5, false), 5);
     }
 }

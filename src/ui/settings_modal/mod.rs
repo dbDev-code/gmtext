@@ -17,7 +17,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
+    AppContext as _, Context, Entity, IntoElement, Render, ScrollHandle, SharedString,
+    Subscription, Window, div, point, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -61,6 +62,7 @@ pub struct SettingsModal {
     section: SettingsSection,
     search_input: Entity<InputState>,
     _sub_search: Subscription,
+    form_scroll_handle: ScrollHandle,
     pub(super) state: SettingsState,
 }
 
@@ -79,6 +81,7 @@ impl SettingsModal {
             section: SettingsSection::General,
             search_input,
             _sub_search: sub_search,
+            form_scroll_handle: ScrollHandle::new(),
             state: SettingsState::new(config, config_path),
         }
     }
@@ -91,12 +94,21 @@ impl SettingsModal {
         let placeholder = strings(config.locale).settings_search_placeholder;
         self.state.replace_config(config);
         self.state.clear_transients();
+        self.form_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.search_input.update(cx, |inp, cx| {
             inp.set_placeholder(placeholder, window, cx);
             inp.set_value("", window, cx);
         });
         integration::load_status(&mut self.state);
         self.visible = true;
+        cx.notify();
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |inp, cx| {
+            inp.focus(window, cx);
+            inp.select_all(window, cx);
+        });
         cx.notify();
     }
 
@@ -135,6 +147,7 @@ impl SettingsModal {
     }
 
     pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
@@ -149,6 +162,7 @@ impl SettingsModal {
     ) {
         self.section = section;
         self.state.clear_transients();
+        self.form_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
@@ -211,6 +225,7 @@ impl Render for SettingsModal {
             section,
             feedback,
             &self.search_input,
+            &self.form_scroll_handle,
             !query.trim().is_empty(),
             hits,
             s,

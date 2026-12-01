@@ -18,6 +18,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, strings};
 use crate::ui::common::file_icons::file_icon_and_color;
+use crate::ui::styles::{active_style_spec, card_shadows, eyebrow_label};
 
 const MOD_KEY: &str = if cfg!(target_os = "macos") {
     "Cmd"
@@ -62,6 +63,7 @@ pub fn render_welcome<V: 'static>(
     let s = strings(props.locale);
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
+    let style = active_style_spec(cx);
 
     let shortcuts: [(String, &'static str); 10] = [
         (format!("{MOD_KEY}+O"), s.shortcut_open_file),
@@ -122,7 +124,7 @@ pub fn render_welcome<V: 'static>(
                                 .w(px(48.0))
                                 .h(px(48.0))
                                 .object_fit(gpui::ObjectFit::Contain)
-                                .rounded_lg()
+                                .rounded(px(style.card_radius))
                                 .flex_shrink_0(),
                         )
                         .child(
@@ -148,12 +150,20 @@ pub fn render_welcome<V: 'static>(
                                             div()
                                                 .px_2()
                                                 .py_0p5()
-                                                .rounded_full()
-                                                .bg(colors.muted)
-                                                .border_1()
-                                                .border_color(colors.border)
+                                                .rounded(px(style.badge_radius))
+                                                .when(style.wireframe_badges, |d| {
+                                                    d.bg(gpui::transparent_black())
+                                                        .border_1()
+                                                        .border_color(colors.border)
+                                                        .text_color(colors.foreground)
+                                                })
+                                                .when(!style.wireframe_badges, |d| {
+                                                    d.bg(colors.muted)
+                                                        .border_1()
+                                                        .border_color(colors.border)
+                                                        .text_color(colors.muted_foreground)
+                                                })
                                                 .text_size(px(11.0))
-                                                .text_color(colors.muted_foreground)
                                                 .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                                         ),
                                 )
@@ -174,7 +184,14 @@ pub fn render_welcome<V: 'static>(
                         .gap_2()
                         .child(
                             Button::new("welcome-open-file")
-                                .primary()
+                                .when(style.cta_outlined, |b| {
+                                    b.outline()
+                                        .bg(gpui::transparent_black())
+                                        .border_color(colors.foreground)
+                                        .text_color(colors.foreground)
+                                })
+                                .when(!style.cta_outlined, |b| b.primary())
+                                .rounded(px(style.cta_radius))
                                 .cursor_pointer()
                                 .icon(LucideIcon::FileText)
                                 .label(s.open_file)
@@ -185,6 +202,11 @@ pub fn render_welcome<V: 'static>(
                         .child(
                             Button::new("welcome-open-folder")
                                 .outline()
+                                .rounded(px(style.control_radius))
+                                .when(style.secondary_outline_ink, |b| {
+                                    b.bg(colors.popover)
+                                        .border_color(colors.foreground.opacity(0.75))
+                                })
                                 .cursor_pointer()
                                 .icon(LucideIcon::FolderOpen)
                                 .label(s.open_folder)
@@ -196,6 +218,11 @@ pub fn render_welcome<V: 'static>(
                             d.child(
                                 Button::new("welcome-reopen-folder")
                                     .outline()
+                                    .rounded(px(style.control_radius))
+                                    .when(style.secondary_outline_ink, |b| {
+                                        b.bg(colors.popover)
+                                            .border_color(colors.foreground.opacity(0.75))
+                                    })
                                     .cursor_pointer()
                                     .icon(LucideIcon::Folder)
                                     .label(format!("{}: {}", s.welcome_reopen_folder, folder_name))
@@ -214,6 +241,11 @@ pub fn render_welcome<V: 'static>(
                             d.child(
                                 Button::new("welcome-restore-session")
                                     .outline()
+                                    .rounded(px(style.control_radius))
+                                    .when(style.secondary_outline_ink, |b| {
+                                        b.bg(colors.popover)
+                                            .border_color(colors.foreground.opacity(0.75))
+                                    })
                                     .cursor_pointer()
                                     .icon(LucideIcon::FileClock)
                                     .label(format!(
@@ -239,10 +271,11 @@ pub fn render_welcome<V: 'static>(
                                 .flex_1()
                                 .min_w_0()
                                 .p_4()
-                                .rounded_xl()
+                                .rounded(px(style.card_radius))
                                 .border_1()
                                 .border_color(colors.border)
-                                .bg(colors.muted.opacity(0.24))
+                                .bg(colors.popover)
+                                .when(style.enable_shadow, |d| d.shadow(card_shadows(&style)))
                                 .flex()
                                 .flex_col()
                                 .gap_2p5()
@@ -259,10 +292,21 @@ pub fn render_welcome<V: 'static>(
                                                 .gap_2()
                                                 .child(
                                                     div()
-                                                        .text_size(px(13.0))
+                                                        .text_size(px(if style.mono_eyebrow {
+                                                            11.5
+                                                        } else {
+                                                            13.0
+                                                        }))
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(colors.foreground)
-                                                        .child(s.recent_files),
+                                                        .when(style.mono_eyebrow, |d| {
+                                                            d.font_family(
+                                                                cx.theme()
+                                                                    .mono_font_family
+                                                                    .clone(),
+                                                            )
+                                                        })
+                                                        .child(eyebrow_label(s.recent_files, &style)),
                                                 )
                                                 .when(!props.recent_files.is_empty(), |d| {
                                                     d.child(
@@ -361,7 +405,7 @@ pub fn render_welcome<V: 'static>(
                                             .id(("recent-item", ix))
                                             .px_2p5()
                                             .py_2()
-                                            .rounded_lg()
+                                            .rounded(px(style.control_radius))
                                             .cursor_pointer()
                                             .hover(|st| st.bg(colors.list_hover))
                                             .tooltip(move |window, cx| {
@@ -380,7 +424,7 @@ pub fn render_welcome<V: 'static>(
                                                 div()
                                                     .w(px(28.0))
                                                     .h(px(28.0))
-                                                    .rounded_md()
+                                                    .rounded(px((style.control_radius - 1.0).max(3.0)))
                                                     .bg(icon_color.opacity(0.12))
                                                     .flex_shrink_0()
                                                     .flex()
@@ -440,7 +484,7 @@ pub fn render_welcome<V: 'static>(
                                                             .id(("recent-remove", ix))
                                                             .w(px(20.0))
                                                             .h(px(20.0))
-                                                            .rounded_sm()
+                                                            .rounded(px((style.control_radius - 2.0).max(2.0)))
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
@@ -486,10 +530,10 @@ pub fn render_welcome<V: 'static>(
                                         .mt_auto()
                                         .px_3()
                                         .py_2()
-                                        .rounded_lg()
-                                        .bg(colors.background.opacity(0.65))
+                                        .rounded(px(style.control_radius))
+                                        .bg(colors.muted)
                                         .border_1()
-                                        .border_color(colors.border.opacity(0.75))
+                                        .border_color(colors.border)
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -506,10 +550,11 @@ pub fn render_welcome<V: 'static>(
                                 .w(px(272.0))
                                 .flex_shrink_0()
                                 .p_4()
-                                .rounded_xl()
+                                .rounded(px(style.card_radius))
                                 .border_1()
                                 .border_color(colors.border)
-                                .bg(colors.muted.opacity(0.24))
+                                .bg(colors.popover)
+                                .when(style.enable_shadow, |d| d.shadow(card_shadows(&style)))
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
@@ -519,11 +564,20 @@ pub fn render_welcome<V: 'static>(
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
-                                        .text_size(px(13.0))
+                                        .text_size(px(if style.mono_eyebrow {
+                                            11.5
+                                        } else {
+                                            13.0
+                                        }))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(colors.foreground)
+                                        .when(style.mono_eyebrow, |d| {
+                                            d.font_family(
+                                                cx.theme().mono_font_family.clone(),
+                                            )
+                                        })
                                         .child(Icon::new(LucideIcon::Keyboard).xsmall())
-                                        .child(s.shortcuts_title),
+                                        .child(eyebrow_label(s.shortcuts_title, &style)),
                                 )
                                 .children(shortcuts.into_iter().map(|(keys, desc)| {
                                     div()
@@ -546,8 +600,8 @@ pub fn render_welcome<V: 'static>(
                                                 .flex_shrink_0()
                                                 .px_1p5()
                                                 .py_0p5()
-                                                .rounded_sm()
-                                                .bg(colors.background.opacity(0.85))
+                                                .rounded(px((style.control_radius - 2.0).max(3.0)))
+                                                .bg(colors.muted)
                                                 .border_1()
                                                 .border_color(colors.border)
                                                 .text_size(px(10.5))

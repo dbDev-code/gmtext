@@ -19,6 +19,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::file_assoc::{ExtensionStatus, query_integration_status};
 use crate::i18n::{Strings, strings};
+use crate::ui::styles::active_style_spec;
 
 use super::SettingsModal;
 use super::state::SettingsState;
@@ -154,15 +155,24 @@ pub(super) fn render(
         (s.assoc_status_unregistered, colors.muted_foreground)
     };
 
+    let spec = active_style_spec(cx);
     let warnings = div()
         .flex()
         .flex_col()
         .gap_1p5()
         .when(status.path_mismatch, |d| {
-            d.child(assoc_warning(s.assoc_path_mismatch_warn, &colors))
+            d.child(assoc_warning(
+                s.assoc_path_mismatch_warn,
+                &colors,
+                spec.control_radius,
+            ))
         })
         .when(status.is_debug_build_path, |d| {
-            d.child(assoc_warning(s.assoc_debug_path_notice, &colors))
+            d.child(assoc_warning(
+                s.assoc_debug_path_notice,
+                &colors,
+                spec.control_radius,
+            ))
         });
     let has_warnings = status.path_mismatch || status.is_debug_build_path;
 
@@ -280,9 +290,11 @@ pub(super) fn render(
                 })),
         );
 
+    let spec = active_style_spec(cx);
     settings_card(
         Some(s.settings_grp_system_integration),
         &colors,
+        &spec,
         vec![
             div()
                 .flex()
@@ -298,6 +310,7 @@ pub(super) fn render(
                 s.settings_context_menu_desc,
                 status.context_menu_enabled,
                 &colors,
+                &active_style_spec(cx),
                 cx.listener(|this, checked: &bool, _, cx| {
                     apply_context_menu(&mut this.state, *checked);
                     cx.notify();
@@ -322,6 +335,8 @@ fn render_assoc_row(
     let subtitle = row_subtitle(ext, s.assoc_status_other);
     let is_default = ext.is_default;
 
+    let spec = active_style_spec(cx);
+
     div()
         .px_4()
         .py_2()
@@ -333,7 +348,7 @@ fn render_assoc_row(
                 .w(px(34.0))
                 .h(px(34.0))
                 .flex_shrink_0()
-                .rounded_lg()
+                .rounded(px(spec.control_radius))
                 .bg(accent.opacity(0.14))
                 .text_color(accent)
                 .flex()
@@ -394,11 +409,15 @@ fn row_subtitle(ext: &ExtensionStatus, other_label: &str) -> String {
     }
 }
 
-fn assoc_warning(text: &'static str, colors: &gpui_component::ThemeColor) -> AnyElement {
+fn assoc_warning(
+    text: &'static str,
+    colors: &gpui_component::ThemeColor,
+    radius: f32,
+) -> AnyElement {
     div()
         .px_2p5()
         .py_1p5()
-        .rounded_md()
+        .rounded(px(radius))
         .border_1()
         .border_color(colors.warning.opacity(0.35))
         .bg(colors.warning.opacity(0.12))

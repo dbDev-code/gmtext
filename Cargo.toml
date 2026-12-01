@@ -5,7 +5,6 @@ edition = "2024"
 description = "High-performance desktop text and Markdown viewer built with Rust, GPUI, and gpui-component"
 license = "MIT"
 repository = "https://github.com/dbDev-code/gmtext"
-homepage = "https://github.com/dbDev-code/gmtext"
 readme = "README.md"
 keywords = ["gpui", "markdown", "text-viewer", "huge-file", "desktop"]
 categories = ["gui", "text-editors"]

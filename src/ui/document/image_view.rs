@@ -7,7 +7,8 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollEvent, Styled, StyledImage as _, Window, div, img, point, px,
+    ScrollEvent, Styled, StyledImage as _, Window, div, img, point, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -17,6 +18,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 use crate::i18n::{Locale, strings};
 use crate::markdown::StandaloneImageStatus;
 use crate::ui::shell::welcome::format_file_size;
+use crate::ui::styles::{UiStyleSpec, active_style_spec, card_shadows};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ImageViewEvent {
@@ -145,6 +147,7 @@ impl Render for ImagePreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+        let style = active_style_spec(cx);
 
         if matches!(self.status, StandaloneImageStatus::Ready { .. })
             && self.auto_fit_pending
@@ -305,9 +308,9 @@ impl Render for ImagePreviewView {
                                     .top(self.pan.y)
                                     .w(px(disp_w))
                                     .h(px(disp_h))
-                                    .rounded_md()
+                                    .rounded(px(style.card_radius))
                                     .overflow_hidden()
-                                    .shadow_md()
+                                    .when(style.enable_shadow, |d| d.shadow(card_shadows(&style)))
                                     .child(
                                         img(path.clone())
                                             .id("standalone-image-img")
@@ -320,6 +323,7 @@ impl Render for ImagePreviewView {
                                                     colors.muted_foreground,
                                                     colors.border,
                                                     colors.popover,
+                                                    style.card_radius,
                                                 )
                                             }),
                                     ),
@@ -357,6 +361,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-zoom-out")
                                             .xsmall()
                                             .ghost()
+                                            .rounded(px(style.control_radius))
                                             .cursor_pointer()
                                             .icon(LucideIcon::ZoomOut)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -368,6 +373,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-zoom-100")
                                             .xsmall()
                                             .outline()
+                                            .rounded(px(style.control_radius))
                                             .cursor_pointer()
                                             .label(zoom_pct)
                                             .tooltip(s.image_view_actual)
@@ -380,6 +386,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-zoom-in")
                                             .xsmall()
                                             .ghost()
+                                            .rounded(px(style.control_radius))
                                             .cursor_pointer()
                                             .icon(LucideIcon::ZoomIn)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -391,6 +398,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-fit")
                                             .xsmall()
                                             .outline()
+                                            .rounded(px(style.control_radius))
                                             .cursor_pointer()
                                             .icon(LucideIcon::Maximize2)
                                             .label(s.image_view_fit)
@@ -403,6 +411,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-open-ext")
                                             .xsmall()
                                             .outline()
+                                            .rounded(px(style.control_radius))
                                             .cursor_pointer()
                                             .icon(LucideIcon::ExternalLink)
                                             .label(s.lightbox_open_external)
@@ -420,14 +429,25 @@ impl Render for ImagePreviewView {
                 Some(*file_size),
                 s.image_open_as_text,
                 &colors,
+                &style,
                 cx,
             ),
-            StandaloneImageStatus::Unsupported => {
-                self.render_guard_card(s.image_unsupported, None, s.image_open_as_text, &colors, cx)
-            }
-            StandaloneImageStatus::Missing => {
-                self.render_guard_card(s.image_missing, None, s.image_open_as_text, &colors, cx)
-            }
+            StandaloneImageStatus::Unsupported => self.render_guard_card(
+                s.image_unsupported,
+                None,
+                s.image_open_as_text,
+                &colors,
+                &style,
+                cx,
+            ),
+            StandaloneImageStatus::Missing => self.render_guard_card(
+                s.image_missing,
+                None,
+                s.image_open_as_text,
+                &colors,
+                &style,
+                cx,
+            ),
         }
     }
 }
@@ -439,6 +459,7 @@ impl ImagePreviewView {
         size_bytes: Option<u64>,
         action_label: &'static str,
         colors: &gpui_component::ThemeColor,
+        style: &UiStyleSpec,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self
@@ -462,10 +483,11 @@ impl ImagePreviewView {
                 div()
                     .w(px(440.0))
                     .p_6()
-                    .rounded_xl()
+                    .rounded(px(style.card_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
+                    .when(style.enable_shadow, |d| d.shadow(card_shadows(style)))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -499,6 +521,7 @@ impl ImagePreviewView {
                             Button::new("image-open-as-text")
                                 .small()
                                 .outline()
+                                .rounded(px(style.control_radius))
                                 .cursor_pointer()
                                 .label(action_label)
                                 .on_click(cx.listener(|_, _, _, cx| {
@@ -517,11 +540,12 @@ fn render_error_card_inline(
     fg: gpui::Hsla,
     border: gpui::Hsla,
     bg: gpui::Hsla,
+    radius: f32,
 ) -> AnyElement {
     div()
         .size_full()
         .p_4()
-        .rounded_md()
+        .rounded(px(radius))
         .border_1()
         .border_color(border)
         .bg(bg)

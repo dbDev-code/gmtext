@@ -11,11 +11,13 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use super::*;
 use crate::ui::document::split_view::render_split_view;
+use crate::ui::styles::{active_style_spec, card_shadows};
 
 impl Render for TabSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+        let style = active_style_spec(cx);
 
         if self.is_image_file && self.image_preview_visible {
             return self.image_view.clone().into_any_element();
@@ -33,10 +35,11 @@ impl Render for TabSession {
                     div()
                         .w(px(440.0))
                         .p_6()
-                        .rounded_xl()
+                        .rounded(px(style.card_radius))
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.popover)
+                        .when(style.enable_shadow, |d| d.shadow(card_shadows(&style)))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -82,6 +85,10 @@ impl Render for TabSession {
                                 Button::new("binary-open-anyway")
                                     .small()
                                     .outline()
+                                    .rounded(px(style.control_radius))
+                                    .when(style.secondary_outline_ink, |b| {
+                                        b.border_color(colors.foreground.opacity(0.75))
+                                    })
                                     .cursor_pointer()
                                     .label(s.binary_open_anyway)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -146,7 +153,14 @@ impl Render for TabSession {
                         .child(
                             Button::new("force-md-preview")
                                 .xsmall()
-                                .primary()
+                                .when(style.cta_outlined, |b| {
+                                    b.outline()
+                                        .bg(gpui::transparent_black())
+                                        .border_color(colors.foreground)
+                                        .text_color(colors.foreground)
+                                })
+                                .when(!style.cta_outlined, |b| b.primary())
+                                .rounded(px(style.cta_radius))
                                 .cursor_pointer()
                                 .icon(LucideIcon::Eye)
                                 .label(s.huge_md_force_render)
@@ -209,6 +223,7 @@ impl Render for TabSession {
                             Button::new("dismiss-json-error")
                                 .xsmall()
                                 .ghost()
+                                .rounded(px(style.control_radius))
                                 .cursor_pointer()
                                 .icon(LucideIcon::Close)
                                 .on_click(cx.listener(|this, _, _, cx| {

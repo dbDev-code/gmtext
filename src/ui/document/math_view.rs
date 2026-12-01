@@ -18,6 +18,7 @@ pub struct MathRenderProps<'a> {
     pub nodes: &'a [MathNode],
     pub base_fs: f32,
     pub is_dark: bool,
+    pub card_radius: f32,
     pub colors: &'a ThemeColor,
     pub mono_font: SharedString,
     pub copied: bool,
@@ -38,10 +39,12 @@ pub fn render_math_block(
     };
     let tex_copy = props.tex.to_string();
 
+    let card_radius = props.card_radius;
+
     div()
         .w_full()
         .my_2()
-        .rounded(px(8.0))
+        .rounded(px(card_radius))
         .border_1()
         .border_color(props.colors.border.opacity(0.65))
         .bg(card_bg)
@@ -95,8 +98,8 @@ pub fn render_math_block(
                 .flex()
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
-                .rounded_bl(px(7.0))
-                .rounded_br(px(7.0))
+                .rounded_bl(px((card_radius - 1.0).max(0.0)))
+                .rounded_br(px((card_radius - 1.0).max(0.0)))
                 .child(
                     div()
                         .min_w_full()

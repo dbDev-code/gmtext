@@ -5,8 +5,8 @@
 
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
-    relative,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,6 +15,7 @@ use gpui_component::{FocusableExt as _, Sizable as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::Strings;
+use crate::ui::styles::{UiStyleSpec, active_style_spec, eyebrow_label, modal_shadows};
 
 use super::state::SettingSearchHit;
 use super::{SettingsModal, SettingsSection};
@@ -30,6 +31,7 @@ pub(super) fn render(
     section: SettingsSection,
     feedback: Option<SharedString>,
     search_input: &Entity<InputState>,
+    form_scroll_handle: &ScrollHandle,
     has_query: bool,
     search_hits: Option<Vec<SettingSearchHit>>,
     s: &Strings,
@@ -38,6 +40,8 @@ pub(super) fn render(
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
+    let spec = active_style_spec(cx);
+    let mono_font = cx.theme().mono_font_family.clone();
 
     let primary_nav = [
         (
@@ -98,7 +102,7 @@ pub(super) fn render(
         .id("settings-modal-backdrop")
         .absolute()
         .inset_0()
-        .bg(gpui::black().opacity(0.52))
+        .bg(colors.overlay)
         .occlude()
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
@@ -118,11 +122,11 @@ pub(super) fn render(
                 .h(px(640.0))
                 .max_w(relative(0.94))
                 .max_h(relative(0.92))
-                .rounded(px(14.0))
+                .rounded(px(spec.panel_radius))
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.background)
-                .shadow_2xl()
+                .when(spec.enable_shadow, |d| d.shadow(modal_shadows(&spec)))
                 .overflow_hidden()
                 .flex()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -133,8 +137,8 @@ pub(super) fn render(
                         .w(px(228.0))
                         .flex_shrink_0()
                         .h_full()
-                        .rounded_tl(px(13.0))
-                        .rounded_bl(px(13.0))
+                        .rounded_tl(px((spec.panel_radius - 1.0).max(0.0)))
+                        .rounded_bl(px((spec.panel_radius - 1.0).max(0.0)))
                         .bg(colors.sidebar)
                         .border_r_1()
                         .border_color(colors.border)
@@ -158,9 +162,31 @@ pub(super) fn render(
                                             div()
                                                 .w(px(26.0))
                                                 .h(px(26.0))
-                                                .rounded_lg()
-                                                .bg(colors.primary.opacity(0.14))
-                                                .text_color(colors.primary)
+                                                .rounded(px(spec.control_radius))
+                                                .when(spec.wireframe_badges, |d| {
+                                                    d.bg(gpui::transparent_black())
+                                                        .border_1()
+                                                        .border_color(colors.border)
+                                                        .text_color(colors.foreground)
+                                                })
+                                                .when(
+                                                    !spec.wireframe_badges
+                                                        && spec.restrained_chrome_accent,
+                                                    |d| {
+                                                        d.bg(colors.muted)
+                                                            .border_1()
+                                                            .border_color(colors.border)
+                                                            .text_color(colors.foreground)
+                                                    },
+                                                )
+                                                .when(
+                                                    !spec.wireframe_badges
+                                                        && !spec.restrained_chrome_accent,
+                                                    |d| {
+                                                        d.bg(colors.primary.opacity(0.14))
+                                                            .text_color(colors.primary)
+                                                    },
+                                                )
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -181,11 +207,19 @@ pub(super) fn render(
                                     div()
                                         .px_1p5()
                                         .py_0p5()
-                                        .rounded_sm()
-                                        .bg(colors.muted.opacity(0.75))
+                                        .rounded(px(spec.badge_radius))
+                                        .when(spec.wireframe_badges, |d| {
+                                            d.bg(gpui::transparent_black())
+                                                .border_1()
+                                                .border_color(colors.border)
+                                                .text_color(colors.foreground)
+                                        })
+                                        .when(!spec.wireframe_badges, |d| {
+                                            d.bg(colors.muted.opacity(0.75))
+                                                .text_color(colors.muted_foreground)
+                                        })
                                         .text_size(px(10.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(colors.muted_foreground)
                                         .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                                 ),
                         )
@@ -203,8 +237,13 @@ pub(super) fn render(
                                 .child(
                                     div()
                                         .h(px(32.0))
-                                        .px_2p5()
-                                        .rounded_lg()
+                                        .when(spec.pill_search_bar, |d| d.px_3())
+                                        .when(!spec.pill_search_bar, |d| d.px_2p5())
+                                        .rounded(px(if spec.pill_search_bar {
+                                            9999.0
+                                        } else {
+                                            spec.control_radius
+                                        }))
                                         .border_1()
                                         .border_color(colors.border.opacity(0.85))
                                         .bg(colors.background)
@@ -246,22 +285,30 @@ pub(super) fn render(
                                         }),
                                 ),
                         )
-                        .child(nav_group_header(s.settings_nav_grp_prefs, &colors))
+                        .child(nav_group_header(
+                            s.settings_nav_grp_prefs,
+                            &colors,
+                            &spec,
+                            &mono_font,
+                        ))
                         .child(
                             div().flex().flex_col().gap_0p5().children(
                                 primary_nav
                                     .into_iter()
                                     .enumerate()
                                     .map(|(ix, (sec, ic, lbl))| {
-                                        render_nav_item(section, has_query, ix, sec, ic, lbl, cx)
+                                        render_nav_item(
+                                            section, has_query, ix, sec, ic, lbl, &spec, cx,
+                                        )
                                     }),
                             ),
                         )
-                        .child(
-                            div()
-                                .pt_3p5()
-                                .child(nav_group_header(s.settings_nav_grp_system, &colors)),
-                        )
+                        .child(div().pt_3p5().child(nav_group_header(
+                            s.settings_nav_grp_system,
+                            &colors,
+                            &spec,
+                            &mono_font,
+                        )))
                         .child(
                             div().flex().flex_col().gap_0p5().children(
                                 secondary_nav.into_iter().enumerate().map(
@@ -273,6 +320,7 @@ pub(super) fn render(
                                             sec,
                                             ic,
                                             lbl,
+                                            &spec,
                                             cx,
                                         )
                                     },
@@ -292,15 +340,23 @@ pub(super) fn render(
                                         div()
                                             .px_2p5()
                                             .py_1p5()
-                                            .rounded_lg()
-                                            .bg(colors.primary.opacity(0.14))
-                                            .border_1()
-                                            .border_color(colors.primary.opacity(0.35))
+                                            .rounded(px(spec.control_radius))
+                                            .when(spec.wireframe_badges, |d| {
+                                                d.bg(gpui::transparent_black())
+                                                    .border_1()
+                                                    .border_color(colors.border)
+                                                    .text_color(colors.foreground)
+                                            })
+                                            .when(!spec.wireframe_badges, |d| {
+                                                d.bg(colors.primary.opacity(0.14))
+                                                    .border_1()
+                                                    .border_color(colors.primary.opacity(0.35))
+                                                    .text_color(colors.primary)
+                                            })
                                             .flex()
                                             .items_center()
                                             .gap_1p5()
                                             .text_size(px(11.5))
-                                            .text_color(colors.primary)
                                             .child(
                                                 gpui_component::Icon::new(LucideIcon::Check)
                                                     .xsmall(),
@@ -323,7 +379,7 @@ pub(super) fn render(
                                             div()
                                                 .px_1p5()
                                                 .py_0p5()
-                                                .rounded_sm()
+                                                .rounded(px((spec.control_radius - 2.0).max(2.0)))
                                                 .bg(colors.muted.opacity(if is_dark {
                                                     0.65
                                                 } else {
@@ -343,8 +399,8 @@ pub(super) fn render(
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .rounded_tr(px(13.0))
-                        .rounded_br(px(13.0))
+                        .rounded_tr(px((spec.panel_radius - 1.0).max(0.0)))
+                        .rounded_br(px((spec.panel_radius - 1.0).max(0.0)))
                         .bg(colors.background)
                         .flex()
                         .flex_col()
@@ -370,11 +426,35 @@ pub(super) fn render(
                                             div()
                                                 .w(px(34.0))
                                                 .h(px(34.0))
-                                                .rounded_lg()
-                                                .bg(colors.primary.opacity(0.12))
-                                                .border_1()
-                                                .border_color(colors.primary.opacity(0.24))
-                                                .text_color(colors.primary)
+                                                .rounded(px(spec.control_radius))
+                                                .when(spec.wireframe_badges, |d| {
+                                                    d.bg(gpui::transparent_black())
+                                                        .border_1()
+                                                        .border_color(colors.border)
+                                                        .text_color(colors.foreground)
+                                                })
+                                                .when(
+                                                    !spec.wireframe_badges
+                                                        && spec.restrained_chrome_accent,
+                                                    |d| {
+                                                        d.bg(colors.muted)
+                                                            .border_1()
+                                                            .border_color(colors.border)
+                                                            .text_color(colors.foreground)
+                                                    },
+                                                )
+                                                .when(
+                                                    !spec.wireframe_badges
+                                                        && !spec.restrained_chrome_accent,
+                                                    |d| {
+                                                        d.bg(colors.primary.opacity(0.12))
+                                                            .border_1()
+                                                            .border_color(
+                                                                colors.primary.opacity(0.24),
+                                                            )
+                                                            .text_color(colors.primary)
+                                                    },
+                                                )
                                                 .flex_shrink_0()
                                                 .flex()
                                                 .items_center()
@@ -417,7 +497,7 @@ pub(super) fn render(
                                             div()
                                                 .px_2()
                                                 .py_0p5()
-                                                .rounded_md()
+                                                .rounded(px(spec.badge_radius))
                                                 .bg(colors.muted.opacity(0.6))
                                                 .border_1()
                                                 .border_color(colors.border.opacity(0.75))
@@ -443,6 +523,7 @@ pub(super) fn render(
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
+                                .track_scroll(form_scroll_handle)
                                 .px_7()
                                 .py_5()
                                 .child(main_body),
@@ -452,14 +533,20 @@ pub(super) fn render(
         .into_any_element()
 }
 
-fn nav_group_header(label: &'static str, colors: &gpui_component::ThemeColor) -> gpui::Div {
+fn nav_group_header(
+    label: &'static str,
+    colors: &gpui_component::ThemeColor,
+    spec: &crate::ui::styles::UiStyleSpec,
+    mono_font: &gpui::SharedString,
+) -> gpui::Div {
     div()
         .px_2p5()
         .pb_1p5()
-        .text_size(px(10.5))
+        .text_size(px(if spec.mono_eyebrow { 10.0 } else { 10.5 }))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(colors.muted_foreground.opacity(0.78))
-        .child(label)
+        .when(spec.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+        .child(eyebrow_label(label, spec))
 }
 
 fn render_search_results(
@@ -468,6 +555,7 @@ fn render_search_results(
     cx: &mut Context<SettingsModal>,
 ) -> AnyElement {
     let colors = cx.theme().colors;
+    let spec = active_style_spec(cx);
     if hits.is_empty() {
         return div()
             .h(px(280.0))
@@ -507,7 +595,7 @@ fn render_search_results(
                 .id(("settings-search-hit", ix))
                 .px_4()
                 .py_3()
-                .rounded_xl()
+                .rounded(px(spec.card_radius))
                 .border_1()
                 .border_color(colors.border.opacity(0.75))
                 .bg(colors.popover)
@@ -534,11 +622,19 @@ fn render_search_results(
                             div()
                                 .w(px(30.0))
                                 .h(px(30.0))
-                                .rounded_lg()
-                                .bg(colors.muted.opacity(0.7))
-                                .border_1()
-                                .border_color(colors.border.opacity(0.5))
-                                .text_color(colors.muted_foreground)
+                                .rounded(px(spec.control_radius))
+                                .when(spec.wireframe_badges, |d| {
+                                    d.bg(gpui::transparent_black())
+                                        .border_1()
+                                        .border_color(colors.border)
+                                        .text_color(colors.foreground)
+                                })
+                                .when(!spec.wireframe_badges, |d| {
+                                    d.bg(colors.muted.opacity(0.7))
+                                        .border_1()
+                                        .border_color(colors.border.opacity(0.5))
+                                        .text_color(colors.muted_foreground)
+                                })
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -579,11 +675,30 @@ fn render_search_results(
                             div()
                                 .px_2()
                                 .py_0p5()
-                                .rounded_md()
-                                .bg(colors.primary.opacity(0.1))
+                                .rounded(px(spec.badge_radius))
+                                .when(spec.wireframe_badges, |d| {
+                                    d.bg(gpui::transparent_black())
+                                        .border_1()
+                                        .border_color(colors.border)
+                                        .text_color(colors.foreground)
+                                })
+                                .when(
+                                    !spec.wireframe_badges && spec.restrained_chrome_accent,
+                                    |d| {
+                                        d.bg(colors.muted)
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .text_color(colors.foreground)
+                                    },
+                                )
+                                .when(
+                                    !spec.wireframe_badges && !spec.restrained_chrome_accent,
+                                    |d| {
+                                        d.bg(colors.primary.opacity(0.1)).text_color(colors.primary)
+                                    },
+                                )
                                 .text_size(px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(colors.primary)
                                 .child(hit.section_label),
                         )
                         .child(
@@ -631,6 +746,7 @@ fn section_meta(section: SettingsSection, s: &Strings) -> (LucideIcon, &'static 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_nav_item(
     active_section: SettingsSection,
     searching: bool,
@@ -638,15 +754,34 @@ fn render_nav_item(
     sec: SettingsSection,
     icon: LucideIcon,
     label: &'static str,
+    spec: &UiStyleSpec,
     cx: &mut Context<SettingsModal>,
 ) -> gpui::Stateful<gpui::Div> {
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
     let active = !searching && active_section == sec;
-    let active_bg = if is_dark {
+    let active_bg = if spec.wireframe_badges {
+        colors.popover
+    } else if spec.restrained_chrome_accent {
+        if is_dark {
+            colors.popover
+        } else {
+            colors.background
+        }
+    } else if is_dark {
         colors.list_active
     } else {
         colors.background
+    };
+    let indicator_color = if spec.wireframe_badges || spec.pill_sidebar_tabs {
+        colors.foreground
+    } else {
+        colors.primary
+    };
+    let active_icon_color = if spec.wireframe_badges || spec.restrained_chrome_accent {
+        colors.foreground
+    } else {
+        colors.primary
     };
     div()
         .id(("settings-nav", ix))
@@ -654,11 +789,19 @@ fn render_nav_item(
         .pl_3()
         .pr_2p5()
         .py_2()
-        .rounded_lg()
+        .rounded(px(if spec.pill_sidebar_tabs {
+            9999.0
+        } else {
+            spec.control_radius
+        }))
         .cursor_pointer()
         .border_1()
         .border_color(if active {
-            colors.border.opacity(0.7)
+            if spec.wireframe_badges {
+                colors.border
+            } else {
+                colors.border.opacity(0.75)
+            }
         } else {
             gpui::transparent_black()
         })
@@ -680,7 +823,7 @@ fn render_nav_item(
                     .w(px(3.0))
                     .h(px(16.0))
                     .rounded_full()
-                    .bg(colors.primary),
+                    .bg(indicator_color),
             )
         })
         .flex()
@@ -690,7 +833,7 @@ fn render_nav_item(
             div()
                 .flex_shrink_0()
                 .text_color(if active {
-                    colors.primary
+                    active_icon_color
                 } else {
                     colors.muted_foreground
                 })

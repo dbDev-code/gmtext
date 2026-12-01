@@ -2,7 +2,8 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div, px,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -11,6 +12,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, strings};
+use crate::ui::styles::{active_style_spec, modal_shadows};
 
 /// Event emitted when the user confirms a target 0-based line index.
 #[derive(Debug, Clone, Copy)]
@@ -116,12 +118,13 @@ impl Render for GotoLineModal {
 
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
 
         div()
             .id("goto-line-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(0.32))
+            .bg(colors.overlay)
             .occlude()
             .on_scroll(|_, _, cx| {
                 cx.stop_propagation();
@@ -142,11 +145,11 @@ impl Render for GotoLineModal {
                     .role(gpui::Role::Dialog)
                     .w(px(380.0))
                     .p_3()
-                    .rounded_lg()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_lg()
+                    .when(spec.enable_shadow, |d| d.shadow(modal_shadows(&spec)))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -169,6 +172,7 @@ impl Render for GotoLineModal {
                                 Button::new("goto-close")
                                     .xsmall()
                                     .ghost()
+                                    .rounded(px(spec.control_radius))
                                     .cursor_pointer()
                                     .icon(LucideIcon::Close)
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),

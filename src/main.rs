@@ -19,8 +19,8 @@ use gpui_kit_assets::AllAssets;
 use gmtext::config::ConfigStore;
 
 use crate::actions::register_keybindings;
-use crate::ui::common::theme_palette::apply_theme;
 use crate::ui::shell::app_shell::GmtextApp;
+use crate::ui::styles::apply_style;
 
 const BRAND_LOGO_PATH: &str = "brand/gmtext.png";
 const BRAND_LOGO_BYTES: &[u8] = include_bytes!("../assets/icons/gmtext.png");
@@ -65,9 +65,9 @@ fn main() {
     app.run(move |cx| {
         gpui_component::init(cx);
         register_keybindings(cx);
-        apply_theme(
+        apply_style(
             config.theme_mode,
-            config.color_scheme,
+            config.ui_style,
             config.mono_font_family.as_deref(),
             config.ui_font_family.as_deref(),
             None,
@@ -98,9 +98,9 @@ fn main() {
 
         cx.open_window(options, move |window, cx| {
             // Re-apply System theme now that the window handle exists on Windows/macOS.
-            apply_theme(
+            apply_style(
                 config_clone.theme_mode,
-                config_clone.color_scheme,
+                config_clone.ui_style,
                 config_clone.mono_font_family.as_deref(),
                 config_clone.ui_font_family.as_deref(),
                 Some(window),

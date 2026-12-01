@@ -6,6 +6,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::config::DefaultMdMode;
 use crate::i18n::Strings;
+use crate::ui::styles::active_style_spec;
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
@@ -21,6 +22,7 @@ pub(super) fn render(
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
+    let spec = active_style_spec(cx);
 
     let modes = [
         (DefaultMdMode::Source, s.mode_source, LucideIcon::Code),
@@ -37,6 +39,7 @@ pub(super) fn render(
 
     let mode_control = segmented_track(
         &colors,
+        &spec,
         modes.into_iter().enumerate().map(|(ix, (m, lbl, ic))| {
             let active = state.config.default_md_mode == m;
             segment_item(
@@ -46,6 +49,7 @@ pub(super) fn render(
                 active,
                 is_dark,
                 &colors,
+                &spec,
                 cx.listener(move |this, _, _, cx| {
                     this.commit(cx, |cfg| cfg.default_md_mode = m);
                 }),
@@ -55,6 +59,7 @@ pub(super) fn render(
 
     let width_control = segmented_track(
         &colors,
+        &spec,
         widths.into_iter().enumerate().map(|(ix, (w, lbl))| {
             let active = state.config.md_max_width == w;
             segment_item(
@@ -64,6 +69,7 @@ pub(super) fn render(
                 active,
                 is_dark,
                 &colors,
+                &spec,
                 cx.listener(move |this, _, _, cx| {
                     this.commit(cx, |cfg| cfg.md_max_width = w);
                 }),
@@ -91,7 +97,7 @@ pub(super) fn render(
             div()
                 .h(px(20.0))
                 .w_full()
-                .rounded_md()
+                .rounded(px(spec.control_radius))
                 .bg(colors.muted.opacity(0.45))
                 .border_1()
                 .border_color(colors.border.opacity(0.55))
@@ -103,7 +109,7 @@ pub(super) fn render(
                     div()
                         .w(relative(column_ratio))
                         .h(px(10.0))
-                        .rounded_sm()
+                        .rounded(px(spec.control_radius * 0.5))
                         .bg(colors.primary.opacity(0.24))
                         .border_1()
                         .border_color(colors.primary.opacity(0.55)),
@@ -112,6 +118,7 @@ pub(super) fn render(
 
     let threshold_control = segmented_track(
         &colors,
+        &spec,
         thresholds.into_iter().enumerate().map(|(ix, mb)| {
             let active = state.config.md_huge_threshold_mb == mb;
             segment_item(
@@ -121,6 +128,7 @@ pub(super) fn render(
                 active,
                 is_dark,
                 &colors,
+                &spec,
                 cx.listener(move |this, _, _, cx| {
                     this.commit(cx, |cfg| cfg.md_huge_threshold_mb = mb);
                 }),
@@ -135,12 +143,14 @@ pub(super) fn render(
         .child(settings_card(
             Some(s.settings_grp_preview),
             &colors,
+            &spec,
             vec![
                 card_inline_row(
                     Some(LucideIcon::BookOpen),
                     s.settings_default_md_mode,
                     s.settings_default_md_mode_desc,
                     &colors,
+                    &spec,
                     mode_control,
                 ),
                 card_switch_row(
@@ -150,6 +160,7 @@ pub(super) fn render(
                     s.settings_load_remote_images_desc,
                     state.config.load_remote_images,
                     &colors,
+                    &spec,
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.commit(cx, |cfg| cfg.load_remote_images = *checked);
                     }),
@@ -161,6 +172,7 @@ pub(super) fn render(
                     s.settings_sync_scroll_desc,
                     state.config.sync_scroll,
                     &colors,
+                    &spec,
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.commit(cx, |cfg| cfg.sync_scroll = *checked);
                     }),
@@ -170,12 +182,14 @@ pub(super) fn render(
         .child(settings_card(
             Some(s.settings_grp_layout_perf),
             &colors,
+            &spec,
             vec![
                 card_stacked_row(
                     Some(LucideIcon::Maximize2),
                     s.settings_md_width,
                     s.settings_md_width_desc,
                     &colors,
+                    &spec,
                     width_visualizer,
                 ),
                 card_inline_row(
@@ -183,6 +197,7 @@ pub(super) fn render(
                     s.settings_md_threshold,
                     s.settings_md_threshold_desc,
                     &colors,
+                    &spec,
                     threshold_control,
                 ),
             ],

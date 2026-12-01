@@ -1,4 +1,4 @@
-//! Appearance section: visual theme mode cards, color-scheme previews, and UI font.
+//! Appearance section: theme mode cards, UI style previews, and UI font.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement,
@@ -8,129 +8,60 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_kit_assets::IconName as LucideIcon;
 
-use crate::config::{ColorScheme, ThemePreference};
+use crate::config::{ThemePreference, UiStyle};
 use crate::i18n::Strings;
+use crate::ui::styles::{StyleCardPreview, UiStyleSpec, style_spec};
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
 use super::super::widgets::{card_stacked_row, settings_card};
 
-struct SchemePreview {
-    scheme: ColorScheme,
-    label: &'static str,
-    bg: gpui::Hsla,
-    sidebar: gpui::Hsla,
-    bar: gpui::Hsla,
-    border: gpui::Hsla,
-    accent: gpui::Hsla,
-    line_a: gpui::Hsla,
-    line_b: gpui::Hsla,
-}
-
-fn scheme_previews(is_dark: bool, s: &Strings) -> [SchemePreview; 3] {
-    if is_dark {
-        [
-            SchemePreview {
-                scheme: ColorScheme::Charcoal,
-                label: s.scheme_charcoal,
-                bg: gpui::rgb(0x181a1f).into(),
-                sidebar: gpui::rgb(0x13151a).into(),
-                bar: gpui::rgb(0x121419).into(),
-                border: gpui::rgb(0x2c313d).into(),
-                accent: gpui::rgb(0x6c9ef8).into(),
-                line_a: gpui::rgb(0x8f96a6).into(),
-                line_b: gpui::rgb(0x525a6a).into(),
-            },
-            SchemePreview {
-                scheme: ColorScheme::Midnight,
-                label: s.scheme_midnight,
-                bg: gpui::rgb(0x131722).into(),
-                sidebar: gpui::rgb(0x0e121b).into(),
-                bar: gpui::rgb(0x0d1018).into(),
-                border: gpui::rgb(0x28324a).into(),
-                accent: gpui::rgb(0x7c8cf8).into(),
-                line_a: gpui::rgb(0x8794b0).into(),
-                line_b: gpui::rgb(0x4c5875).into(),
-            },
-            SchemePreview {
-                scheme: ColorScheme::Paper,
-                label: s.scheme_paper,
-                bg: gpui::rgb(0x1c1a18).into(),
-                sidebar: gpui::rgb(0x161412).into(),
-                bar: gpui::rgb(0x151311).into(),
-                border: gpui::rgb(0x36302a).into(),
-                accent: gpui::rgb(0xd99b52).into(),
-                line_a: gpui::rgb(0xa4998c).into(),
-                line_b: gpui::rgb(0x5d544a).into(),
-            },
-        ]
-    } else {
-        [
-            SchemePreview {
-                scheme: ColorScheme::Charcoal,
-                label: s.scheme_charcoal,
-                bg: gpui::rgb(0xffffff).into(),
-                sidebar: gpui::rgb(0xf5f6f8).into(),
-                bar: gpui::rgb(0xf0f2f5).into(),
-                border: gpui::rgb(0xdfe3ea).into(),
-                accent: gpui::rgb(0x2563eb).into(),
-                line_a: gpui::rgb(0x616977).into(),
-                line_b: gpui::rgb(0xcbd5e1).into(),
-            },
-            SchemePreview {
-                scheme: ColorScheme::Midnight,
-                label: s.scheme_midnight,
-                bg: gpui::rgb(0xf8fafc).into(),
-                sidebar: gpui::rgb(0xf1f5f9).into(),
-                bar: gpui::rgb(0xedf2f7).into(),
-                border: gpui::rgb(0xdbe3ee).into(),
-                accent: gpui::rgb(0x4f46e5).into(),
-                line_a: gpui::rgb(0x64748b).into(),
-                line_b: gpui::rgb(0xcbd5e1).into(),
-            },
-            SchemePreview {
-                scheme: ColorScheme::Paper,
-                label: s.scheme_paper,
-                bg: gpui::rgb(0xfaf7f0).into(),
-                sidebar: gpui::rgb(0xf2ede2).into(),
-                bar: gpui::rgb(0xece6d9).into(),
-                border: gpui::rgb(0xdcd3c0).into(),
-                accent: gpui::rgb(0xb45309).into(),
-                line_a: gpui::rgb(0x73685a).into(),
-                line_b: gpui::rgb(0xd6ccb8).into(),
-            },
-        ]
+fn style_description(style: UiStyle, s: &Strings) -> &'static str {
+    match style {
+        UiStyle::Notion => s.style_notion_desc,
+        UiStyle::Vercel => s.style_vercel_desc,
+        UiStyle::Airbnb => s.style_airbnb_desc,
+        UiStyle::SpaceX => s.style_spacex_desc,
     }
 }
 
 fn mini_window_thumb(
-    bg: gpui::Hsla,
-    bar: gpui::Hsla,
-    sidebar: gpui::Hsla,
-    border: gpui::Hsla,
-    accent: gpui::Hsla,
-    line: gpui::Hsla,
+    primary_p: &StyleCardPreview,
+    light_p: &StyleCardPreview,
+    thumb_radius: f32,
     split_light_half: bool,
 ) -> gpui::Div {
     let left_half = div()
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(bg)
+        .bg(primary_p.canvas)
         .flex()
         .flex_col()
         .child(
             div()
                 .h(px(12.0))
                 .px_1p5()
-                .bg(bar)
+                .bg(primary_p.surface)
                 .border_b_1()
-                .border_color(border)
+                .border_color(primary_p.border)
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().w(px(4.0)).h(px(4.0)).rounded_full().bg(accent))
-                .child(div().w(px(16.0)).h(px(3.0)).rounded_full().bg(line)),
+                .child(
+                    div()
+                        .w(px(4.0))
+                        .h(px(4.0))
+                        .rounded_full()
+                        .bg(primary_p.primary),
+                )
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .h(px(3.0))
+                        .rounded_full()
+                        .bg(primary_p.muted),
+                ),
         )
         .child(
             div()
@@ -140,15 +71,21 @@ fn mini_window_thumb(
                     div()
                         .w(px(26.0))
                         .h_full()
-                        .bg(sidebar)
+                        .bg(primary_p.surface)
                         .border_r_1()
-                        .border_color(border)
+                        .border_color(primary_p.border)
                         .p_1()
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().h(px(2.5)).rounded_full().bg(line))
-                        .child(div().h(px(2.5)).w(px(14.0)).rounded_full().bg(line)),
+                        .child(div().h(px(2.5)).rounded_full().bg(primary_p.muted))
+                        .child(
+                            div()
+                                .h(px(2.5))
+                                .w(px(14.0))
+                                .rounded_full()
+                                .bg(primary_p.muted),
+                        ),
                 )
                 .child(
                     div()
@@ -158,47 +95,60 @@ fn mini_window_thumb(
                         .flex_col()
                         .justify_center()
                         .gap_1()
-                        .child(div().h(px(3.0)).w(px(40.0)).rounded_full().bg(accent))
-                        .child(div().h(px(3.0)).w(px(54.0)).rounded_full().bg(line)),
+                        .child(
+                            div()
+                                .h(px(3.0))
+                                .w(px(40.0))
+                                .rounded_full()
+                                .bg(primary_p.primary),
+                        )
+                        .child(
+                            div()
+                                .h(px(3.0))
+                                .w(px(54.0))
+                                .rounded_full()
+                                .bg(primary_p.muted),
+                        ),
                 ),
         );
 
     let mut frame = div()
         .h(px(56.0))
         .w_full()
-        .rounded(px(7.0))
+        .rounded(px(thumb_radius))
         .overflow_hidden()
         .border_1()
-        .border_color(border)
+        .border_color(primary_p.border)
         .flex()
         .child(left_half);
 
     if split_light_half {
-        let l_bg: gpui::Hsla = gpui::rgb(0xffffff).into();
-        let l_bar: gpui::Hsla = gpui::rgb(0xf0f2f5).into();
-        let l_border: gpui::Hsla = gpui::rgb(0xdfe3ea).into();
-        let l_accent: gpui::Hsla = gpui::rgb(0x2563eb).into();
-        let l_line: gpui::Hsla = gpui::rgb(0xcbd5e1).into();
         frame = frame.child(
             div()
                 .flex_1()
                 .h_full()
-                .bg(l_bg)
+                .bg(light_p.canvas)
                 .border_l_1()
-                .border_color(l_border)
+                .border_color(light_p.border)
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .h(px(12.0))
                         .px_1p5()
-                        .bg(l_bar)
+                        .bg(light_p.surface)
                         .border_b_1()
-                        .border_color(l_border)
+                        .border_color(light_p.border)
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(div().w(px(12.0)).h(px(3.0)).rounded_full().bg(l_line)),
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .h(px(3.0))
+                                .rounded_full()
+                                .bg(light_p.muted),
+                        ),
                 )
                 .child(
                     div()
@@ -208,13 +158,332 @@ fn mini_window_thumb(
                         .flex_col()
                         .justify_center()
                         .gap_1()
-                        .child(div().h(px(3.0)).w(px(32.0)).rounded_full().bg(l_accent))
-                        .child(div().h(px(3.0)).w(px(44.0)).rounded_full().bg(l_line)),
+                        .child(
+                            div()
+                                .h(px(3.0))
+                                .w(px(32.0))
+                                .rounded_full()
+                                .bg(light_p.primary),
+                        )
+                        .child(
+                            div()
+                                .h(px(3.0))
+                                .w(px(44.0))
+                                .rounded_full()
+                                .bg(light_p.muted),
+                        ),
                 ),
         );
     }
 
     frame
+}
+
+/// Draws a miniature window using the real tokens of one UI style.
+fn style_preview(spec: UiStyleSpec) -> gpui::Div {
+    let p = spec.preview;
+    let card_radius = spec.card_radius * 0.55;
+    let tab_radius = match spec.tab_indicator {
+        crate::ui::styles::TabIndicatorKind::Bar => spec.control_radius * 0.5,
+        crate::ui::styles::TabIndicatorKind::Hairline
+        | crate::ui::styles::TabIndicatorKind::BottomUnderline
+        | crate::ui::styles::TabIndicatorKind::Minimal => 0.0,
+    };
+
+    let cta = div()
+        .h(px(9.0))
+        .w(px(34.0))
+        .rounded(px(spec.cta_radius))
+        .when(spec.cta_outlined, |d| {
+            d.bg(gpui::transparent_black())
+                .border_1()
+                .border_color(p.primary)
+        })
+        .when(!spec.cta_outlined, |d| d.bg(p.primary))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .h(px(1.5))
+                .w(px(12.0))
+                .rounded_full()
+                .bg(if spec.cta_outlined {
+                    p.primary
+                } else {
+                    p.on_primary
+                }),
+        );
+
+    div()
+        .h(px(84.0))
+        .w_full()
+        .rounded(px(spec.card_radius))
+        .overflow_hidden()
+        .border_1()
+        .border_color(p.border)
+        .bg(p.canvas)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(15.0))
+                .px_1p5()
+                .bg(p.canvas)
+                .border_b_1()
+                .border_color(p.border)
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().w(px(4.0)).h(px(4.0)).rounded_full().bg(p.primary))
+                .child(div().w(px(4.0)).h(px(4.0)).rounded_full().bg(p.muted))
+                .child(div().w(px(4.0)).h(px(4.0)).rounded_full().bg(p.border))
+                .child(
+                    div()
+                        .ml_auto()
+                        .w(px(34.0))
+                        .h(px(7.0))
+                        .rounded_t(px(tab_radius))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(
+                            if spec.tab_indicator
+                                == crate::ui::styles::TabIndicatorKind::BottomUnderline
+                            {
+                                gpui::transparent_black()
+                            } else {
+                                p.border
+                            },
+                        )
+                        .when(
+                            spec.tab_indicator
+                                == crate::ui::styles::TabIndicatorKind::BottomUnderline,
+                            |d| d.border_b_2().border_color(p.text),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .h_full()
+                        .bg(p.surface)
+                        .border_r_1()
+                        .border_color(p.border)
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().h(px(2.5)).rounded_full().bg(p.primary.opacity(0.7)))
+                        .child(div().h(px(2.5)).w(px(16.0)).rounded_full().bg(p.muted))
+                        .child(div().h(px(2.5)).w(px(12.0)).rounded_full().bg(p.muted)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .p_1p5()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .h(px(2.0))
+                                        .w(px(14.0))
+                                        .rounded(px(if spec.uppercase_eyebrow { 0.0 } else { 1.0 }))
+                                        .bg(p.muted),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(2.0))
+                                        .w(px(22.0))
+                                        .rounded(px(if spec.mono_eyebrow { 0.0 } else { 1.0 }))
+                                        .bg(p.border),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .rounded(px(card_radius))
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.surface)
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .h(px(3.0))
+                                        .w(px(38.0))
+                                        .rounded_full()
+                                        .bg(p.text.opacity(0.85)),
+                                )
+                                .child(div().h(px(2.0)).w(px(50.0)).rounded_full().bg(p.muted))
+                                .child(
+                                    div()
+                                        .mt_0p5()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(cta)
+                                        .child(
+                                            div()
+                                                .h(px(3.0))
+                                                .w(px(18.0))
+                                                .rounded(px(spec.markdown.inline_code_radius))
+                                                .bg(p.muted.opacity(0.8)),
+                                        )
+                                        .child(
+                                            div().w(px(3.0)).h(px(3.0)).rounded_full().bg(p.link),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+}
+
+fn style_cards(
+    state: &SettingsState,
+    s: &Strings,
+    is_dark: bool,
+    cx: &mut Context<SettingsModal>,
+) -> gpui::Div {
+    let colors = cx.theme().colors;
+    let mut rows = div().flex().flex_col().gap_3();
+    let styles = UiStyle::all();
+
+    for pair in styles.chunks(2) {
+        let mut row = div().flex().items_stretch().gap_3();
+        for &style in pair {
+            let active = state.config.ui_style == style;
+            let spec = style_spec(style, is_dark);
+            let style_ix = UiStyle::all()
+                .iter()
+                .position(|candidate| *candidate == style)
+                .unwrap_or(0);
+            row = row.child(
+                div()
+                    .id(("set-ui-style", style_ix))
+                    .flex_1()
+                    .min_w_0()
+                    .p_2p5()
+                    .rounded(px(spec.card_radius))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if active {
+                        colors.primary
+                    } else {
+                        colors.border.opacity(0.8)
+                    })
+                    .bg(if active {
+                        colors.primary.opacity(0.08)
+                    } else {
+                        colors.muted.opacity(if spec.is_dark { 0.24 } else { 0.20 })
+                    })
+                    .hover(|st| st.border_color(colors.primary.opacity(0.65)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit(cx, |cfg| cfg.ui_style = style);
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(style_preview(spec))
+                    .child(
+                        div()
+                            .px_0p5()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(if active {
+                                                gpui::FontWeight::SEMIBOLD
+                                            } else {
+                                                gpui::FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                colors.primary
+                                            } else {
+                                                colors.foreground
+                                            })
+                                            .child(spec.style.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(colors.muted_foreground)
+                                            .truncate()
+                                            .child(style_description(style, s)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .rounded_full()
+                                            .bg(spec.preview.canvas)
+                                            .border_1()
+                                            .border_color(spec.preview.border),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .rounded_full()
+                                            .bg(spec.preview.primary),
+                                    )
+                                    .when(active, |d| {
+                                        d.child(
+                                            div()
+                                                .w(px(16.0))
+                                                .h(px(16.0))
+                                                .rounded_full()
+                                                .bg(colors.primary)
+                                                .text_color(colors.primary_foreground)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    gpui_component::Icon::new(LucideIcon::Check)
+                                                        .xsmall(),
+                                                ),
+                                        )
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        rows = rows.child(row);
+    }
+
+    rows
 }
 
 pub(super) fn render(
@@ -224,6 +493,10 @@ pub(super) fn render(
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
+    let active_spec = style_spec(state.config.ui_style, is_dark);
+    let light_preview = style_spec(state.config.ui_style, false).preview;
+    let dark_preview = style_spec(state.config.ui_style, true).preview;
+    let thumb_radius = (active_spec.card_radius * 0.55).clamp(3.0, 9.0);
 
     let themes = [
         (
@@ -256,32 +529,16 @@ pub(super) fn render(
             |(ix, (pref, lbl, ic, light_thumb, split_thumb))| {
                 let active = state.config.theme_mode == pref;
                 let preview = if light_thumb {
-                    mini_window_thumb(
-                        gpui::rgb(0xffffff).into(),
-                        gpui::rgb(0xf0f2f5).into(),
-                        gpui::rgb(0xf5f6f8).into(),
-                        gpui::rgb(0xdfe3ea).into(),
-                        gpui::rgb(0x2563eb).into(),
-                        gpui::rgb(0xcbd5e1).into(),
-                        false,
-                    )
+                    mini_window_thumb(&light_preview, &light_preview, thumb_radius, false)
                 } else {
-                    mini_window_thumb(
-                        gpui::rgb(0x181a1f).into(),
-                        gpui::rgb(0x121419).into(),
-                        gpui::rgb(0x13151a).into(),
-                        gpui::rgb(0x2c313d).into(),
-                        gpui::rgb(0x6c9ef8).into(),
-                        gpui::rgb(0x525a6a).into(),
-                        split_thumb,
-                    )
+                    mini_window_thumb(&dark_preview, &light_preview, thumb_radius, split_thumb)
                 };
                 div()
                     .id(("card-theme", ix))
                     .flex_1()
                     .min_w_0()
                     .p_2p5()
-                    .rounded_xl()
+                    .rounded(px(active_spec.card_radius))
                     .cursor_pointer()
                     .border_1()
                     .border_color(if active {
@@ -347,205 +604,6 @@ pub(super) fn render(
             },
         ));
 
-    let previews = scheme_previews(is_dark, s);
-    let scheme_cards = div()
-        .flex()
-        .gap_3()
-        .children(previews.into_iter().enumerate().map(|(ix, pv)| {
-            let active = state.config.color_scheme == pv.scheme;
-            let scheme = pv.scheme;
-            div()
-                .id(("set-scheme", ix))
-                .flex_1()
-                .min_w_0()
-                .p_2p5()
-                .rounded_xl()
-                .cursor_pointer()
-                .border_1()
-                .border_color(if active {
-                    colors.primary
-                } else {
-                    colors.border.opacity(0.8)
-                })
-                .bg(if active {
-                    colors.primary.opacity(0.08)
-                } else {
-                    colors.muted.opacity(0.28)
-                })
-                .hover(|st| st.border_color(colors.primary.opacity(0.65)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.commit(cx, |cfg| cfg.color_scheme = scheme);
-                }))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .h(px(70.0))
-                        .w_full()
-                        .rounded(px(7.0))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(pv.border)
-                        .bg(pv.bg)
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .h(px(14.0))
-                                .px_1p5()
-                                .bg(pv.bar)
-                                .border_b_1()
-                                .border_color(pv.border)
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().w(px(4.5)).h(px(4.5)).rounded_full().bg(pv.accent))
-                                .child(div().w(px(4.5)).h(px(4.5)).rounded_full().bg(pv.line_b))
-                                .child(
-                                    div()
-                                        .ml_1()
-                                        .px_1()
-                                        .h(px(8.0))
-                                        .w(px(28.0))
-                                        .rounded_sm()
-                                        .bg(pv.bg),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .child(
-                                    div()
-                                        .w(px(30.0))
-                                        .h_full()
-                                        .bg(pv.sidebar)
-                                        .border_r_1()
-                                        .border_color(pv.border)
-                                        .p_1p5()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .h(px(2.5))
-                                                .rounded_full()
-                                                .bg(pv.line_a.opacity(0.55)),
-                                        )
-                                        .child(
-                                            div()
-                                                .h(px(2.5))
-                                                .w(px(16.0))
-                                                .rounded_full()
-                                                .bg(pv.line_b),
-                                        )
-                                        .child(
-                                            div()
-                                                .h(px(2.5))
-                                                .w(px(12.0))
-                                                .rounded_full()
-                                                .bg(pv.line_b),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .p_2()
-                                        .flex()
-                                        .flex_col()
-                                        .justify_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .h(px(3.5))
-                                                .w(px(58.0))
-                                                .rounded_full()
-                                                .bg(pv.accent),
-                                        )
-                                        .child(
-                                            div()
-                                                .h(px(3.0))
-                                                .w(px(84.0))
-                                                .rounded_full()
-                                                .bg(pv.line_a.opacity(0.65)),
-                                        )
-                                        .child(
-                                            div()
-                                                .h(px(3.0))
-                                                .w(px(52.0))
-                                                .rounded_full()
-                                                .bg(pv.line_b),
-                                        ),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .px_0p5()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(if active {
-                                            gpui::FontWeight::SEMIBOLD
-                                        } else {
-                                            gpui::FontWeight::MEDIUM
-                                        })
-                                        .text_color(if active {
-                                            colors.primary
-                                        } else {
-                                            colors.foreground
-                                        })
-                                        .child(pv.label),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .w(px(7.0))
-                                                .h(px(7.0))
-                                                .rounded_full()
-                                                .bg(pv.bg)
-                                                .border_1()
-                                                .border_color(pv.border),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(7.0))
-                                                .h(px(7.0))
-                                                .rounded_full()
-                                                .bg(pv.accent),
-                                        ),
-                                ),
-                        )
-                        .when(active, |d| {
-                            d.child(
-                                div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded_full()
-                                    .bg(colors.primary)
-                                    .text_color(colors.primary_foreground)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(gpui_component::Icon::new(LucideIcon::Check).xsmall()),
-                            )
-                        }),
-                )
-        }));
-
     let ui_font_presets: &[(&str, Option<&str>)] = &[
         (s.settings_font_system_default, None),
         ("Segoe UI", Some("Segoe UI")),
@@ -564,7 +622,7 @@ pub(super) fn render(
                     .id(("chip-ui-font", ix))
                     .px_3()
                     .py_1p5()
-                    .rounded_lg()
+                    .rounded(px(active_spec.badge_radius))
                     .cursor_pointer()
                     .border_1()
                     .border_color(if active {
@@ -604,31 +662,36 @@ pub(super) fn render(
         .child(settings_card(
             None,
             &colors,
+            &active_spec,
             vec![
                 card_stacked_row(
                     Some(LucideIcon::Sun),
                     s.settings_theme_mode,
                     s.settings_theme_mode_desc,
                     &colors,
+                    &active_spec,
                     theme_cards,
                 ),
                 card_stacked_row(
                     Some(LucideIcon::Palette),
-                    s.settings_color_scheme,
-                    s.settings_color_scheme_desc,
+                    s.settings_ui_style,
+                    s.settings_ui_style_desc,
                     &colors,
-                    scheme_cards,
+                    &active_spec,
+                    style_cards(state, s, is_dark, cx),
                 ),
             ],
         ))
         .child(settings_card(
             None,
             &colors,
+            &active_spec,
             vec![card_stacked_row(
                 Some(LucideIcon::Type),
                 s.settings_ui_font,
                 s.settings_ui_font_desc,
                 &colors,
+                &active_spec,
                 ui_font_chips,
             )],
         ))

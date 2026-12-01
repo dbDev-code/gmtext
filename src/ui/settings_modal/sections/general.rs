@@ -5,6 +5,7 @@ use gpui_component::ActiveTheme as _;
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, Strings};
+use crate::ui::styles::active_style_spec;
 
 use super::super::SettingsModal;
 use super::super::integration;
@@ -20,9 +21,11 @@ pub(super) fn render(
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let is_dark = cx.theme().is_dark();
+    let spec = active_style_spec(cx);
 
     let lang_control = segmented_track(
         &colors,
+        &spec,
         Locale::all().iter().enumerate().map(|(ix, &loc)| {
             let active = state.config.locale == loc;
             segment_item(
@@ -32,6 +35,7 @@ pub(super) fn render(
                 active,
                 is_dark,
                 &colors,
+                &spec,
                 cx.listener(move |this, _, _, cx| {
                     this.commit(cx, |cfg| cfg.locale = loc);
                 }),
@@ -54,6 +58,7 @@ pub(super) fn render(
     };
     let sidebar_width_control = segmented_track(
         &colors,
+        &spec,
         sidebar_widths
             .into_iter()
             .enumerate()
@@ -66,6 +71,7 @@ pub(super) fn render(
                     active,
                     is_dark,
                     &colors,
+                    &spec,
                     cx.listener(move |this, _, _, cx| {
                         this.commit(cx, |cfg| cfg.sidebar_width = w);
                     }),
@@ -81,6 +87,7 @@ pub(super) fn render(
             s.settings_restore_session_desc,
             state.config.restore_session,
             &colors,
+            &spec,
             cx.listener(|this, checked: &bool, _, cx| {
                 this.commit(cx, |cfg| cfg.restore_session = *checked);
             }),
@@ -92,6 +99,7 @@ pub(super) fn render(
             s.settings_sidebar_open_desc,
             state.config.sidebar_open,
             &colors,
+            &spec,
             cx.listener(|this, checked: &bool, _, cx| {
                 this.commit(cx, |cfg| cfg.sidebar_open = *checked);
             }),
@@ -101,6 +109,7 @@ pub(super) fn render(
             s.settings_sidebar_width,
             s.settings_sidebar_width_desc,
             &colors,
+            &spec,
             sidebar_width_control,
         ),
     ];
@@ -113,6 +122,7 @@ pub(super) fn render(
         s.settings_close_to_tray_desc,
         state.config.close_to_tray,
         &colors,
+        &spec,
         cx.listener(|this, checked: &bool, _, cx| {
             this.commit(cx, |cfg| cfg.close_to_tray = *checked);
         }),
@@ -125,17 +135,20 @@ pub(super) fn render(
         .child(settings_card(
             None,
             &colors,
+            &spec,
             vec![card_inline_row(
                 Some(LucideIcon::Globe),
                 s.settings_language,
                 s.settings_language_desc,
                 &colors,
+                &spec,
                 lang_control,
             )],
         ))
         .child(settings_card(
             Some(s.settings_grp_window_session),
             &colors,
+            &spec,
             session_rows,
         ));
 

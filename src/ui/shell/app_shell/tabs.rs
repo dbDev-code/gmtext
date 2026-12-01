@@ -386,15 +386,15 @@ impl GmtextApp {
         match ev {
             SettingsEvent::ConfigChanged(new_cfg) => {
                 let theme_changed = self.config.theme_mode != new_cfg.theme_mode
-                    || self.config.color_scheme != new_cfg.color_scheme
+                    || self.config.ui_style != new_cfg.ui_style
                     || self.config.mono_font_family != new_cfg.mono_font_family
                     || self.config.ui_font_family != new_cfg.ui_font_family;
                 self.config = (**new_cfg).clone();
                 self.save_config();
                 if theme_changed {
-                    apply_theme(
+                    apply_style(
                         self.config.theme_mode,
-                        self.config.color_scheme,
+                        self.config.ui_style,
                         self.config.mono_font_family.as_deref(),
                         self.config.ui_font_family.as_deref(),
                         Some(window),
@@ -412,9 +412,9 @@ impl GmtextApp {
             SettingsEvent::ResetDefaults => {
                 self.config.reset_defaults();
                 self.save_config();
-                apply_theme(
+                apply_style(
                     self.config.theme_mode,
-                    self.config.color_scheme,
+                    self.config.ui_style,
                     self.config.mono_font_family.as_deref(),
                     self.config.ui_font_family.as_deref(),
                     Some(window),
@@ -542,6 +542,7 @@ impl GmtextApp {
                     self.act_toggle_bookmark(&ToggleBookmark, window, cx)
                 }
                 PaletteCommand::CycleTheme => self.act_cycle_theme(&CycleTheme, window, cx),
+                PaletteCommand::SetUiStyle(style) => self.set_ui_style(*style, window, cx),
                 PaletteCommand::CycleLocale => self.act_cycle_locale(&CycleLocale, window, cx),
                 PaletteCommand::ReloadFile => self.act_reload(&ReloadFile, window, cx),
                 PaletteCommand::ToggleTail => {

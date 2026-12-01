@@ -61,7 +61,8 @@ fn render_block_at_depth(
                 .pt_3()
                 .pb_1p5()
                 .when(has_divider, |d| {
-                    d.border_b_1().border_color(ctx.colors.border.opacity(0.6))
+                    d.border_b_1()
+                        .border_color(ctx.colors.border.opacity(ctx.style.heading_divider_opacity))
                 })
                 .text_size(px(fs))
                 .font_weight(FontWeight::BOLD)
@@ -90,7 +91,7 @@ fn render_block_at_depth(
             div()
                 .w_full()
                 .my_2()
-                .rounded(px(8.0))
+                .rounded(px(ctx.style.card_radius))
                 .border_1()
                 .border_color(ctx.colors.border.opacity(0.7))
                 .bg(ctx
@@ -334,8 +335,8 @@ fn render_block_at_depth(
                     .flex()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .rounded_bl(px(7.0))
-                    .rounded_br(px(7.0))
+                    .rounded_bl(px((ctx.style.code_block_radius - 1.0).max(0.0)))
+                    .rounded_br(px((ctx.style.code_block_radius - 1.0).max(0.0)))
                     .child(
                         div()
                             .min_w_full()
@@ -366,7 +367,7 @@ fn render_block_at_depth(
             div()
                 .w_full()
                 .my_2()
-                .rounded(px(8.0))
+                .rounded(px(ctx.style.code_block_radius))
                 .border_1()
                 .border_color(ctx.colors.border.opacity(0.75))
                 .bg(code_bg)
@@ -375,8 +376,8 @@ fn render_block_at_depth(
                         .w_full()
                         .px_3()
                         .py_1()
-                        .rounded_tl(px(7.0))
-                        .rounded_tr(px(7.0))
+                        .rounded_tl(px((ctx.style.code_block_radius - 1.0).max(0.0)))
+                        .rounded_tr(px((ctx.style.code_block_radius - 1.0).max(0.0)))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -385,6 +386,9 @@ fn render_block_at_depth(
                         .bg(header_bg)
                         .child(
                             div()
+                                .px_1p5()
+                                .rounded(px(ctx.style.inline_code_radius))
+                                .bg(ctx.colors.muted.opacity(0.45))
                                 .text_size(px(11.5))
                                 .font_family(ctx.mono_font.clone())
                                 .text_color(ctx.colors.muted_foreground)
@@ -417,6 +421,7 @@ fn render_block_at_depth(
                     nodes: &nodes,
                     base_fs: ctx.base_fs,
                     is_dark: ctx.is_dark,
+                    card_radius: ctx.style.code_block_radius,
                     colors: &ctx.colors,
                     mono_font: ctx.mono_font.clone(),
                     copied: is_copied,
@@ -442,10 +447,10 @@ fn render_block_at_depth(
                     .pl_3()
                     .pr_2()
                     .py_1p5()
-                    .border_l_2()
+                    .border_l(px(ctx.style.quote_bar_width.max(1.0)))
                     .border_color(ctx.colors.primary.opacity(0.45))
-                    .bg(ctx.colors.muted.opacity(0.18))
-                    .rounded_r(px(4.0))
+                    .bg(ctx.colors.muted.opacity(ctx.style.quote_bg_opacity * 0.65))
+                    .rounded_r(px(ctx.style.quote_radius * 0.6))
                     .text_color(ctx.colors.muted_foreground)
                     .flex()
                     .flex_col()
@@ -462,10 +467,10 @@ fn render_block_at_depth(
                 .pl_4()
                 .pr_3()
                 .py_2()
-                .border_l_4()
+                .border_l(px(ctx.style.quote_bar_width.max(1.0)))
                 .border_color(ctx.colors.primary.opacity(0.7))
-                .bg(ctx.colors.muted.opacity(0.28))
-                .rounded_r(px(6.0))
+                .bg(ctx.colors.muted.opacity(ctx.style.quote_bg_opacity))
+                .rounded_r(px(ctx.style.quote_radius))
                 .text_color(ctx.colors.muted_foreground)
                 .flex()
                 .flex_col()
@@ -515,7 +520,7 @@ fn render_list(
                 .w(px(16.0))
                 .h(px(16.0))
                 .mt(px(3.0))
-                .rounded_sm()
+                .rounded(px((ctx.style.inline_code_radius * 0.75).clamp(2.0, 4.0)))
                 .border_1()
                 .border_color(if checked {
                     ctx.colors.primary
@@ -664,7 +669,7 @@ fn render_table(
         .my_2()
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
-        .rounded(px(8.0))
+        .rounded(px(ctx.style.card_radius))
         .border_1()
         .border_color(ctx.colors.border)
         .flex()
@@ -674,8 +679,8 @@ fn render_table(
         let mut head_row = div()
             .w_full()
             .flex()
-            .rounded_tl(px(7.0))
-            .rounded_tr(px(7.0))
+            .rounded_tl(px((ctx.style.card_radius - 1.0).max(0.0)))
+            .rounded_tr(px((ctx.style.card_radius - 1.0).max(0.0)))
             .bg(ctx.colors.muted.opacity(0.65))
             .border_b_1()
             .border_color(ctx.colors.border)
@@ -1194,7 +1199,7 @@ fn render_alert_blockquote(
     div()
         .w_full()
         .my_2()
-        .rounded(px(8.0))
+        .rounded(px(ctx.style.card_radius))
         .border_1()
         .border_color(accent.opacity(if ctx.is_dark { 0.35 } else { 0.28 }))
         .bg(accent.opacity(if ctx.is_dark { 0.10 } else { 0.06 }))

@@ -9,3 +9,4 @@ pub mod common;
 pub mod document;
 pub mod settings_modal;
 pub mod shell;
+pub mod styles;

@@ -36,6 +36,7 @@ fn render_local_image_element(
     let muted = ctx.colors.muted_foreground;
     let border = ctx.colors.border;
     let bg = ctx.colors.muted;
+    let notice_radius = ctx.style.card_radius;
     let view_entity = ctx.view_entity.clone();
     let click_path = path.clone();
     let click_title = title;
@@ -58,7 +59,7 @@ fn render_local_image_element(
                 .flex()
                 .flex_shrink_0()
                 .overflow_hidden()
-                .rounded_md()
+                .rounded(px(ctx.style.card_radius))
                 .cursor(CursorStyle::PointingHand)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
@@ -83,7 +84,7 @@ fn render_local_image_element(
                             let detail = fallback_url
                                 .clone()
                                 .unwrap_or_else(|| fallback_detail.clone());
-                            image_notice(label, detail, muted, border, bg)
+                            image_notice(label, detail, muted, border, bg, notice_radius)
                         }),
                 ),
         )
@@ -148,6 +149,7 @@ pub(super) fn render_image(
                     fg,
                     ctx.colors.border,
                     ctx.colors.muted,
+                    ctx.style.card_radius,
                 ),
                 None => image_notice(
                     message.to_string(),
@@ -155,6 +157,7 @@ pub(super) fn render_image(
                     fg,
                     ctx.colors.border,
                     ctx.colors.muted,
+                    ctx.style.card_radius,
                 ),
             }
         }
@@ -168,6 +171,7 @@ fn clickable_remote_notice(
     fg: Hsla,
     border: Hsla,
     bg: Hsla,
+    radius: f32,
 ) -> AnyElement {
     let remote_url = remote.to_string();
     let detail = truncate_middle(remote, 180);
@@ -178,17 +182,31 @@ fn clickable_remote_notice(
             cx.stop_propagation();
             let _ = open::that(&remote_url);
         })
-        .child(image_notice(message.to_string(), detail, fg, border, bg))
+        .child(image_notice(
+            message.to_string(),
+            detail,
+            fg,
+            border,
+            bg,
+            radius,
+        ))
         .into_any_element()
 }
 
-fn image_notice(message: String, detail: String, fg: Hsla, border: Hsla, bg: Hsla) -> AnyElement {
+fn image_notice(
+    message: String,
+    detail: String,
+    fg: Hsla,
+    border: Hsla,
+    bg: Hsla,
+    radius: f32,
+) -> AnyElement {
     div()
         .w_full()
         .my_1p5()
         .px_3()
         .py_2()
-        .rounded_md()
+        .rounded(px(radius))
         .border_1()
         .border_color(border)
         .bg(bg.opacity(0.35))

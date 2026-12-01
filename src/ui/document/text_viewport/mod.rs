@@ -437,21 +437,28 @@ impl TextViewport {
             self.flash_line = Some((clamped, Instant::now()));
         }
         if let Some(state) = &self.wrap_list_state {
-            let item_ix = clamped / self.wrap_chunk_size.max(1);
+            let chunk = self.wrap_chunk_size.max(1);
+            let item_ix = (clamped / chunk).min(self.wrap_list_synced_items.saturating_sub(1));
             if matches!(strategy, ScrollStrategy::Bottom) && clamped == max_line {
                 state.scroll_to(ListOffset {
                     item_ix: self.wrap_list_synced_items,
                     offset_in_item: px(0.),
                 });
-            } else if matches!(strategy, ScrollStrategy::Top)
-                || state.bounds_for_item(item_ix).is_none()
+            } else if matches!(strategy, ScrollStrategy::Nearest)
+                && chunk == 1
+                && state.bounds_for_item(item_ix).is_some()
             {
-                state.scroll_to(ListOffset {
-                    item_ix,
-                    offset_in_item: px(0.),
-                });
-            } else {
                 state.scroll_to_reveal_item(item_ix);
+            } else {
+                let offset = compute_wrap_scroll_offset(
+                    clamped,
+                    chunk,
+                    self.wrap_list_synced_items,
+                    f32::from(self.row_height()),
+                    f32::from(self.last_viewport_bounds.get().size.height),
+                    strategy,
+                );
+                state.scroll_to(offset);
             }
         } else {
             self.scroll_handle.scroll_to_item(clamped, strategy);
@@ -700,6 +707,42 @@ impl TextViewport {
     }
 }
 
+fn compute_wrap_scroll_offset(
+    line_idx: usize,
+    chunk_size: usize,
+    total_items: usize,
+    row_h: f32,
+    vp_h: f32,
+    strategy: ScrollStrategy,
+) -> ListOffset {
+    let chunk = chunk_size.max(1);
+    let max_item = total_items.saturating_sub(1);
+    let row_h = row_h.max(18.0);
+    let top_line = match strategy {
+        ScrollStrategy::Center => {
+            let lead_lines = if vp_h > row_h * 2.0 {
+                ((vp_h * 0.35) / row_h).floor() as usize
+            } else {
+                6
+            };
+            line_idx.saturating_sub(lead_lines)
+        }
+        ScrollStrategy::Bottom => {
+            let lead_lines = if vp_h > row_h * 2.0 {
+                ((vp_h / row_h).floor() as usize).saturating_sub(2)
+            } else {
+                10
+            };
+            line_idx.saturating_sub(lead_lines)
+        }
+        ScrollStrategy::Top | ScrollStrategy::Nearest => line_idx,
+    };
+    ListOffset {
+        item_ix: (top_line / chunk).min(max_item),
+        offset_in_item: px(((top_line % chunk) as f32) * row_h),
+    }
+}
+
 pub(crate) fn compute_gutter_width(max_visible_line: usize, font_size: f32) -> f32 {
     let digits = max_visible_line.max(1).ilog10() as usize + 1;
     let num_fs = (font_size * 0.85).max(11.0);
@@ -726,10 +769,10 @@ mod tests {
     use super::row::merge_line_highlights;
     use super::{
         TextViewport, WRAP_LIST_MAX_LINES, WRAP_MAX_CHUNK_LINES, compute_gutter_width,
-        compute_wrap_chunk_size, whole_line_selection,
+        compute_wrap_chunk_size, compute_wrap_scroll_offset, whole_line_selection,
     };
     use crate::engine::{LineSpan, TextPosition, TextSelection};
-    use gpui::{Hsla, Rgba};
+    use gpui::{Hsla, ListOffset, Rgba, ScrollStrategy, px};
 
     #[test]
     fn wrap_chunk_size_scales_for_huge_files() {
@@ -892,5 +935,42 @@ mod tests {
         let down_edge = TextViewport::drag_scroll_delta_px(590.0, 100.0, 600.0);
         let down_far = TextViewport::drag_scroll_delta_px(720.0, 100.0, 600.0);
         assert!(down_far > down_edge && down_edge > 0.0);
+    }
+
+    #[test]
+    fn wrap_scroll_offset_centers_lines_across_single_and_multi_line_chunks() {
+        // Chunk size 1: row_h=20, vp_h=400 -> 35% is 7 lines above target.
+        assert_eq!(
+            compute_wrap_scroll_offset(50, 1, 1_000, 20.0, 400.0, ScrollStrategy::Center),
+            ListOffset {
+                item_ix: 43,
+                offset_in_item: px(0.0),
+            }
+        );
+
+        // Chunk size 64: match near the end of chunk 1 (line 120) centers to line 113 inside chunk 1.
+        assert_eq!(
+            compute_wrap_scroll_offset(120, 64, 1_000, 20.0, 400.0, ScrollStrategy::Center),
+            ListOffset {
+                item_ix: 1,
+                offset_in_item: px(49.0 * 20.0),
+            }
+        );
+
+        // Top strategy targets exact line offset inside multi-line chunk, and clamps at 0.
+        assert_eq!(
+            compute_wrap_scroll_offset(67, 64, 1_000, 20.0, 400.0, ScrollStrategy::Top),
+            ListOffset {
+                item_ix: 1,
+                offset_in_item: px(3.0 * 20.0),
+            }
+        );
+        assert_eq!(
+            compute_wrap_scroll_offset(2, 1, 100, 20.0, 400.0, ScrollStrategy::Center),
+            ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.0),
+            }
+        );
     }
 }

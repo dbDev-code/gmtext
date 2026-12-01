@@ -10,6 +10,7 @@ impl GmtextApp {
     ) -> gpui::AnyElement {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
 
         div()
             .id("encoding-picker-backdrop")
@@ -34,11 +35,11 @@ impl GmtextApp {
                     .right_6()
                     .w(px(210.0))
                     .p_2()
-                    .rounded_lg()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_lg()
+                    .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -60,7 +61,7 @@ impl GmtextApp {
                             .id(("enc-opt", ix))
                             .px_2p5()
                             .py_1p5()
-                            .rounded_sm()
+                            .rounded(px((spec.control_radius - 2.0).max(2.0)))
                             .cursor_pointer()
                             .bg(if active {
                                 colors.list_active
@@ -95,6 +96,7 @@ impl GmtextApp {
     ) -> gpui::AnyElement {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
         let needle = self
             .language_filter_input
             .read(cx)
@@ -131,11 +133,11 @@ impl GmtextApp {
                     .right_16()
                     .w(px(260.0))
                     .p_2()
-                    .rounded_lg()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_lg()
+                    .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -167,7 +169,7 @@ impl GmtextApp {
                                         .id(("lang-opt", ix))
                                         .px_2p5()
                                         .py_1()
-                                        .rounded_sm()
+                                        .rounded(px((spec.control_radius - 2.0).max(2.0)))
                                         .cursor_pointer()
                                         .bg(if active {
                                             colors.list_active
@@ -201,6 +203,7 @@ impl GmtextApp {
 
     pub(super) fn render_toast(&self, toast: String, is_err: bool, cx: &App) -> gpui::AnyElement {
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
         div()
             .id("floating-toast")
             .absolute()
@@ -209,7 +212,7 @@ impl GmtextApp {
             .max_w(px(420.0))
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(px(spec.panel_radius))
             .border_1()
             .border_color(if is_err {
                 colors.danger.opacity(0.6)
@@ -217,7 +220,7 @@ impl GmtextApp {
                 colors.border
             })
             .bg(colors.popover)
-            .shadow_lg()
+            .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
             .flex()
             .items_center()
             .gap_2()
@@ -257,6 +260,7 @@ impl GmtextApp {
     ) -> gpui::AnyElement {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
         let path_str = path.display().to_string();
         let parent_dir = path.parent().map(PathBuf::from);
 
@@ -290,11 +294,11 @@ impl GmtextApp {
                     .top(pos.y)
                     .w(px(200.0))
                     .p_1()
-                    .rounded_lg()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_lg()
+                    .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -305,6 +309,7 @@ impl GmtextApp {
                         card.child(menu_row(
                             "vctx-copy",
                             s.ctx_copy,
+                            (spec.control_radius - 2.0).max(2.0),
                             &colors,
                             cx.listener(|this, _, window, cx| {
                                 this.act_copy(&CopySelection, window, cx);
@@ -316,6 +321,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "vctx-select-all",
                         s.ctx_select_all,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(|this, _, window, cx| {
                             this.act_select_all(&SelectAll, window, cx);
@@ -327,6 +333,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "vctx-copy-path",
                         s.ctx_copy_path,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -339,6 +346,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "vctx-reveal",
                         s.ctx_reveal,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(move |this, _, _, cx| {
                             if let Some(dir) = &parent_dir {
@@ -352,6 +360,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "vctx-wrap",
                         s.toggle_wrap,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(|this, _, window, cx| {
                             this.act_toggle_wrap(&ToggleWordWrap, window, cx);
@@ -362,6 +371,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "vctx-bookmark",
                         s.ctx_toggle_bookmark,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(|this, _, window, cx| {
                             this.act_toggle_bookmark(&ToggleBookmark, window, cx);
@@ -376,6 +386,8 @@ impl GmtextApp {
     pub(super) fn render_header_menu(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
+        let row_radius = (spec.control_radius - 2.0).max(2.0);
 
         div()
             .id("header-menu-backdrop")
@@ -396,15 +408,15 @@ impl GmtextApp {
                 div()
                     .id("header-menu-card")
                     .absolute()
-                    .top(px(HEADER_HEIGHT - 4.0))
-                    .right(px(8.0))
+                    .top(px(HEADER_HEIGHT + 2.0))
+                    .right(px(116.0))
                     .w(px(220.0))
                     .p_1()
-                    .rounded_lg()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_lg()
+                    .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -414,6 +426,7 @@ impl GmtextApp {
                         card.child(menu_row(
                             "header-menu-open-external",
                             s.open_with_system,
+                            row_radius,
                             &colors,
                             cx.listener(|this, _, _, cx| {
                                 if let Some(tab) = this.active_session() {
@@ -451,7 +464,7 @@ impl GmtextApp {
                                 .id(id)
                                 .px_2p5()
                                 .py_1p5()
-                                .rounded_sm()
+                                .rounded(px(row_radius))
                                 .cursor_pointer()
                                 .text_size(px(12.5))
                                 .flex()
@@ -471,9 +484,54 @@ impl GmtextApp {
                                 .child(label)
                         }),
                     )
+                    .child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                    .child(
+                        div()
+                            .id("header-menu-style")
+                            .px_2p5()
+                            .pt_1()
+                            .pb_0p5()
+                            .text_size(px(11.5))
+                            .text_color(colors.muted_foreground)
+                            .child(s.settings_ui_style),
+                    )
+                    .children(
+                        UiStyle::all()
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(ix, ui_style)| {
+                                div()
+                                    .id(("header-ui-style", ix))
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(px(row_radius))
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .hover(|st| st.bg(colors.list_hover))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_ui_style(ui_style, window, cx);
+                                        this.header_menu_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(14.0))
+                                            .when(self.config.ui_style == ui_style, |d| {
+                                                d.child(Icon::new(LucideIcon::Check).xsmall())
+                                            }),
+                                    )
+                                    .child(ui_style.label())
+                            }),
+                    )
+                    .child(div().my_0p5().h(px(1.0)).bg(colors.border))
                     .child(menu_row(
                         "header-menu-palette",
                         s.command_palette,
+                        row_radius,
                         &colors,
                         cx.listener(|this, _, window, cx| {
                             this.header_menu_open = false;
@@ -493,6 +551,7 @@ impl GmtextApp {
     ) -> gpui::AnyElement {
         let s = strings(self.config.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
         let path_str = path.display().to_string();
         let parent_dir = path.parent().map(PathBuf::from);
 
@@ -526,11 +585,11 @@ impl GmtextApp {
                     .top(pos.y)
                     .w(px(196.0))
                     .p_1()
-                    .rounded_lg()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_lg()
+                    .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -540,6 +599,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "ctx-tab-close",
                         s.close_tab,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(move |this, _, _, cx| {
                             this.close_tab_at(tab_ix, cx);
@@ -548,6 +608,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "ctx-tab-close-others",
                         s.tab_close_others,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(move |this, _, _, cx| {
                             this.close_other_tabs(tab_ix, cx);
@@ -556,6 +617,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "ctx-tab-close-all",
                         s.tab_close_all,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(|this, _, _, cx| {
                             this.close_all_tabs(cx);
@@ -565,6 +627,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "ctx-tab-copy-path",
                         s.tab_copy_path,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -577,6 +640,7 @@ impl GmtextApp {
                     .child(menu_row(
                         "ctx-tab-reveal",
                         s.tab_reveal_in_explorer,
+                        (spec.control_radius - 2.0).max(2.0),
                         &colors,
                         cx.listener(move |this, _, _, cx| {
                             if let Some(dir) = &parent_dir {
@@ -594,6 +658,7 @@ impl GmtextApp {
 fn menu_row(
     id: &'static str,
     label: &'static str,
+    radius: f32,
     colors: &gpui_component::ThemeColor,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -602,7 +667,7 @@ fn menu_row(
         .id(id)
         .px_2p5()
         .py_1p5()
-        .rounded_sm()
+        .rounded(px(radius))
         .cursor_pointer()
         .text_size(px(12.5))
         .hover(move |st| st.bg(hover_bg))

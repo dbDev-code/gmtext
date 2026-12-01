@@ -11,8 +11,8 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window, div, px,
-    uniform_list,
+    StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::FocusableExt as _;
@@ -22,8 +22,10 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_kit_assets::IconName as LucideIcon;
 
+use crate::config::UiStyle;
 use crate::i18n::{Locale, Strings, strings};
 use crate::ui::common::file_icons::file_icon_and_color;
+use crate::ui::styles::{UiStyleSpec, active_style_spec, modal_shadows};
 
 const MAX_WORKSPACE_FILES: usize = 4000;
 const MAX_RESULTS: usize = 12;
@@ -41,6 +43,7 @@ pub enum PaletteCommand {
     ModeSplit,
     ToggleBookmark,
     CycleTheme,
+    SetUiStyle(UiStyle),
     CycleLocale,
     ReloadFile,
     ToggleTail,
@@ -74,7 +77,7 @@ enum PaletteEntry {
     },
     Command {
         cmd: PaletteCommand,
-        label: &'static str,
+        label: String,
         shortcut: &'static str,
         icon: LucideIcon,
     },
@@ -417,6 +420,7 @@ impl Render for CommandPaletteModal {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
         let is_dark = cx.theme().is_dark();
+        let spec = active_style_spec(cx);
         let mono_font = cx.theme().mono_font_family.clone();
         let entries = self.filtered_entries(cx);
         let selected_ix = self.selected_ix.min(entries.len().saturating_sub(1));
@@ -427,7 +431,7 @@ impl Render for CommandPaletteModal {
             .id("command-palette-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(0.32))
+            .bg(colors.overlay)
             .occlude()
             .on_scroll(|_, _, cx| {
                 cx.stop_propagation();
@@ -446,11 +450,11 @@ impl Render for CommandPaletteModal {
                     .role(gpui::Role::Dialog)
                     .w(px(580.0))
                     .max_w(gpui::relative(0.92))
-                    .rounded_xl()
+                    .rounded(px(spec.panel_radius))
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
-                    .shadow_xl()
+                    .when(spec.enable_shadow, |d| d.shadow(modal_shadows(&spec)))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -470,8 +474,13 @@ impl Render for CommandPaletteModal {
                                 div()
                                     .flex_1()
                                     .h(px(30.0))
-                                    .px_2()
-                                    .rounded_md()
+                                    .when(spec.pill_search_bar, |d| d.px_3p5())
+                                    .when(!spec.pill_search_bar, |d| d.px_2())
+                                    .rounded(px(if spec.pill_search_bar {
+                                        9999.0
+                                    } else {
+                                        spec.control_radius
+                                    }))
                                     .border_1()
                                     .border_color(colors.border)
                                     .bg(colors.background)
@@ -490,6 +499,7 @@ impl Render for CommandPaletteModal {
                                 Button::new("palette-close")
                                     .xsmall()
                                     .ghost()
+                                    .rounded(px(spec.control_radius))
                                     .cursor_pointer()
                                     .icon(LucideIcon::Close)
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -523,6 +533,7 @@ impl Render for CommandPaletteModal {
                                                     rows[ix].clone(),
                                                     ix == selected_ix,
                                                     is_dark,
+                                                    spec,
                                                     &colors,
                                                     &mono_font,
                                                     &view,
@@ -544,11 +555,13 @@ impl Render for CommandPaletteModal {
 
 const PALETTE_ROW_H: f32 = 34.0;
 
+#[allow(clippy::too_many_arguments)]
 fn render_palette_row(
     ix: usize,
     entry: PaletteEntry,
     selected: bool,
     is_dark: bool,
+    spec: UiStyleSpec,
     colors: &gpui_component::ThemeColor,
     mono_font: &SharedString,
     view: &Entity<CommandPaletteModal>,
@@ -560,7 +573,7 @@ fn render_palette_row(
         .w_full()
         .h(px(PALETTE_ROW_H))
         .px_2p5()
-        .rounded_md()
+        .rounded(px(spec.control_radius))
         .cursor_pointer()
         .bg(if selected {
             colors.list_active
@@ -632,7 +645,11 @@ fn render_palette_row(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_color(colors.primary)
+                            .text_color(if spec.restrained_chrome_accent {
+                                colors.muted_foreground
+                            } else {
+                                colors.primary
+                            })
                             .child(Icon::new(icon).small()),
                     )
                     .child(
@@ -648,7 +665,7 @@ fn render_palette_row(
                     div()
                         .px_1p5()
                         .py_0p5()
-                        .rounded_sm()
+                        .rounded(px((spec.control_radius - 1.0).max(2.0)))
                         .bg(colors.muted)
                         .border_1()
                         .border_color(colors.border)
@@ -668,137 +685,146 @@ fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
     let mut list = vec![
         PaletteEntry::Command {
             cmd: PaletteCommand::OpenFile,
-            label: s.open_file,
+            label: s.open_file.to_string(),
             shortcut: "Ctrl+O",
             icon: LucideIcon::FileText,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::OpenFolder,
-            label: s.open_folder,
+            label: s.open_folder.to_string(),
             shortcut: "Ctrl+Shift+O",
             icon: LucideIcon::FolderOpen,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::ToggleSidebar,
-            label: s.toggle_sidebar,
+            label: s.toggle_sidebar.to_string(),
             shortcut: "Ctrl+B",
             icon: LucideIcon::PanelLeft,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::CycleTheme,
-            label: s.switch_theme,
+            label: s.switch_theme.to_string(),
             shortcut: "",
             icon: LucideIcon::Sun,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::CycleLocale,
-            label: s.switch_language,
+            label: s.switch_language.to_string(),
             shortcut: "",
             icon: LucideIcon::Globe,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::OpenSettings,
-            label: s.settings_title,
+            label: s.settings_title.to_string(),
             shortcut: "Ctrl+,",
             icon: LucideIcon::Settings,
         },
     ];
 
+    for &ui_style in UiStyle::all() {
+        list.push(PaletteEntry::Command {
+            cmd: PaletteCommand::SetUiStyle(ui_style),
+            label: format!("{}: {}", s.settings_ui_style, ui_style.label()),
+            shortcut: "",
+            icon: LucideIcon::Palette,
+        });
+    }
+
     if has_active_doc {
         list.extend([
             PaletteEntry::Command {
                 cmd: PaletteCommand::OpenLanguagePicker,
-                label: s.cmd_change_language,
+                label: s.cmd_change_language.to_string(),
                 shortcut: "",
                 icon: LucideIcon::Code,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::OpenEncodingPicker,
-                label: s.cmd_change_encoding,
+                label: s.cmd_change_encoding.to_string(),
                 shortcut: "",
                 icon: LucideIcon::FileCog,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::OpenGotoLine,
-                label: s.shortcut_goto_line,
+                label: s.shortcut_goto_line.to_string(),
                 shortcut: "Ctrl+G",
                 icon: LucideIcon::ArrowRight,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ToggleWordWrap,
-                label: s.toggle_wrap,
+                label: s.toggle_wrap.to_string(),
                 shortcut: "Alt+Z",
                 icon: LucideIcon::TextWrap,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ToggleLineNumbers,
-                label: s.toggle_line_numbers,
+                label: s.toggle_line_numbers.to_string(),
                 shortcut: "",
                 icon: LucideIcon::ListOrdered,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ModeSource,
-                label: s.mode_source,
+                label: s.mode_source.to_string(),
                 shortcut: "Ctrl+1",
                 icon: LucideIcon::Code,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ModePreview,
-                label: s.mode_preview,
+                label: s.mode_preview.to_string(),
                 shortcut: "Ctrl+2",
                 icon: LucideIcon::Eye,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ModeSplit,
-                label: s.mode_split,
+                label: s.mode_split.to_string(),
                 shortcut: "Ctrl+3",
                 icon: LucideIcon::Columns2,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ToggleBookmark,
-                label: s.ctx_toggle_bookmark,
+                label: s.ctx_toggle_bookmark.to_string(),
                 shortcut: "Ctrl+F2",
                 icon: LucideIcon::Bookmark,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ToggleTail,
-                label: s.cmd_toggle_tail,
+                label: s.cmd_toggle_tail.to_string(),
                 shortcut: "",
                 icon: LucideIcon::RefreshCw,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ReloadFile,
-                label: s.reload_file,
+                label: s.reload_file.to_string(),
                 shortcut: "F5",
                 icon: LucideIcon::RotateCw,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ZoomIn,
-                label: s.zoom_in,
+                label: s.zoom_in.to_string(),
                 shortcut: "Ctrl+=",
                 icon: LucideIcon::ZoomIn,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ZoomOut,
-                label: s.zoom_out,
+                label: s.zoom_out.to_string(),
                 shortcut: "Ctrl+-",
                 icon: LucideIcon::ZoomOut,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::ZoomReset,
-                label: s.zoom_reset,
+                label: s.zoom_reset.to_string(),
                 shortcut: "Ctrl+0",
                 icon: LucideIcon::RotateCcw,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::CloseTab,
-                label: s.close_tab,
+                label: s.close_tab.to_string(),
                 shortcut: "Ctrl+W",
                 icon: LucideIcon::Close,
             },
             PaletteEntry::Command {
                 cmd: PaletteCommand::CloseAllTabs,
-                label: s.cmd_close_all_tabs,
+                label: s.cmd_close_all_tabs.to_string(),
                 shortcut: "",
                 icon: LucideIcon::Trash,
             },

@@ -11,16 +11,20 @@ use gpui_component::switch::Switch;
 use gpui_component::{FocusableExt as _, Sizable as _, ThemeColor};
 use gpui_kit_assets::IconName as LucideIcon;
 
+use crate::ui::styles::{UiStyleSpec, card_shadows, eyebrow_label};
+
 pub(super) fn settings_card(
     group_title: Option<&'static str>,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
     rows: Vec<AnyElement>,
 ) -> gpui::Div {
     let mut card = div()
-        .rounded(px(12.0))
+        .rounded(px(spec.card_radius))
         .border_1()
-        .border_color(colors.border.opacity(0.75))
+        .border_color(colors.border)
         .bg(colors.popover)
+        .when(spec.enable_shadow, |d| d.shadow(card_shadows(spec)))
         .overflow_hidden()
         .flex()
         .flex_col();
@@ -40,10 +44,10 @@ pub(super) fn settings_card(
             d.child(
                 div()
                     .px_1()
-                    .text_size(px(11.5))
+                    .text_size(px(if spec.mono_eyebrow { 10.5 } else { 11.5 }))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors.muted_foreground)
-                    .child(title),
+                    .child(eyebrow_label(title, spec)),
             )
         })
         .child(card)
@@ -54,6 +58,7 @@ fn row_label_block(
     title: &'static str,
     desc: &'static str,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
 ) -> gpui::Div {
     div()
         .flex()
@@ -64,11 +69,19 @@ fn row_label_block(
                 div()
                     .w(px(28.0))
                     .h(px(28.0))
-                    .rounded_lg()
-                    .bg(colors.muted.opacity(0.7))
-                    .border_1()
-                    .border_color(colors.border.opacity(0.5))
-                    .text_color(colors.muted_foreground)
+                    .rounded(px(spec.control_radius))
+                    .when(spec.wireframe_badges, |d| {
+                        d.bg(gpui::transparent_black())
+                            .border_1()
+                            .border_color(colors.border)
+                            .text_color(colors.foreground)
+                    })
+                    .when(!spec.wireframe_badges, |d| {
+                        d.bg(colors.muted.opacity(0.7))
+                            .border_1()
+                            .border_color(colors.border.opacity(0.6))
+                            .text_color(colors.muted_foreground)
+                    })
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -104,18 +117,18 @@ pub(super) fn card_inline_row(
     title: &'static str,
     desc: &'static str,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
     right_control: impl IntoElement,
 ) -> AnyElement {
     div()
         .px_4()
         .py_3p5()
-        .hover(|st| st.bg(colors.list_hover.opacity(0.32)))
         .flex()
         .items_center()
         .justify_between()
         .gap_4()
         .child(
-            row_label_block(icon, title, desc, colors)
+            row_label_block(icon, title, desc, colors, spec)
                 .flex_1()
                 .min_w_0(),
         )
@@ -128,6 +141,7 @@ pub(super) fn card_stacked_row(
     title: &'static str,
     desc: &'static str,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
     body: impl IntoElement,
 ) -> AnyElement {
     div()
@@ -136,11 +150,12 @@ pub(super) fn card_stacked_row(
         .flex()
         .flex_col()
         .gap_3()
-        .child(row_label_block(icon, title, desc, colors))
+        .child(row_label_block(icon, title, desc, colors, spec))
         .child(body)
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn card_switch_row(
     id: &'static str,
     icon: Option<LucideIcon>,
@@ -148,6 +163,7 @@ pub(super) fn card_switch_row(
     desc: &'static str,
     checked: bool,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
     on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     card_inline_row(
@@ -155,6 +171,7 @@ pub(super) fn card_switch_row(
         title,
         desc,
         colors,
+        spec,
         FocusVisibleSwitch(
             Switch::new(id)
                 .cursor_pointer()
@@ -177,11 +194,12 @@ impl gpui::RenderOnce for FocusVisibleSwitch {
 
 pub(super) fn segmented_track<I: IntoIterator<Item = gpui::Stateful<gpui::Div>>>(
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
     items: I,
 ) -> gpui::Div {
     div()
         .p(px(3.0))
-        .rounded(px(9.0))
+        .rounded(px(spec.control_radius + 1.0))
         .bg(colors.muted.opacity(0.75))
         .border_1()
         .border_color(colors.border.opacity(0.6))
@@ -191,6 +209,7 @@ pub(super) fn segmented_track<I: IntoIterator<Item = gpui::Stateful<gpui::Div>>>
         .children(items)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn segment_item(
     id: (&'static str, usize),
     label: impl Into<SharedString>,
@@ -198,6 +217,7 @@ pub(super) fn segment_item(
     active: bool,
     is_dark: bool,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let active_bg = if is_dark {
@@ -209,7 +229,7 @@ pub(super) fn segment_item(
         .id(id)
         .px_2p5()
         .py_1()
-        .rounded_md()
+        .rounded(px((spec.control_radius - 1.0).max(2.0)))
         .cursor_pointer()
         .border_1()
         .border_color(if active {
@@ -249,7 +269,9 @@ pub(super) fn render_keycaps(
     keys: &str,
     mono_font: SharedString,
     colors: &ThemeColor,
+    spec: &UiStyleSpec,
 ) -> gpui::Div {
+    let cap_radius = (spec.control_radius - 2.0).max(2.0);
     let mut container = div().flex().items_center().gap_1().flex_shrink_0();
     for (alt_ix, part) in keys.split(" / ").enumerate() {
         if alt_ix > 0 {
@@ -279,7 +301,7 @@ pub(super) fn render_keycaps(
                 div()
                     .px_1p5()
                     .py_0p5()
-                    .rounded(px(5.0))
+                    .rounded(px(cap_radius))
                     .bg(colors.background)
                     .border_1()
                     .border_b_2()

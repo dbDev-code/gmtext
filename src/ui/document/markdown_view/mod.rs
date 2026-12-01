@@ -45,6 +45,7 @@ use crate::markdown::{
 use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
 use crate::ui::document::math_view::{MathRenderProps, render_math_block};
 use crate::ui::document::mermaid_view::render_mermaid_inline;
+use crate::ui::styles::{MarkdownStyleSpec, active_style_spec};
 
 mod image;
 mod mouse;
@@ -318,6 +319,19 @@ impl MarkdownView {
         cx.notify();
     }
 
+    /// Scrolls with one preceding block of headroom so the target isn't covered by the search bar.
+    pub fn scroll_to_block_for_search(&mut self, block_idx: usize, cx: &mut Context<Self>) {
+        if self.doc.blocks.is_empty() {
+            return;
+        }
+        let clamped = block_idx.min(self.doc.blocks.len() - 1);
+        self.list_state.scroll_to(ListOffset {
+            item_ix: clamped.saturating_sub(1),
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    }
+
     pub fn top_visible_block(&self) -> usize {
         self.list_state.logical_scroll_top().item_ix
     }
@@ -403,6 +417,7 @@ impl Render for MarkdownView {
 
         let colors = cx.theme().colors;
         let is_dark = cx.theme().is_dark();
+        let markdown_style = active_style_spec(cx).markdown;
         let mono_font = cx.theme().mono_font_family.clone();
         let base_fs = self.font_size;
         let line_height_ratio = self.line_height_ratio;
@@ -513,6 +528,7 @@ impl Render for MarkdownView {
                         line_height_ratio,
                         is_dark,
                         colors: cx.theme().colors,
+                        style: markdown_style,
                         mono_font: mono_font.clone(),
                         locale,
                         load_remote_images,
@@ -567,6 +583,7 @@ struct MdRenderCtx {
     line_height_ratio: f32,
     is_dark: bool,
     colors: gpui_component::ThemeColor,
+    style: MarkdownStyleSpec,
     mono_font: SharedString,
     locale: Locale,
     load_remote_images: bool,

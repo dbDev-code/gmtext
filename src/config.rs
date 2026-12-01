@@ -57,24 +57,119 @@ impl ThemePreference {
     }
 }
 
-/// Curated eye-friendly color palette preset.
+/// Visual UI style. Independent from [`ThemePreference`] (dark/light/system).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum ColorScheme {
+pub enum UiStyle {
     #[default]
-    Charcoal,
-    Midnight,
-    Paper,
+    Notion,
+    Vercel,
+    Airbnb,
+    #[serde(rename = "spacex", alias = "space-x")]
+    SpaceX,
 }
 
-impl ColorScheme {
-    pub const fn all() -> &'static [ColorScheme] {
+impl UiStyle {
+    /// Fixed display order used by the settings page.
+    pub const fn all() -> &'static [UiStyle] {
         &[
-            ColorScheme::Charcoal,
-            ColorScheme::Midnight,
-            ColorScheme::Paper,
+            UiStyle::Notion,
+            UiStyle::Vercel,
+            UiStyle::Airbnb,
+            UiStyle::SpaceX,
         ]
     }
+
+    /// Original brand name shown in the settings page.
+    pub const fn label(self) -> &'static str {
+        match self {
+            UiStyle::Notion => "Notion",
+            UiStyle::Vercel => "Vercel",
+            UiStyle::Airbnb => "Airbnb",
+            UiStyle::SpaceX => "SpaceX",
+        }
+    }
+
+    /// Parses current values and gracefully folds every legacy or unknown
+    /// value into [`UiStyle::Notion`].
+    fn from_config_value(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "vercel" => UiStyle::Vercel,
+            "airbnb" => UiStyle::Airbnb,
+            "spacex" | "space-x" => UiStyle::SpaceX,
+            _ => UiStyle::Notion,
+        }
+    }
+}
+
+/// Accepts the old `color_scheme` field and old palette names without failing
+/// the whole config load.
+fn deserialize_ui_style_compat<'de, D>(deserializer: D) -> Result<UiStyle, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct UiStyleVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for UiStyleVisitor {
+        type Value = UiStyle;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a UI style name")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(UiStyle::from_config_value(value))
+        }
+
+        fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+            Ok(UiStyle::from_config_value(&value))
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(UiStyle::default())
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(UiStyle::default())
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(UiStyle::default())
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(UiStyle::default())
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(UiStyle::default())
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(UiStyle::default())
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(UiStyle::default())
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(UiStyle::default())
+        }
+    }
+
+    deserializer.deserialize_any(UiStyleVisitor)
 }
 
 /// Default open mode for `.md` files (kept decoupled from `markdown` module for serde).
@@ -138,7 +233,11 @@ impl Default for WindowGeometry {
 pub struct AppConfig {
     pub locale: Locale,
     pub theme_mode: ThemePreference,
-    pub color_scheme: ColorScheme,
+    #[serde(
+        alias = "color_scheme",
+        deserialize_with = "deserialize_ui_style_compat"
+    )]
+    pub ui_style: UiStyle,
     pub font_size: f32,
     pub line_height: f32,
     pub mono_font_family: Option<String>,
@@ -167,7 +266,7 @@ impl Default for AppConfig {
         Self {
             locale: Locale::ZhCn,
             theme_mode: ThemePreference::Dark,
-            color_scheme: ColorScheme::Charcoal,
+            ui_style: UiStyle::Notion,
             font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
             mono_font_family: None,
@@ -439,7 +538,7 @@ mod tests {
         let mut cfg = AppConfig {
             locale: Locale::Ja,
             theme_mode: ThemePreference::Light,
-            color_scheme: ColorScheme::Paper,
+            ui_style: UiStyle::Airbnb,
             font_size: 48.0,
             line_height: 5.0,
             mono_font_family: Some("Cascadia Code".into()),
@@ -481,7 +580,7 @@ mod tests {
 
         assert_eq!(loaded.locale, Locale::Ja);
         assert_eq!(loaded.theme_mode, ThemePreference::Light);
-        assert_eq!(loaded.color_scheme, ColorScheme::Paper);
+        assert_eq!(loaded.ui_style, UiStyle::Airbnb);
         assert_eq!(loaded.font_size, MAX_FONT_SIZE);
         assert_eq!(loaded.line_height, 2.2);
         assert_eq!(loaded.sidebar_width, 520.0);
@@ -541,11 +640,78 @@ mod tests {
         let cfg = store.load();
         assert_eq!(cfg.locale, Locale::En);
         assert_eq!(cfg.font_size, 16.0);
-        assert_eq!(cfg.color_scheme, ColorScheme::Charcoal);
+        assert_eq!(cfg.ui_style, UiStyle::Notion);
         assert_eq!(cfg.default_md_mode, DefaultMdMode::Preview);
         assert!(!cfg.load_remote_images);
         assert!(cfg.restore_session);
         assert!(!cfg.close_to_tray);
+    }
+
+    #[test]
+    fn legacy_color_scheme_values_migrate_to_notion() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::with_path(&path);
+
+        for legacy in ["charcoal", "midnight", "paper", "something-new"] {
+            fs::write(
+                &path,
+                format!(r#"{{"locale":"ja","font_size":17.0,"color_scheme":"{legacy}"}}"#),
+            )
+            .unwrap();
+            let cfg = store.load();
+            assert_eq!(cfg.ui_style, UiStyle::Notion, "legacy value {legacy}");
+            assert_eq!(cfg.locale, Locale::Ja);
+            assert_eq!(cfg.font_size, 17.0);
+        }
+    }
+
+    #[test]
+    fn malformed_ui_style_values_do_not_reset_other_preferences() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::with_path(&path);
+
+        fs::write(
+            &path,
+            r#"{"locale":"en","font_size":15.0,"ui_style":["vercel"]}"#,
+        )
+        .unwrap();
+        let cfg = store.load();
+        assert_eq!(cfg.ui_style, UiStyle::Notion);
+        assert_eq!(cfg.locale, Locale::En);
+        assert_eq!(cfg.font_size, 15.0);
+    }
+
+    #[test]
+    fn ui_style_accepts_new_names_and_space_x_alias() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::with_path(&path);
+
+        for (raw, expected) in [
+            ("notion", UiStyle::Notion),
+            ("vercel", UiStyle::Vercel),
+            ("airbnb", UiStyle::Airbnb),
+            ("spacex", UiStyle::SpaceX),
+            ("space-x", UiStyle::SpaceX),
+        ] {
+            fs::write(&path, format!(r#"{{"ui_style":"{raw}"}}"#)).unwrap();
+            assert_eq!(store.load().ui_style, expected, "ui_style {raw}");
+        }
+    }
+
+    #[test]
+    fn ui_style_order_is_fixed() {
+        assert_eq!(
+            UiStyle::all(),
+            &[
+                UiStyle::Notion,
+                UiStyle::Vercel,
+                UiStyle::Airbnb,
+                UiStyle::SpaceX,
+            ]
+        );
     }
 
     #[test]

@@ -90,9 +90,33 @@ impl GmtextApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_modal.read(cx).is_visible() {
+            self.settings_modal
+                .update(cx, |sm, cx| sm.focus_search(window, cx));
+            return;
+        }
+        if self.has_blocking_search_overlay(cx) {
+            return;
+        }
         if let Some(tab) = self.active_session().cloned() {
             tab.update(cx, |sess, cx| sess.open_search(window, cx));
         }
+    }
+
+    pub(super) fn act_input_search(
+        &mut self,
+        _: &gpui_component::input::Search,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.act_toggle_search(&ToggleSearch, window, cx);
+    }
+
+    fn has_blocking_search_overlay(&self, cx: &App) -> bool {
+        self.command_palette.read(cx).is_visible()
+            || self.goto_modal.read(cx).is_visible()
+            || self.lightbox.is_some()
+            || self.mermaid_lightbox.is_some()
     }
 
     pub(super) fn act_input_escape(
@@ -171,12 +195,18 @@ impl GmtextApp {
     }
 
     pub(super) fn act_next_match(&mut self, _: &NextMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.read(cx).is_visible() || self.has_blocking_search_overlay(cx) {
+            return;
+        }
         if let Some(tab) = self.active_session().cloned() {
             tab.update(cx, |sess, cx| sess.next_match(cx));
         }
     }
 
     pub(super) fn act_prev_match(&mut self, _: &PrevMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.read(cx).is_visible() || self.has_blocking_search_overlay(cx) {
+            return;
+        }
         if let Some(tab) = self.active_session().cloned() {
             tab.update(cx, |sess, cx| sess.prev_match(cx));
         }
@@ -370,9 +400,33 @@ impl GmtextApp {
             return;
         }
         self.config.theme_mode = mode;
-        apply_theme(
+        apply_style(
             mode,
-            self.config.color_scheme,
+            self.config.ui_style,
+            self.config.mono_font_family.as_deref(),
+            self.config.ui_font_family.as_deref(),
+            Some(window),
+            cx,
+        );
+        self.save_config();
+        self.settings_modal
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn set_ui_style(
+        &mut self,
+        style: UiStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.ui_style == style {
+            return;
+        }
+        self.config.ui_style = style;
+        apply_style(
+            self.config.theme_mode,
+            style,
             self.config.mono_font_family.as_deref(),
             self.config.ui_font_family.as_deref(),
             Some(window),
@@ -391,9 +445,9 @@ impl GmtextApp {
         cx: &mut Context<Self>,
     ) {
         self.config.theme_mode = self.config.theme_mode.next();
-        apply_theme(
+        apply_style(
             self.config.theme_mode,
-            self.config.color_scheme,
+            self.config.ui_style,
             self.config.mono_font_family.as_deref(),
             self.config.ui_font_family.as_deref(),
             Some(window),

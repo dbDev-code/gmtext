@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -17,6 +17,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::engine::{Document, SearchJob, SearchMatch, SearchOptions};
 use crate::i18n::{Locale, strings};
+use crate::ui::styles::{active_style_spec, popover_shadows};
 
 /// Event emitted when user wants to jump to a match or search results update.
 #[derive(Debug, Clone)]
@@ -41,6 +42,8 @@ pub struct SearchBar {
     search_generation: u64,
     locale: Locale,
     debounce_task: Option<Task<()>>,
+    debounce_pending: bool,
+    last_search_key: Option<(String, bool, bool)>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -74,12 +77,17 @@ impl SearchBar {
             search_generation: 0,
             locale,
             debounce_task: None,
+            debounce_pending: false,
+            last_search_key: None,
             _subs: vec![sub],
         }
     }
 
     pub fn set_document(&mut self, doc: Arc<Document>, cx: &mut Context<Self>) {
         self.search_generation = self.search_generation.wrapping_add(1);
+        self.debounce_task = None;
+        self.debounce_pending = false;
+        self.last_search_key = None;
         self.job.cancel();
         self.job = SearchJob::empty();
         self.doc = doc;
@@ -114,19 +122,25 @@ impl SearchBar {
     ) {
         self.visible = true;
         if let Some(q) = initial_query.filter(|s| !s.is_empty()) {
+            self.debounce_task = None;
+            self.debounce_pending = false;
             self.input_state.update(cx, |state, cx| {
                 state.set_value(q.clone(), window, cx);
+                state.focus(window, cx);
+                state.select_all(window, cx);
             });
             self.launch_search(q, cx);
         } else {
+            self.input_state.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
             let existing = self.input_state.read(cx).value().to_string();
-            let (total, _, running, _) = self.job.summary();
-            if !existing.is_empty() && total == 0 && !running {
+            let key = (existing.clone(), self.case_sensitive, self.use_regex);
+            if !existing.is_empty() && self.last_search_key.as_ref() != Some(&key) {
                 self.launch_search(existing, cx);
             }
         }
-        let fh = self.input_state.read(cx).focus_handle(cx);
-        fh.focus(window, cx);
         cx.notify();
     }
 
@@ -134,11 +148,25 @@ impl SearchBar {
         self.visible = false;
         self.search_generation = self.search_generation.wrapping_add(1);
         self.debounce_task = None;
+        self.debounce_pending = false;
+        self.last_search_key = None;
         self.job.cancel();
         self.job = SearchJob::empty();
         self.current_idx = 0;
         cx.emit(SearchBarEvent::Closed);
         cx.notify();
+    }
+
+    /// Re-runs the current query when the document's encoding changes while visible.
+    pub fn rerun_if_visible(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        self.last_search_key = None;
+        let query = self.input_state.read(cx).value().to_string();
+        if !query.is_empty() {
+            self.launch_search(query, cx);
+        }
     }
 
     pub fn job(&self) -> SearchJob {
@@ -204,10 +232,20 @@ impl SearchBar {
         match event {
             InputEvent::Change => {
                 let query = self.input_state.read(cx).value().to_string();
+                let key = (query.clone(), self.case_sensitive, self.use_regex);
+                if self.last_search_key.as_ref() == Some(&key) && !self.debounce_pending {
+                    return;
+                }
+                self.debounce_pending = true;
                 self.schedule_search(query, cx);
             }
             InputEvent::PressEnter { shift, .. } => {
-                if *shift {
+                if self.debounce_pending {
+                    self.debounce_task = None;
+                    self.debounce_pending = false;
+                    let query = self.input_state.read(cx).value().to_string();
+                    self.launch_search(query, cx);
+                } else if *shift {
                     self.prev_match(cx);
                 } else {
                     self.next_match(cx);
@@ -229,17 +267,21 @@ impl SearchBar {
     }
 
     fn launch_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.debounce_task = None;
+        self.debounce_pending = false;
         self.search_generation = self.search_generation.wrapping_add(1);
         let expected_gen = self.search_generation;
         self.job.cancel();
         self.current_idx = 0;
         if query.is_empty() {
+            self.last_search_key = None;
             self.job = SearchJob::empty();
             cx.emit(SearchBarEvent::ResultsUpdated);
             cx.notify();
             return;
         }
 
+        self.last_search_key = Some((query.clone(), self.case_sensitive, self.use_regex));
         let opts = SearchOptions {
             query,
             case_sensitive: self.case_sensitive,
@@ -249,12 +291,14 @@ impl SearchBar {
         cx.emit(SearchBarEvent::ResultsUpdated);
         cx.notify();
 
-        // Jump to first match automatically once search produces a hit (if not superseded).
+        // Jump to the first match once found and always flush UI state when finished.
         let job = self.job.clone();
         cx.spawn(async move |this, cx| {
+            let mut jumped = false;
             loop {
                 let (total, _, running, _) = job.summary();
-                if total > 0 {
+                if total > 0 && !jumped {
+                    jumped = true;
                     let _ = this.update(cx, |this, cx| {
                         if this.search_generation != expected_gen || !this.visible {
                             return;
@@ -266,13 +310,21 @@ impl SearchBar {
                         cx.emit(SearchBarEvent::ResultsUpdated);
                         cx.notify();
                     });
-                    break;
-                }
-                if !running {
+                    if !running {
+                        break;
+                    }
+                } else if !running {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.search_generation != expected_gen || !this.visible {
+                            return;
+                        }
+                        cx.emit(SearchBarEvent::ResultsUpdated);
+                        cx.notify();
+                    });
                     break;
                 }
                 cx.background_executor()
-                    .timer(Duration::from_millis(40))
+                    .timer(Duration::from_millis(30))
                     .await;
             }
         })
@@ -288,6 +340,7 @@ impl Render for SearchBar {
 
         let s = strings(self.locale);
         let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
         let (total, truncated, running, err) = self.job.summary();
         let query_empty = self.input_state.read(cx).value().is_empty();
 
@@ -315,17 +368,39 @@ impl Render for SearchBar {
             }
         };
 
+        let bar_radius = if spec.pill_search_bar {
+            9999.0
+        } else {
+            spec.panel_radius
+        };
+        let btn_radius = if spec.pill_search_bar {
+            9999.0
+        } else {
+            spec.control_radius
+        };
+
         div()
             .id("floating-search-bar")
             .role(gpui::Role::Search)
             .track_focus(&self.focus_handle)
-            .px_2p5()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .when(spec.pill_search_bar, |d| d.px_3p5())
+            .when(!spec.pill_search_bar, |d| d.px_2p5())
             .py_1p5()
-            .rounded_lg()
+            .rounded(px(bar_radius))
             .border_1()
             .border_color(colors.border)
             .bg(colors.popover)
-            .shadow_md()
+            .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
             .flex()
             .items_center()
             .gap_1p5()
@@ -337,11 +412,18 @@ impl Render for SearchBar {
             .child(
                 Button::new("search-case")
                     .xsmall()
+                    .rounded(px(btn_radius))
                     .cursor_pointer()
                     .with_variant(if self.case_sensitive {
                         gpui_component::button::ButtonVariant::Primary
                     } else {
                         gpui_component::button::ButtonVariant::Ghost
+                    })
+                    .when(self.case_sensitive && spec.cta_outlined, |b| {
+                        b.outline()
+                            .bg(gpui::transparent_black())
+                            .border_color(colors.foreground)
+                            .text_color(colors.foreground)
                     })
                     .label("Aa")
                     .tooltip(s.search_case_sensitive)
@@ -354,11 +436,18 @@ impl Render for SearchBar {
             .child(
                 Button::new("search-regex")
                     .xsmall()
+                    .rounded(px(btn_radius))
                     .cursor_pointer()
                     .with_variant(if self.use_regex {
                         gpui_component::button::ButtonVariant::Primary
                     } else {
                         gpui_component::button::ButtonVariant::Ghost
+                    })
+                    .when(self.use_regex && spec.cta_outlined, |b| {
+                        b.outline()
+                            .bg(gpui::transparent_black())
+                            .border_color(colors.foreground)
+                            .text_color(colors.foreground)
                     })
                     .label(".*")
                     .tooltip(s.search_regex)
@@ -374,6 +463,9 @@ impl Render for SearchBar {
                         .min_w(px(64.0))
                         .px_1()
                         .text_size(px(11.5))
+                        .when(spec.mono_eyebrow, |d| {
+                            d.font_family(cx.theme().mono_font_family.clone())
+                        })
                         .text_color(if total == 0 && !running {
                             colors.danger
                         } else {
@@ -386,6 +478,7 @@ impl Render for SearchBar {
                 Button::new("search-prev")
                     .xsmall()
                     .ghost()
+                    .rounded(px(btn_radius))
                     .cursor_pointer()
                     .icon(LucideIcon::ChevronUp)
                     .tooltip(s.search_prev)
@@ -395,6 +488,7 @@ impl Render for SearchBar {
                 Button::new("search-next")
                     .xsmall()
                     .ghost()
+                    .rounded(px(btn_radius))
                     .cursor_pointer()
                     .icon(LucideIcon::ChevronDown)
                     .tooltip(s.search_next)
@@ -404,6 +498,7 @@ impl Render for SearchBar {
                 Button::new("search-close")
                     .xsmall()
                     .ghost()
+                    .rounded(px(btn_radius))
                     .cursor_pointer()
                     .icon(LucideIcon::Close)
                     .tooltip(s.search_close)

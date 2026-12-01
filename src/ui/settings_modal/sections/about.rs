@@ -11,6 +11,7 @@ use gpui_component::button::Button;
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Strings, strings};
+use crate::ui::styles::{active_style_spec, card_shadows};
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
@@ -21,6 +22,7 @@ pub(super) fn render(
     cx: &mut Context<SettingsModal>,
 ) -> AnyElement {
     let colors = cx.theme().colors;
+    let spec = active_style_spec(cx);
     let version = format!("v{}", env!("CARGO_PKG_VERSION"));
     let os_label = detect_os_version();
     let arch = std::env::consts::ARCH;
@@ -48,10 +50,11 @@ pub(super) fn render(
         .child(
             div()
                 .p_4()
-                .rounded(px(12.0))
+                .rounded(px(spec.card_radius))
                 .border_1()
                 .border_color(colors.primary.opacity(0.28))
                 .bg(colors.popover)
+                .when(spec.enable_shadow, |d| d.shadow(card_shadows(&spec)))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -68,7 +71,7 @@ pub(super) fn render(
                                 .w(px(44.0))
                                 .h(px(44.0))
                                 .object_fit(gpui::ObjectFit::Contain)
-                                .rounded_xl()
+                                .rounded(px(spec.card_radius))
                                 .flex_shrink_0(),
                         )
                         .child(
@@ -94,11 +97,33 @@ pub(super) fn render(
                                             div()
                                                 .px_1p5()
                                                 .py_0p5()
-                                                .rounded_sm()
-                                                .bg(colors.primary.opacity(0.14))
+                                                .rounded(px(spec.badge_radius))
+                                                .when(spec.wireframe_badges, |d| {
+                                                    d.bg(gpui::transparent_black())
+                                                        .border_1()
+                                                        .border_color(colors.border)
+                                                        .text_color(colors.foreground)
+                                                })
+                                                .when(
+                                                    !spec.wireframe_badges
+                                                        && spec.restrained_chrome_accent,
+                                                    |d| {
+                                                        d.bg(colors.muted)
+                                                            .border_1()
+                                                            .border_color(colors.border)
+                                                            .text_color(colors.foreground)
+                                                    },
+                                                )
+                                                .when(
+                                                    !spec.wireframe_badges
+                                                        && !spec.restrained_chrome_accent,
+                                                    |d| {
+                                                        d.bg(colors.primary.opacity(0.14))
+                                                            .text_color(colors.primary)
+                                                    },
+                                                )
                                                 .text_size(px(11.0))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(colors.primary)
                                                 .child(version),
                                         ),
                                 )
@@ -121,10 +146,10 @@ pub(super) fn render(
                             div()
                                 .px_2()
                                 .py_0p5()
-                                .rounded_md()
-                                .bg(colors.muted.opacity(0.65))
+                                .rounded(px(spec.badge_radius))
+                                .bg(colors.muted)
                                 .border_1()
-                                .border_color(colors.border.opacity(0.7))
+                                .border_color(colors.border)
                                 .text_size(px(10.5))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors.muted_foreground)
@@ -135,10 +160,11 @@ pub(super) fn render(
         .child(
             div()
                 .p_4()
-                .rounded(px(12.0))
+                .rounded(px(spec.card_radius))
                 .border_1()
-                .border_color(colors.border.opacity(0.75))
+                .border_color(colors.border)
                 .bg(colors.popover)
+                .when(spec.enable_shadow, |d| d.shadow(card_shadows(&spec)))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -201,10 +227,10 @@ pub(super) fn render(
                                         .min_w(px(if ix == 2 { 210.0 } else { 0.0 }))
                                         .px_2p5()
                                         .py_2()
-                                        .rounded_lg()
+                                        .rounded(px(spec.control_radius))
                                         .border_1()
-                                        .border_color(colors.border.opacity(0.6))
-                                        .bg(colors.muted.opacity(0.35))
+                                        .border_color(colors.border)
+                                        .bg(colors.muted)
                                         .flex()
                                         .flex_col()
                                         .gap_0p5()
@@ -231,10 +257,11 @@ pub(super) fn render(
             div()
                 .id("about-github-card")
                 .p_4()
-                .rounded(px(12.0))
+                .rounded(px(spec.card_radius))
                 .border_1()
-                .border_color(colors.border.opacity(0.75))
+                .border_color(colors.border)
                 .bg(colors.popover)
+                .when(spec.enable_shadow, |d| d.shadow(card_shadows(&spec)))
                 .cursor_pointer()
                 .hover(|st| st.border_color(colors.primary.opacity(0.6)))
                 .on_click(move |_, _, _| {
@@ -255,10 +282,10 @@ pub(super) fn render(
                             div()
                                 .w(px(36.0))
                                 .h(px(36.0))
-                                .rounded_lg()
-                                .bg(colors.muted.opacity(0.7))
+                                .rounded(px(spec.control_radius))
+                                .bg(colors.muted)
                                 .border_1()
-                                .border_color(colors.border.opacity(0.75))
+                                .border_color(colors.border)
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()

@@ -31,13 +31,12 @@ use crate::actions::*;
 use crate::bookmarks::{BookmarkStore, SharedBookmarks};
 use crate::config::{
     AppConfig, ConfigStore, DEFAULT_FONT_SIZE, DefaultMdMode, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    SessionTabState, ThemePreference, WindowGeometry,
+    SessionTabState, ThemePreference, UiStyle, WindowGeometry,
 };
 use crate::engine::{Document, TextEncoding, ViewportHighlighter};
 use crate::i18n::strings;
 use crate::markdown::{MarkdownViewMode, MermaidDiagram};
 use crate::ui::common::file_icons::file_icon_and_color;
-use crate::ui::common::theme_palette::apply_theme;
 use crate::ui::document::mermaid_view::render_mermaid_canvas;
 use crate::ui::document::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
 use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
@@ -48,6 +47,7 @@ use crate::ui::shell::tray::{TrayCommand, TrayController, hide_window, show_and_
 use crate::ui::shell::welcome::{
     RecentFileEntry, WelcomeHandlers, WelcomeProps, format_file_size, render_welcome,
 };
+use crate::ui::styles::{active_style_spec, apply_style, modal_shadows, popover_shadows};
 use gmtext::single_instance::SingleInstanceServer;
 
 const HEADER_HEIGHT: f32 = 38.0;
