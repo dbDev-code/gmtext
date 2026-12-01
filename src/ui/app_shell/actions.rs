@@ -1,0 +1,391 @@
+//! Keyboard action handlers.
+
+use super::*;
+
+impl GmtextApp {
+    // --- Action handlers ---
+
+    pub(super) fn act_open_file(
+        &mut self,
+        _: &OpenFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_dialog(window, cx);
+    }
+
+    pub(super) fn act_open_folder(
+        &mut self,
+        _: &OpenFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_folder_dialog(window, cx);
+    }
+
+    pub(super) fn act_open_settings(
+        &mut self,
+        _: &OpenSettings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(cx);
+    }
+
+    pub(super) fn act_open_quick_open(
+        &mut self,
+        _: &OpenQuickOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(false, window, cx);
+    }
+
+    pub(super) fn act_open_command_palette(
+        &mut self,
+        _: &OpenCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(true, window, cx);
+    }
+
+    pub(super) fn act_close_tab(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.active_tab {
+            self.close_tab_at(ix, cx);
+        }
+    }
+
+    pub(super) fn act_next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() > 1
+            && let Some(ix) = self.active_tab
+        {
+            self.active_tab = Some((ix + 1) % self.tabs.len());
+            self.encoding_picker_open = false;
+            self.language_picker_open = false;
+            self.tab_context_menu = None;
+            self.viewport_context_menu = None;
+            self.sync_sidebar_toc(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn act_prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() > 1
+            && let Some(ix) = self.active_tab
+        {
+            self.active_tab = Some(if ix == 0 { self.tabs.len() - 1 } else { ix - 1 });
+            self.encoding_picker_open = false;
+            self.language_picker_open = false;
+            self.tab_context_menu = None;
+            self.viewport_context_menu = None;
+            self.sync_sidebar_toc(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn act_toggle_search(
+        &mut self,
+        _: &ToggleSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.open_search(window, cx));
+        }
+    }
+
+    pub(super) fn act_close_overlay(
+        &mut self,
+        _: &CloseOverlay,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mermaid_lightbox.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.lightbox.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.viewport_context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.header_menu_open {
+            self.header_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.tab_context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.command_palette.read(cx).is_visible() {
+            self.command_palette.update(cx, |cp, cx| cp.close(cx));
+            return;
+        }
+        if self.settings_modal.read(cx).is_visible() {
+            self.settings_modal.update(cx, |sm, cx| sm.close(cx));
+            return;
+        }
+        if self.language_picker_open {
+            self.language_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.encoding_picker_open {
+            self.encoding_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.goto_modal.read(cx).is_visible() {
+            self.goto_modal.update(cx, |gm, cx| gm.close(cx));
+            return;
+        }
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| {
+                sess.close_search(cx);
+            });
+        }
+    }
+
+    pub(super) fn act_next_match(&mut self, _: &NextMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.next_match(cx));
+        }
+    }
+
+    pub(super) fn act_prev_match(&mut self, _: &PrevMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.prev_match(cx));
+        }
+    }
+
+    pub(super) fn act_goto_line(
+        &mut self,
+        _: &OpenGotoLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session() {
+            let total = tab.read(cx).document().total_lines();
+            self.goto_modal
+                .update(cx, |gm, cx| gm.open(total, window, cx));
+        }
+    }
+
+    pub(super) fn act_toggle_sidebar(
+        &mut self,
+        _: &ToggleSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.sidebar_open = !self.config.sidebar_open;
+        self.save_config();
+        cx.notify();
+    }
+
+    pub(super) fn set_active_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.set_view_mode(mode, cx));
+        }
+    }
+
+    pub(super) fn set_active_table_mode(&mut self, table: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.set_table_visible(table, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn act_toggle_bookmark(
+        &mut self,
+        _: &ToggleBookmark,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.toggle_bookmark(cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn act_next_bookmark(
+        &mut self,
+        _: &NextBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.next_bookmark(window, cx));
+        }
+    }
+
+    pub(super) fn act_prev_bookmark(
+        &mut self,
+        _: &PrevBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.prev_bookmark(window, cx));
+        }
+    }
+
+    pub(super) fn act_mode_source(
+        &mut self,
+        _: &ModeSource,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_active_mode(MarkdownViewMode::Source, cx);
+    }
+
+    pub(super) fn act_mode_preview(
+        &mut self,
+        _: &ModePreview,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_active_mode(MarkdownViewMode::Preview, cx);
+    }
+
+    pub(super) fn act_mode_split(&mut self, _: &ModeSplit, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_active_mode(MarkdownViewMode::Split, cx);
+    }
+
+    pub(super) fn act_toggle_wrap(
+        &mut self,
+        _: &ToggleWordWrap,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.word_wrap = !self.config.word_wrap;
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
+    }
+
+    pub(super) fn act_toggle_line_numbers(
+        &mut self,
+        _: &ToggleLineNumbers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.show_line_numbers = !self.config.show_line_numbers;
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
+    }
+
+    pub(super) fn act_zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.font_size = (self.config.font_size + 1.0).min(MAX_FONT_SIZE);
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
+    }
+
+    pub(super) fn act_zoom_out(
+        &mut self,
+        _: &ZoomOut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.font_size = (self.config.font_size - 1.0).max(MIN_FONT_SIZE);
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
+    }
+
+    pub(super) fn act_zoom_reset(
+        &mut self,
+        _: &ZoomReset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.font_size = DEFAULT_FONT_SIZE;
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
+    }
+
+    pub(super) fn act_copy(
+        &mut self,
+        _: &CopySelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.copy_selection(window, cx));
+        }
+    }
+
+    pub(super) fn act_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.select_all(cx));
+        }
+    }
+
+    pub(super) fn set_theme_mode(
+        &mut self,
+        mode: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.theme_mode == mode {
+            return;
+        }
+        self.config.theme_mode = mode;
+        apply_theme(
+            mode,
+            self.config.color_scheme,
+            self.config.mono_font_family.as_deref(),
+            self.config.ui_font_family.as_deref(),
+            Some(window),
+            cx,
+        );
+        self.save_config();
+        self.settings_modal
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+        cx.notify();
+    }
+
+    pub(super) fn act_cycle_theme(
+        &mut self,
+        _: &CycleTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.theme_mode = self.config.theme_mode.next();
+        apply_theme(
+            self.config.theme_mode,
+            self.config.color_scheme,
+            self.config.mono_font_family.as_deref(),
+            self.config.ui_font_family.as_deref(),
+            Some(window),
+            cx,
+        );
+        self.save_config();
+        self.settings_modal
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+        cx.notify();
+    }
+
+    pub(super) fn act_cycle_locale(
+        &mut self,
+        _: &CycleLocale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.locale = self.config.locale.next();
+        self.save_config();
+        self.apply_preferences_to_all(window, cx);
+    }
+
+    pub(super) fn act_reload(&mut self, _: &ReloadFile, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            let res = tab.update(cx, |sess, cx| sess.reload_from_disk(cx));
+            if let Err(err) = res {
+                let prefix = strings(self.config.locale).err_open_failed;
+                self.set_toast(format!("{prefix}: {err}"), true, cx);
+            }
+        }
+    }
+}
