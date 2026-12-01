@@ -184,6 +184,12 @@ impl Sidebar {
         cx.notify();
     }
 
+    fn cancel_edit_note(&mut self, cx: &mut Context<Self>) {
+        if self.editing_bookmark_line.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn on_note_input_event(
         &mut self,
         _state: &Entity<InputState>,
@@ -856,6 +862,15 @@ impl Render for Sidebar {
                                                                     div()
                                                                         .flex_1()
                                                                         .min_w_0()
+                                                                        .on_action(cx.listener(
+                                                                            |this,
+                                                                             _: &gpui_component::input::Escape,
+                                                                             _,
+                                                                             cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.cancel_edit_note(cx);
+                                                                            },
+                                                                        ))
                                                                         .child(
                                                                             Input::new(
                                                                                 &self.bookmark_note_input,

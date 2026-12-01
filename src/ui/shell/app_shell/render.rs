@@ -144,6 +144,7 @@ impl Render for GmtextApp {
             .on_action(cx.listener(Self::act_prev_tab))
             .on_action(cx.listener(Self::act_toggle_search))
             .on_action(cx.listener(Self::act_close_overlay))
+            .on_action(cx.listener(Self::act_input_escape))
             .on_action(cx.listener(Self::act_next_match))
             .on_action(cx.listener(Self::act_prev_match))
             .on_action(cx.listener(Self::act_goto_line))

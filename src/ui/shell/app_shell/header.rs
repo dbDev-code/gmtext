@@ -29,6 +29,13 @@ impl GmtextApp {
 
         let active_mode = active_meta.map(|m| (m.mode, m.is_md));
         let table_mode = active_meta.map(|m| (m.is_table, m.table_available, m.table_visible));
+        let json_mode = active_meta
+            .filter(|m| m.is_json && m.json_pretty_available)
+            .map(|m| m.json_pretty_visible);
+        let svg_mode = active_meta
+            .filter(|m| m.is_svg)
+            .map(|m| m.image_preview_visible);
+        let hide_search = active_meta.is_some_and(|m| m.image_preview_visible);
 
         let drag_spacer = |id: &'static str| {
             let d = div()
@@ -220,12 +227,13 @@ impl GmtextApp {
                                                 this.close_tab_at(ix, cx);
                                             });
                                         })
-                                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                                             cx.stop_propagation();
                                             let pos = ev.position;
                                             e_right.update(cx, |this, cx| {
                                                 this.tab_context_menu = Some((ix, pos));
                                                 this.viewport_context_menu = None;
+                                                this.focus_handle.focus(window, cx);
                                                 cx.notify();
                                             });
                                         })
@@ -349,6 +357,90 @@ impl GmtextApp {
                             )
                         },
                     )
+                    .when_some(json_mode, |d, pretty| {
+                        d.child(
+                            div()
+                                .mr_1()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded_md()
+                                .bg(colors.muted.opacity(0.65))
+                                .border_1()
+                                .border_color(colors.border)
+                                .child(
+                                    Button::new("json-mode-raw")
+                                        .xsmall()
+                                        .with_variant(if pretty {
+                                            ButtonVariant::Ghost
+                                        } else {
+                                            ButtonVariant::Primary
+                                        })
+                                        .icon(LucideIcon::Code)
+                                        .tooltip(s.mode_json_raw)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_active_json_pretty(false, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("json-mode-pretty")
+                                        .xsmall()
+                                        .with_variant(if pretty {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        })
+                                        .icon(LucideIcon::FileBraces)
+                                        .tooltip(s.mode_json_pretty)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_active_json_pretty(true, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when_some(svg_mode, |d, preview| {
+                        d.child(
+                            div()
+                                .mr_1()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded_md()
+                                .bg(colors.muted.opacity(0.65))
+                                .border_1()
+                                .border_color(colors.border)
+                                .child(
+                                    Button::new("svg-mode-source")
+                                        .xsmall()
+                                        .with_variant(if preview {
+                                            ButtonVariant::Ghost
+                                        } else {
+                                            ButtonVariant::Primary
+                                        })
+                                        .icon(LucideIcon::Code)
+                                        .tooltip(s.mode_source)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_active_image_preview(false, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("svg-mode-preview")
+                                        .xsmall()
+                                        .with_variant(if preview {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        })
+                                        .icon(LucideIcon::Eye)
+                                        .tooltip(s.mode_image)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_active_image_preview(true, cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .when_some(
                         active_mode.filter(|(m, is_md)| *is_md || *m != MarkdownViewMode::Source),
                         |d, (mode, _)| {
@@ -432,18 +524,20 @@ impl GmtextApp {
                         },
                     )
                     .when(has_tabs, |d| {
-                        d.child(
-                            Button::new("tb-search")
-                                .xsmall()
-                                .ghost()
-                                .icon(LucideIcon::Search)
-                                .tooltip(format!("{MOD_KEY}+F"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(tab) = this.active_session().cloned() {
-                                        tab.update(cx, |sess, cx| sess.open_search(window, cx));
-                                    }
-                                })),
-                        )
+                        d.when(!hide_search, |d| {
+                            d.child(
+                                Button::new("tb-search")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(LucideIcon::Search)
+                                    .tooltip(format!("{MOD_KEY}+F"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(tab) = this.active_session().cloned() {
+                                            tab.update(cx, |sess, cx| sess.open_search(window, cx));
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new("tb-more")
                                 .xsmall()
@@ -454,8 +548,11 @@ impl GmtextApp {
                                 })
                                 .icon(LucideIcon::Ellipsis)
                                 .tooltip(s.more_actions)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.header_menu_open = !this.header_menu_open;
+                                    if this.header_menu_open {
+                                        this.focus_handle.focus(window, cx);
+                                    }
                                     cx.notify();
                                 })),
                         )
@@ -470,8 +567,8 @@ impl GmtextApp {
                             })
                             .icon(LucideIcon::Settings)
                             .tooltip(s.open_settings)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_settings(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(window, cx);
                             })),
                     ),
             )

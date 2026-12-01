@@ -17,6 +17,10 @@ impl Render for TabSession {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
 
+        if self.is_image_file && self.image_preview_visible {
+            return self.image_view.clone().into_any_element();
+        }
+
         if self.doc.is_binary() && !self.force_open_binary {
             return div()
                 .size_full()
@@ -96,6 +100,7 @@ impl Render for TabSession {
             MarkdownLoadState::Error(msg) => Some(msg.clone()),
             _ => None,
         };
+        let json_error = self.json_format_error().map(ToOwned::to_owned);
 
         let body: gpui::AnyElement = if self.is_table() && self.table_visible {
             self.table_view.clone().into_any_element()
@@ -177,6 +182,36 @@ impl Render for TabSession {
                         .text_size(px(12.0))
                         .text_color(colors.danger)
                         .child(format!("{}: {}", s.md_parse_error, err)),
+                )
+            })
+            .when_some(json_error, |d, err| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_1()
+                        .bg(colors.danger.opacity(0.14))
+                        .border_b_1()
+                        .border_color(colors.danger.opacity(0.4))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(colors.danger)
+                                .child(format!("{}: {}", s.json_format_error, err)),
+                        )
+                        .child(
+                            Button::new("dismiss-json-error")
+                                .xsmall()
+                                .ghost()
+                                .icon(LucideIcon::Close)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_json_error(cx);
+                                })),
+                        ),
                 )
             })
             .child(

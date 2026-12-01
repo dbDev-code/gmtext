@@ -250,13 +250,14 @@ impl GmtextApp {
         .detach();
     }
 
-    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.encoding_picker_open = false;
         self.language_picker_open = false;
         self.viewport_context_menu = None;
         self.tab_context_menu = None;
         self.settings_modal
             .update(cx, |sm, cx| sm.open(self.config.clone(), cx));
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -372,6 +373,7 @@ impl GmtextApp {
         {
             tab.update(cx, |sess, cx| sess.jump_to_line(*line, window, cx));
         }
+        self.focus_handle.focus(window, cx);
     }
 
     pub(super) fn on_settings_event(
@@ -421,6 +423,7 @@ impl GmtextApp {
                 self.apply_preferences_to_all(window, cx);
             }
             SettingsEvent::Closed => {
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
         }
@@ -469,6 +472,7 @@ impl GmtextApp {
                 external_url,
             } => {
                 self.lightbox = Some((path.clone(), title.clone(), external_url.clone()));
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
             TabSessionEvent::OpenMermaidLightbox { diagram, source } => {
@@ -491,6 +495,7 @@ impl GmtextApp {
                     pan_start: Point::default(),
                     frame_bounds: Rc::new(Cell::new(None)),
                 });
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
             TabSessionEvent::ContextMenu {
@@ -501,6 +506,7 @@ impl GmtextApp {
                 self.encoding_picker_open = false;
                 self.language_picker_open = false;
                 self.viewport_context_menu = Some((*position, *has_selection));
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
         }
@@ -546,12 +552,13 @@ impl GmtextApp {
                 PaletteCommand::OpenGotoLine => {
                     self.act_goto_line(&OpenGotoLine, window, cx);
                 }
-                PaletteCommand::OpenSettings => self.open_settings(cx),
+                PaletteCommand::OpenSettings => self.open_settings(window, cx),
                 PaletteCommand::OpenLanguagePicker => self.open_language_picker(window, cx),
                 PaletteCommand::OpenEncodingPicker => {
                     if self.active_tab.is_some() {
                         self.language_picker_open = false;
                         self.encoding_picker_open = true;
+                        self.focus_handle.focus(window, cx);
                         cx.notify();
                     }
                 }
@@ -562,6 +569,7 @@ impl GmtextApp {
                 PaletteCommand::CloseAllTabs => self.close_all_tabs(cx),
             },
             PaletteEvent::Closed => {
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
         }
@@ -571,7 +579,7 @@ impl GmtextApp {
         &mut self,
         _state: &Entity<InputState>,
         event: &InputEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.language_picker_open {
@@ -597,6 +605,7 @@ impl GmtextApp {
                     tab.update(cx, |sess, cx| sess.set_language(first_lang, cx));
                 }
                 self.language_picker_open = false;
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
             _ => {}

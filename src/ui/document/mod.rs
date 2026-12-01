@@ -1,5 +1,6 @@
 //! Per-tab document rendering: text, Markdown, tables and the split view.
 
+pub mod image_view;
 pub mod markdown_view;
 pub mod math_view;
 pub mod mermaid_view;

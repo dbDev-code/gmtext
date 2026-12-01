@@ -12,12 +12,17 @@ use gpui::{App, AppContext as _, Context, Entity, Pixels, Point, ScrollStrategy,
 use crate::bookmarks::SharedBookmarks;
 use crate::config::{AppConfig, DefaultMdMode};
 use crate::engine::delimited::{MAX_TABLE_BYTES, TableData, delimiter_for_path, parse_delimited};
-use crate::engine::{Document, SearchJob, TextEncoding, ViewportHighlighter, mapped_file_shrank};
+use crate::engine::{
+    Document, MAX_JSON_PRETTY_BYTES, SearchJob, TextEncoding, ViewportHighlighter, is_json_path,
+    mapped_file_shrank, pretty_format_json,
+};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
     MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem, block_to_source_line,
-    parse_markdown, source_line_to_block,
+    inspect_standalone_image, is_standalone_image_path, is_svg_path, parse_markdown,
+    source_line_to_block,
 };
+use crate::ui::document::image_view::{ImagePreviewView, ImageViewEvent};
 use crate::ui::document::markdown_view::{MarkdownPrefs, MarkdownView, MarkdownViewEvent};
 use crate::ui::document::search_bar::{SearchBar, SearchBarEvent};
 use crate::ui::document::table_view::{TableView, TableViewEvent};
@@ -47,6 +52,17 @@ pub enum TableLoadState {
     Loading,
     Ready,
     TooLarge,
+}
+
+/// Read-only in-memory JSON formatting state.
+#[derive(Debug, Clone)]
+pub enum JsonPrettyState {
+    NotJson,
+    Raw,
+    Formatting,
+    Pretty(Arc<Document>),
+    TooLarge,
+    Error(String),
 }
 
 /// Event emitted to parent `GmtextApp` for status bar / sidebar / tab updates.
@@ -93,6 +109,14 @@ pub struct TabSession {
     table_view: Entity<TableView>,
     table_state: TableLoadState,
     table_visible: bool,
+    image_view: Entity<ImagePreviewView>,
+    is_image_file: bool,
+    is_svg_file: bool,
+    image_preview_visible: bool,
+    image_generation: u64,
+    json_state: JsonPrettyState,
+    json_pretty_visible: bool,
+    json_generation: u64,
     search_bar: Entity<SearchBar>,
     sync_guard: ScrollSyncGuard,
     sync_scroll_enabled: bool,
@@ -173,6 +197,13 @@ impl TabSession {
             )
         });
 
+        let image_view =
+            cx.new(|cx| ImagePreviewView::new(doc.path().to_path_buf(), prefs.locale, cx));
+        let is_image_file = is_standalone_image_path(doc.path());
+        let is_svg_file = is_image_file && is_svg_path(doc.path());
+        let image_preview_visible = is_image_file;
+        let json_state = loaders::initial_json_state(&doc);
+
         let threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
         let default_mode = match prefs.default_md_mode {
             DefaultMdMode::Source => MarkdownViewMode::Source,
@@ -191,6 +222,7 @@ impl TabSession {
         let search_sub = cx.subscribe_in(&search_bar, window, Self::on_search_event);
         let md_sub = cx.subscribe_in(&markdown_view, window, Self::on_markdown_event);
         let table_sub = cx.subscribe_in(&table_view, window, Self::on_table_event);
+        let img_sub = cx.subscribe_in(&image_view, window, Self::on_image_event);
         let mut session = Self {
             doc,
             highlighter,
@@ -201,6 +233,14 @@ impl TabSession {
             table_view,
             table_state,
             table_visible,
+            image_view,
+            is_image_file,
+            is_svg_file,
+            image_preview_visible,
+            image_generation: 0,
+            json_state,
+            json_pretty_visible: false,
+            json_generation: 0,
             search_bar,
             sync_guard: ScrollSyncGuard::default(),
             sync_scroll_enabled: prefs.sync_scroll_enabled,
@@ -218,10 +258,13 @@ impl TabSession {
             reload_pending: false,
             md_generation: 0,
             table_generation: 0,
-            _subs: vec![search_sub, md_sub, table_sub],
+            _subs: vec![search_sub, md_sub, table_sub, img_sub],
         };
 
         session.wire_callbacks(cx);
+        if session.is_image_file {
+            session.start_image_inspect(cx);
+        }
         if matches!(session.table_state, TableLoadState::Loading) {
             session.start_table_parse(cx);
         }
@@ -389,6 +432,23 @@ impl TabSession {
                     chars: *chars,
                     capped: false,
                 });
+            }
+        }
+    }
+
+    fn on_image_event(
+        &mut self,
+        _iv: &Entity<ImagePreviewView>,
+        ev: &ImageViewEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ImageViewEvent::OpenAsText => {
+                self.image_preview_visible = false;
+                self.force_open_binary = true;
+                cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                cx.notify();
             }
         }
     }
@@ -651,6 +711,9 @@ impl TabSession {
     }
 
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_image_file && self.image_preview_visible {
+            return;
+        }
         let initial_query = if self.view_mode != MarkdownViewMode::Preview
             && !(self.is_table() && self.table_visible)
         {
@@ -680,6 +743,13 @@ impl TabSession {
     }
 
     pub fn copy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_image_file && self.image_preview_visible {
+            return;
+        }
+        if self.is_table() && self.table_visible {
+            self.table_view.update(cx, |tv, cx| tv.copy_selection(cx));
+            return;
+        }
         if self.view_mode == MarkdownViewMode::Preview {
             self.markdown_view.update(cx, |mv, cx| {
                 mv.copy_selection(cx);
@@ -692,6 +762,13 @@ impl TabSession {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if self.is_image_file && self.image_preview_visible {
+            return;
+        }
+        if self.is_table() && self.table_visible {
+            self.table_view.update(cx, |tv, cx| tv.select_all(cx));
+            return;
+        }
         if self.view_mode == MarkdownViewMode::Preview {
             self.markdown_view
                 .update(cx, |mv, cx| mv.select_all_text(cx));
@@ -708,6 +785,15 @@ impl TabSession {
         }
         self.doc.set_encoding(enc);
         self.highlighter.clear_cache();
+        if self.json_pretty_visible || !matches!(self.json_state, JsonPrettyState::NotJson) {
+            let was_pretty = self.json_pretty_visible;
+            self.json_generation = self.json_generation.wrapping_add(1);
+            self.json_pretty_visible = false;
+            self.json_state = loaders::initial_json_state(&self.doc);
+            if was_pretty {
+                self.swap_text_document(Arc::clone(&self.doc), cx);
+            }
+        }
         self.text_viewport.update(cx, |tv, cx| {
             tv.clear_caches();
             cx.notify();
@@ -744,6 +830,9 @@ impl TabSession {
             self.search_bar.update(cx, |sb, cx| {
                 sb.set_locale(prefs.locale, window, cx);
             });
+            self.image_view.update(cx, |iv, cx| {
+                iv.set_locale(prefs.locale, cx);
+            });
         }
         self.table_view.update(cx, |tv, cx| {
             tv.set_font_size(prefs.font_size, cx);
@@ -756,6 +845,15 @@ impl TabSession {
 
     pub fn active_line(&self, cx: &App) -> usize {
         self.text_viewport.read(cx).active_line()
+    }
+
+    pub fn displayed_total_lines(&self) -> usize {
+        if self.json_pretty_visible
+            && let JsonPrettyState::Pretty(pretty) = &self.json_state
+        {
+            return pretty.total_lines();
+        }
+        self.doc.total_lines()
     }
 }
 

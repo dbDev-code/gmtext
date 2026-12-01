@@ -19,6 +19,12 @@ pub(super) struct ActiveTabMeta {
     pub is_table: bool,
     pub table_available: bool,
     pub table_visible: bool,
+    pub is_json: bool,
+    pub json_pretty_available: bool,
+    pub json_pretty_visible: bool,
+    pub is_svg: bool,
+    pub image_preview_visible: bool,
+    pub image_dimensions: Option<(u32, u32)>,
     pub bookmark_count: usize,
 }
 
@@ -31,7 +37,7 @@ impl GmtextApp {
             ActiveTabMeta {
                 mode: sess.view_mode(),
                 line: sess.active_line(cx),
-                total_lines: doc.total_lines(),
+                total_lines: sess.displayed_total_lines(),
                 file_size: doc.file_size(),
                 enc: doc.encoding(),
                 indexed_ok: doc.is_indexing_complete(),
@@ -44,6 +50,12 @@ impl GmtextApp {
                 is_table: sess.is_table(),
                 table_available: sess.table_available(),
                 table_visible: sess.table_visible(),
+                is_json: sess.is_json(),
+                json_pretty_available: sess.json_pretty_available(),
+                json_pretty_visible: sess.json_pretty_visible(),
+                is_svg: sess.is_svg_file(),
+                image_preview_visible: sess.image_preview_visible(),
+                image_dimensions: sess.image_dimensions(cx),
                 bookmark_count,
             }
         })
@@ -59,6 +71,49 @@ impl GmtextApp {
         let mut status_bar = StatusBar::new();
 
         if let Some(meta) = active_meta {
+            if meta.image_preview_visible {
+                status_bar = status_bar.left(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .child(s.mode_image),
+                );
+                if meta.externally_modified {
+                    status_bar = status_bar.left(
+                        Button::new("sb-ext-modified")
+                            .xsmall()
+                            .outline()
+                            .icon(LucideIcon::RefreshCw)
+                            .label(s.status_file_changed)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.act_reload(&ReloadFile, window, cx);
+                            })),
+                    );
+                }
+                if let Some((w, h)) = meta.image_dimensions {
+                    status_bar = status_bar.right(
+                        div()
+                            .px_1p5()
+                            .text_color(colors.muted_foreground)
+                            .child(format!("{w} × {h}")),
+                    );
+                }
+                status_bar = status_bar
+                    .right(
+                        div()
+                            .px_1p5()
+                            .text_color(colors.muted_foreground)
+                            .child(format_file_size(meta.file_size)),
+                    )
+                    .right(
+                        div()
+                            .px_1p5()
+                            .text_color(colors.muted_foreground)
+                            .child(s.mode_image),
+                    );
+                return status_bar;
+            }
+
             let total_lines = meta.total_lines;
             let pos_text = format!(
                 "{} {} / {} {}",
@@ -109,6 +164,12 @@ impl GmtextApp {
 
             let mode_label = if meta.is_table && meta.table_visible {
                 s.mode_table
+            } else if meta.is_json && meta.json_pretty_available {
+                if meta.json_pretty_visible {
+                    s.mode_json_pretty
+                } else {
+                    s.mode_json_raw
+                }
             } else {
                 match meta.mode {
                     MarkdownViewMode::Source => s.mode_source,
@@ -190,9 +251,12 @@ impl GmtextApp {
                         })
                         .label(meta.enc.display_name())
                         .tooltip(s.status_encoding_tip)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.language_picker_open = false;
                             this.encoding_picker_open = !this.encoding_picker_open;
+                            if this.encoding_picker_open {
+                                this.focus_handle.focus(window, cx);
+                            }
                             cx.notify();
                         })),
                 )
@@ -220,11 +284,11 @@ impl GmtextApp {
                         .ghost()
                         .label(format!("{}px", self.config.font_size.round() as i32))
                         .tooltip(s.open_settings)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings(cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
                         })),
                 );
-            if meta.is_md || meta.is_table {
+            if meta.is_md || meta.is_table || (meta.is_json && meta.json_pretty_available) {
                 status_bar = status_bar.right(
                     div()
                         .px_1p5()

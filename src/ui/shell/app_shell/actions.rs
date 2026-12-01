@@ -26,10 +26,10 @@ impl GmtextApp {
     pub(super) fn act_open_settings(
         &mut self,
         _: &OpenSettings,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings(cx);
+        self.open_settings(window, cx);
     }
 
     pub(super) fn act_open_quick_open(
@@ -95,59 +95,78 @@ impl GmtextApp {
         }
     }
 
+    pub(super) fn act_input_escape(
+        &mut self,
+        _: &gpui_component::input::Escape,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.act_close_overlay(&CloseOverlay, window, cx);
+    }
+
     pub(super) fn act_close_overlay(
         &mut self,
         _: &CloseOverlay,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.mermaid_lightbox.take().is_some() {
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.lightbox.take().is_some() {
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.viewport_context_menu.take().is_some() {
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.header_menu_open {
             self.header_menu_open = false;
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.tab_context_menu.take().is_some() {
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.command_palette.read(cx).is_visible() {
             self.command_palette.update(cx, |cp, cx| cp.close(cx));
+            self.focus_handle.focus(window, cx);
             return;
         }
         if self.settings_modal.read(cx).is_visible() {
             self.settings_modal.update(cx, |sm, cx| sm.close(cx));
+            self.focus_handle.focus(window, cx);
             return;
         }
         if self.language_picker_open {
             self.language_picker_open = false;
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.encoding_picker_open {
             self.encoding_picker_open = false;
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
         if self.goto_modal.read(cx).is_visible() {
             self.goto_modal.update(cx, |gm, cx| gm.close(cx));
+            self.focus_handle.focus(window, cx);
             return;
         }
-        if let Some(tab) = self.active_session().cloned() {
-            tab.update(cx, |sess, cx| {
-                sess.close_search(cx);
-            });
+        if let Some(tab) = self.active_session().cloned()
+            && tab.update(cx, |sess, cx| sess.close_search(cx))
+        {
+            self.focus_handle.focus(window, cx);
         }
     }
 
@@ -170,7 +189,11 @@ impl GmtextApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = self.active_session() {
-            let total = tab.read(cx).document().total_lines();
+            let sess = tab.read(cx);
+            if sess.image_preview_visible() || (sess.is_table() && sess.table_visible()) {
+                return;
+            }
+            let total = sess.displayed_total_lines();
             self.goto_modal
                 .update(cx, |gm, cx| gm.open(total, window, cx));
         }
@@ -196,6 +219,20 @@ impl GmtextApp {
     pub(super) fn set_active_table_mode(&mut self, table: bool, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_session().cloned() {
             tab.update(cx, |sess, cx| sess.set_table_visible(table, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_active_json_pretty(&mut self, pretty: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.set_json_pretty(pretty, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_active_image_preview(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |sess, cx| sess.set_image_preview_visible(visible, cx));
         }
         cx.notify();
     }

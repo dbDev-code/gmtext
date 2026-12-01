@@ -4,6 +4,7 @@ pub mod delimited;
 pub mod document;
 pub mod encoding;
 pub mod highlighter;
+pub mod json_format;
 pub mod line_index;
 pub mod search;
 pub mod selection;
@@ -18,6 +19,7 @@ pub use document::{
 };
 pub use encoding::{TextEncoding, floor_char_boundary, is_likely_binary};
 pub use highlighter::{LineSpan, ViewportHighlighter, highlight_code_block};
+pub use json_format::{MAX_JSON_PRETTY_BYTES, is_json_path, pretty_format_json};
 pub use line_index::{CHECKPOINT_STRIDE, SparseLineIndex};
 pub use search::{MAX_CACHED_MATCHES, SearchJob, SearchMatch, SearchOptions, SearchSnapshot};
 pub use selection::{TextPosition, TextSelection, word_range_at};

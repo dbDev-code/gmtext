@@ -98,6 +98,12 @@ impl TabSession {
         self.last_len = len;
         self.externally_modified = false;
         self.force_open_binary = false;
+        self.json_generation = self.json_generation.wrapping_add(1);
+        self.json_pretty_visible = false;
+        self.json_state = super::loaders::initial_json_state(&new_doc);
+        self.is_image_file = is_standalone_image_path(new_doc.path());
+        self.is_svg_file = self.is_image_file && is_svg_path(new_doc.path());
+        self.image_preview_visible = self.is_image_file;
 
         self.doc = new_doc;
         self.highlighter = new_hl;
@@ -128,6 +134,9 @@ impl TabSession {
             self.md_state = MarkdownLoadState::NotMarkdown;
         }
         self.refresh_table_state(cx);
+        if self.is_image_file {
+            self.start_image_inspect(cx);
+        }
         self.ensure_background_poll(cx);
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
