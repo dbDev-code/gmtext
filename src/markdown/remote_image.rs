@@ -123,6 +123,7 @@ pub fn begin_remote_image_fetch(url: &str) -> bool {
 pub fn resolve_or_fetch_remote_image_blocking(url: &str) -> RemoteImageState {
     let key = url_cache_key(url);
     if let Some(path) = find_cached_file_in(remote_cache_dir(), &key) {
+        crate::markdown::paths::cache_image_dimensions_from_disk(&path);
         let state = RemoteImageState::Ready(path);
         REMOTE_CACHE.lock().insert(url.to_string(), state.clone());
         return state;
@@ -133,7 +134,10 @@ pub fn resolve_or_fetch_remote_image_blocking(url: &str) -> RemoteImageState {
 /// Downloads, validates, and caches `url` synchronously (call from a background thread).
 pub fn fetch_remote_image_blocking(url: &str) -> RemoteImageState {
     let state = match download_and_cache(url, remote_cache_dir()) {
-        Ok(path) => RemoteImageState::Ready(path),
+        Ok(path) => {
+            crate::markdown::paths::cache_image_dimensions_from_disk(&path);
+            RemoteImageState::Ready(path)
+        }
         Err(err) => RemoteImageState::Failed(err),
     };
     REMOTE_CACHE.lock().insert(url.to_string(), state.clone());

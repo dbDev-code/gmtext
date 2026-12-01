@@ -6,12 +6,106 @@
 //! uploads the bitmap to the GPU; a 0×0 image panics layout, and an oversized
 //! bitmap can abort the process.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use parking_lot::Mutex;
 
 use crate::pathnorm::normalize_lexical;
+
+const MAX_IMAGE_DIM_CACHE: usize = 2048;
+
+type ImageDimMap = HashMap<PathBuf, Option<(u32, u32)>>;
+
+static IMAGE_DIM_CACHE: LazyLock<Mutex<ImageDimMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Returns cached intrinsic `(width, height)` pixels for a resolved image path without touching disk.
+pub fn cached_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    IMAGE_DIM_CACHE.lock().get(path).copied().flatten()
+}
+
+fn store_image_dimensions(path: &Path, dims: Option<(u32, u32)>) {
+    let mut guard = IMAGE_DIM_CACHE.lock();
+    if guard.len() >= MAX_IMAGE_DIM_CACHE && !guard.contains_key(path) {
+        guard.clear();
+    }
+    guard.insert(path.to_path_buf(), dims);
+}
+
+/// Probes intrinsic `(width, height)` pixels from disk on a background thread and caches them.
+pub fn cache_image_dimensions_from_disk(path: &Path) -> Option<(u32, u32)> {
+    if let Some(cached) = IMAGE_DIM_CACHE.lock().get(path).copied() {
+        return cached;
+    }
+    let dims = if looks_like_svg(path) {
+        parse_svg_dimensions(path)
+    } else {
+        catch_unwind(AssertUnwindSafe(|| image::image_dimensions(path)))
+            .ok()
+            .and_then(Result::ok)
+            .filter(|&(w, h)| w > 0 && h > 0)
+    };
+    store_image_dimensions(path, dims);
+    dims
+}
+
+/// Returns `true` when `path` has an `.svg` extension (case-insensitive).
+pub fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+/// Returns `true` when `path` is a supported standalone image format
+/// (`png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tif`, `tiff`, `svg`).
+pub fn is_standalone_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "svg"
+            )
+        })
+}
+
+/// Validation result for standalone image tab previews.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandaloneImageStatus {
+    Loading,
+    Ready {
+        path: PathBuf,
+        dimensions: Option<(u32, u32)>,
+        file_size: u64,
+    },
+    TooLarge {
+        file_size: u64,
+    },
+    Unsupported,
+    Missing,
+}
+
+/// Inspects a local image file on disk using the same dimension/size/decode safety gates as Markdown previews.
+pub fn inspect_standalone_image(path: &Path) -> StandaloneImageStatus {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return StandaloneImageStatus::Missing;
+    };
+    let file_size = meta.len();
+    match inspect_local_image(path) {
+        ImageInspect::Ready => StandaloneImageStatus::Ready {
+            path: path.to_path_buf(),
+            dimensions: cached_image_dimensions(path),
+            file_size,
+        },
+        ImageInspect::TooLarge => StandaloneImageStatus::TooLarge { file_size },
+        ImageInspect::Missing => StandaloneImageStatus::Missing,
+        ImageInspect::Unsupported => StandaloneImageStatus::Unsupported,
+    }
+}
 
 /// Longest local image this preview will decode (20 MB).
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
@@ -222,11 +316,11 @@ fn inspect_local_image(path: &Path) -> ImageInspect {
         return ImageInspect::Unsupported;
     }
     if looks_like_svg(path) {
-        return if meta.len() > MAX_SVG_BYTES {
-            ImageInspect::TooLarge
-        } else {
-            ImageInspect::Ready
-        };
+        if meta.len() > MAX_SVG_BYTES {
+            return ImageInspect::TooLarge;
+        }
+        store_image_dimensions(path, parse_svg_dimensions(path));
+        return ImageInspect::Ready;
     }
     if meta.len() > MAX_IMAGE_BYTES {
         return ImageInspect::TooLarge;
@@ -250,8 +344,82 @@ fn inspect_local_image(path: &Path) -> ImageInspect {
         image::open(path).map(|img| img.width() > 0 && img.height() > 0)
     }));
     match decoded {
-        Ok(Ok(true)) => ImageInspect::Ready,
+        Ok(Ok(true)) => {
+            store_image_dimensions(path, Some((width, height)));
+            ImageInspect::Ready
+        }
         _ => ImageInspect::Unsupported,
+    }
+}
+
+fn parse_svg_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0u8; 4096];
+    let n = file.read(&mut buf).ok()?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    let svg_pos = head.to_ascii_lowercase().find("<svg")?;
+    let tag_rest = &head[svg_pos..];
+    let tag_end = tag_rest.find('>')?;
+    let tag = &tag_rest[..tag_end];
+
+    let w = extract_svg_attr(tag, "width").and_then(parse_svg_length);
+    let h = extract_svg_attr(tag, "height").and_then(parse_svg_length);
+    if let (Some(w), Some(h)) = (w, h) {
+        return Some((w, h));
+    }
+
+    let vb = extract_svg_attr(tag, "viewbox")?;
+    let mut nums = vb
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|s| !s.is_empty());
+    let _min_x: f32 = nums.next()?.parse().ok()?;
+    let _min_y: f32 = nums.next()?.parse().ok()?;
+    let vw: f32 = nums.next()?.parse().ok()?;
+    let vh: f32 = nums.next()?.parse().ok()?;
+    if vw >= 1.0 && vh >= 1.0 {
+        Some((vw.round() as u32, vh.round() as u32))
+    } else {
+        None
+    }
+}
+
+fn extract_svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=");
+    let mut search_from = 0usize;
+    while let Some(pos) = lower[search_from..].find(&needle) {
+        let abs = search_from + pos;
+        let prev_ok = abs == 0 || !lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
+        let val_start = abs + needle.len();
+        if prev_ok
+            && let Some(quote) = tag[val_start..].chars().next()
+            && (quote == '"' || quote == '\'')
+        {
+            let inner = &tag[val_start + 1..];
+            if let Some(end) = inner.find(quote) {
+                return Some(inner[..end].trim());
+            }
+        }
+        search_from = abs + needle.len();
+    }
+    None
+}
+
+fn parse_svg_length(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.ends_with('%') {
+        return None;
+    }
+    let num_str = trimmed
+        .strip_suffix("px")
+        .or_else(|| trimmed.strip_suffix("PX"))
+        .unwrap_or(trimmed)
+        .trim();
+    let val: f32 = num_str.parse().ok()?;
+    if val >= 1.0 && val.is_finite() {
+        Some(val.round() as u32)
+    } else {
+        None
     }
 }
 
@@ -686,6 +854,81 @@ mod tests {
         assert_eq!(
             validate_image_bytes(&png_bytes, "https://example.com/tiny.png", None),
             Ok("png")
+        );
+    }
+
+    #[test]
+    fn parse_svg_dimensions_and_cache_work_for_svg_and_png() {
+        let dir = tempdir().unwrap();
+        let explicit_svg = dir.path().join("explicit.svg");
+        fs::write(
+            &explicit_svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160" viewBox="0 0 480 160"><rect width="480" height="160"/></svg>"#,
+        )
+        .unwrap();
+        assert_eq!(parse_svg_dimensions(&explicit_svg), Some((480, 160)));
+        assert_eq!(
+            resolve_markdown_image("explicit.svg", Some(dir.path())),
+            ResolvedImage::Local(explicit_svg.clone())
+        );
+        assert_eq!(cached_image_dimensions(&explicit_svg), Some((480, 160)));
+
+        let vb_svg = dir.path().join("viewbox.svg");
+        fs::write(
+            &vb_svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320.4 180.6"><circle cx="10" cy="10" r="5"/></svg>"#,
+        )
+        .unwrap();
+        assert_eq!(parse_svg_dimensions(&vb_svg), Some((320, 181)));
+
+        let png = dir.path().join("tiny.png");
+        write_png(&png);
+        assert_eq!(
+            resolve_markdown_image("tiny.png", Some(dir.path())),
+            ResolvedImage::Local(png.clone())
+        );
+        assert_eq!(cached_image_dimensions(&png), Some((2, 2)));
+    }
+
+    #[test]
+    fn standalone_image_detection_and_inspection_enforce_safety_gates() {
+        assert!(is_standalone_image_path(Path::new("photo.PNG")));
+        assert!(is_standalone_image_path(Path::new("vector.svg")));
+        assert!(!is_standalone_image_path(Path::new("notes.md")));
+        assert!(!is_standalone_image_path(Path::new("table.csv")));
+
+        let dir = tempdir().unwrap();
+        let png = dir.path().join("ok.png");
+        write_png(&png);
+        match inspect_standalone_image(&png) {
+            StandaloneImageStatus::Ready { dimensions, .. } => {
+                assert_eq!(dimensions, Some((2, 2)));
+            }
+            other => panic!("expected Ready PNG, got {other:?}"),
+        }
+
+        let svg = dir.path().join("ok.svg");
+        fs::write(
+            &svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160"></svg>"#,
+        )
+        .unwrap();
+        match inspect_standalone_image(&svg) {
+            StandaloneImageStatus::Ready { dimensions, .. } => {
+                assert_eq!(dimensions, Some((480, 160)));
+            }
+            other => panic!("expected Ready SVG, got {other:?}"),
+        }
+
+        let corrupt = dir.path().join("corrupt.png");
+        fs::write(&corrupt, b"\x89PNG\r\n\x1a\nCORRUPT").unwrap();
+        assert_eq!(
+            inspect_standalone_image(&corrupt),
+            StandaloneImageStatus::Unsupported
+        );
+        assert_eq!(
+            inspect_standalone_image(&dir.path().join("missing.png")),
+            StandaloneImageStatus::Missing
         );
     }
 }

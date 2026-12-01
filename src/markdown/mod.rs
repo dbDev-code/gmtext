@@ -21,7 +21,9 @@ pub use mermaid::{
 };
 pub use parser::{normalize_heading_slug, parse_markdown};
 pub use paths::{
-    ImageBytesError, LinkTarget, ResolvedImage, classify_link, resolve_markdown_image,
+    ImageBytesError, LinkTarget, ResolvedImage, StandaloneImageStatus,
+    cache_image_dimensions_from_disk, cached_image_dimensions, classify_link,
+    inspect_standalone_image, is_standalone_image_path, is_svg_path, resolve_markdown_image,
     validate_image_bytes,
 };
 pub use preview::{

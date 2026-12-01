@@ -56,6 +56,7 @@ type ScrollBlockCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type CodeHighlightCache = Rc<RefCell<HashMap<(usize, bool), Arc<Vec<LineSpan>>>>>;
 type MermaidParseCache = Rc<RefCell<HashMap<usize, Option<Arc<MermaidDiagram>>>>>;
 type MathParseCache = Rc<RefCell<HashMap<usize, Arc<Vec<MathNode>>>>>;
+type InlineMathCache = Rc<RefCell<HashMap<String, String>>>;
 
 /// Events emitted by [`MarkdownView`] to parent [`super::tab_session::TabSession`].
 #[derive(Debug, Clone)]
@@ -127,6 +128,7 @@ pub struct MarkdownView {
     code_highlight_cache: CodeHighlightCache,
     mermaid_cache: MermaidParseCache,
     math_cache: MathParseCache,
+    inline_math_cache: InlineMathCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
     selected_text_id: Option<String>,
     selected_range: Option<Range<usize>>,
@@ -172,6 +174,7 @@ impl MarkdownView {
             code_highlight_cache: Rc::new(RefCell::new(HashMap::new())),
             mermaid_cache: Rc::new(RefCell::new(HashMap::new())),
             math_cache: Rc::new(RefCell::new(HashMap::new())),
+            inline_math_cache: Rc::new(RefCell::new(HashMap::new())),
             rendered_texts: Rc::new(RefCell::new(Vec::new())),
             selected_text_id: None,
             selected_range: None,
@@ -203,6 +206,7 @@ impl MarkdownView {
         self.code_highlight_cache.borrow_mut().clear();
         self.mermaid_cache.borrow_mut().clear();
         self.math_cache.borrow_mut().clear();
+        self.inline_math_cache.borrow_mut().clear();
         self.rendered_texts.borrow_mut().clear();
         self.selected_text_id = None;
         self.selected_range = None;
@@ -275,7 +279,13 @@ impl MarkdownView {
                         .background_executor()
                         .spawn(async move { resolve_or_fetch_remote_image_blocking(&url) })
                         .await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    if this
+                        .update(cx, |this, cx| {
+                            this.list_state.remeasure_items(0..this.doc.blocks.len());
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -421,6 +431,7 @@ impl Render for MarkdownView {
         let code_cache = Rc::clone(&self.code_highlight_cache);
         let mermaid_cache = Rc::clone(&self.mermaid_cache);
         let math_cache = Rc::clone(&self.math_cache);
+        let inline_math_cache = Rc::clone(&self.inline_math_cache);
         let rendered_texts = Rc::clone(&self.rendered_texts);
         let selected_text_id = self.selected_text_id.clone();
         let selected_range = self.selected_range.clone();
@@ -480,7 +491,10 @@ impl Render for MarkdownView {
                             viewport_width_cell.set(new_w);
                             let ent = resize_entity.clone();
                             window.defer(cx, move |_, cx| {
-                                ent.update(cx, |_, cx| cx.notify());
+                                ent.update(cx, |this, cx| {
+                                    this.list_state.remeasure_items(0..this.doc.blocks.len());
+                                    cx.notify();
+                                });
                             });
                         }
                     },
@@ -509,6 +523,7 @@ impl Render for MarkdownView {
                         code_cache: Rc::clone(&code_cache),
                         mermaid_cache: Rc::clone(&mermaid_cache),
                         math_cache: Rc::clone(&math_cache),
+                        inline_math_cache: Rc::clone(&inline_math_cache),
                         rendered_texts: Rc::clone(&rendered_texts),
                         selected_text_id: selected_text_id.clone(),
                         selected_range: selected_range.clone(),
@@ -562,6 +577,7 @@ struct MdRenderCtx {
     code_cache: CodeHighlightCache,
     mermaid_cache: MermaidParseCache,
     math_cache: MathParseCache,
+    inline_math_cache: InlineMathCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
     selected_text_id: Option<String>,
     selected_range: Option<Range<usize>>,

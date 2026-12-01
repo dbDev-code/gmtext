@@ -3,11 +3,44 @@
 use super::image::render_image;
 use super::*;
 
+const MAX_RENDER_NESTING_DEPTH: usize = 8;
+
+/// Unwraps nested non-alert blockquotes iteratively in document order.
+fn flatten_deep_blocks<'a>(blocks: &'a [MdBlock]) -> Vec<&'a MdBlock> {
+    let mut flat = Vec::with_capacity(blocks.len());
+    let mut stack: Vec<&'a MdBlock> = blocks.iter().rev().collect();
+    while let Some(block) = stack.pop() {
+        match block {
+            MdBlock::BlockQuote {
+                alert: None,
+                blocks: inner,
+                ..
+            } => {
+                for child in inner.iter().rev() {
+                    stack.push(child);
+                }
+            }
+            other => flat.push(other),
+        }
+    }
+    flat
+}
+
 pub(super) fn render_block(
     id_prefix: &str,
     top_block_ix: Option<usize>,
     block: &MdBlock,
     ctx: &MdRenderCtx,
+) -> AnyElement {
+    render_block_at_depth(id_prefix, top_block_ix, block, ctx, 0)
+}
+
+fn render_block_at_depth(
+    id_prefix: &str,
+    top_block_ix: Option<usize>,
+    block: &MdBlock,
+    ctx: &MdRenderCtx,
+    depth: usize,
 ) -> AnyElement {
     let s = strings(ctx.locale);
     match block {
@@ -397,7 +430,29 @@ pub(super) fn render_block(
         }
 
         MdBlock::BlockQuote { alert, blocks, .. } => match alert {
-            Some(kind) => render_alert_blockquote(id_prefix, *kind, blocks, ctx),
+            Some(kind) => render_alert_blockquote(id_prefix, *kind, blocks, ctx, depth + 1),
+            None if depth >= MAX_RENDER_NESTING_DEPTH => {
+                let flat = flatten_deep_blocks(blocks);
+                div()
+                    .w_full()
+                    .my_1()
+                    .pl_3()
+                    .pr_2()
+                    .py_1p5()
+                    .border_l_2()
+                    .border_color(ctx.colors.primary.opacity(0.45))
+                    .bg(ctx.colors.muted.opacity(0.18))
+                    .rounded_r(px(4.0))
+                    .text_color(ctx.colors.muted_foreground)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(flat.into_iter().enumerate().map(|(i, b)| {
+                        let child_prefix = format!("{id_prefix}-flat-{i}");
+                        render_block_at_depth(&child_prefix, None, b, ctx, MAX_RENDER_NESTING_DEPTH)
+                    }))
+                    .into_any_element()
+            }
             None => div()
                 .w_full()
                 .my_1p5()
@@ -414,7 +469,7 @@ pub(super) fn render_block(
                 .gap_1p5()
                 .children(blocks.iter().enumerate().map(|(i, b)| {
                     let child_prefix = format!("{id_prefix}-q{i}");
-                    render_block(&child_prefix, None, b, ctx)
+                    render_block_at_depth(&child_prefix, None, b, ctx, depth + 1)
                 }))
                 .into_any_element(),
         },
@@ -423,7 +478,7 @@ pub(super) fn render_block(
             ordered_start,
             items,
             ..
-        } => render_list(id_prefix, *ordered_start, items, ctx),
+        } => render_list(id_prefix, *ordered_start, items, ctx, depth),
 
         MdBlock::Table {
             alignments,
@@ -448,6 +503,7 @@ fn render_list(
     ordered_start: Option<u64>,
     items: &[MdListItem],
     ctx: &MdRenderCtx,
+    depth: usize,
 ) -> AnyElement {
     let mut col = div().w_full().flex().flex_col().gap_1().pl_2();
     for (i, item) in items.iter().enumerate() {
@@ -504,9 +560,74 @@ fn render_list(
                     )),
             );
         }
-        for (ci, child_block) in item.children.iter().enumerate() {
-            let child_prefix = format!("{id_prefix}-li-{i}-c{ci}");
-            body = body.child(render_block(&child_prefix, None, child_block, ctx));
+        if depth >= MAX_RENDER_NESTING_DEPTH {
+            // Render deeply nested list/blockquote subtrees iteratively so deeply nested lists
+            // cannot overflow the stack during UI layout.
+            enum DeepItem<'a> {
+                Block(&'a MdBlock),
+                ListItem(&'a MdListItem),
+            }
+            let mut stack: Vec<DeepItem<'_>> =
+                item.children.iter().rev().map(DeepItem::Block).collect();
+            let mut flat_ix = 0usize;
+            while let Some(next) = stack.pop() {
+                match next {
+                    DeepItem::Block(MdBlock::BlockQuote {
+                        alert: None,
+                        blocks,
+                        ..
+                    }) => {
+                        for b in blocks.iter().rev() {
+                            stack.push(DeepItem::Block(b));
+                        }
+                    }
+                    DeepItem::Block(MdBlock::List { items: sub, .. }) => {
+                        for li in sub.iter().rev() {
+                            stack.push(DeepItem::ListItem(li));
+                        }
+                    }
+                    DeepItem::ListItem(li) => {
+                        if !li.spans.is_empty() {
+                            body = body.child(
+                                div()
+                                    .text_size(px(ctx.base_fs))
+                                    .line_height(px(ctx.base_fs * 1.6))
+                                    .child(render_spans(
+                                        &format!("{id_prefix}-li-{i}-flat-{flat_ix}"),
+                                        &li.spans,
+                                        ctx,
+                                    )),
+                            );
+                            flat_ix += 1;
+                        }
+                        for b in li.children.iter().rev() {
+                            stack.push(DeepItem::Block(b));
+                        }
+                    }
+                    DeepItem::Block(leaf) => {
+                        let child_prefix = format!("{id_prefix}-li-{i}-leaf-{flat_ix}");
+                        body = body.child(render_block_at_depth(
+                            &child_prefix,
+                            None,
+                            leaf,
+                            ctx,
+                            MAX_RENDER_NESTING_DEPTH,
+                        ));
+                        flat_ix += 1;
+                    }
+                }
+            }
+        } else {
+            for (ci, child_block) in item.children.iter().enumerate() {
+                let child_prefix = format!("{id_prefix}-li-{i}-c{ci}");
+                body = body.child(render_block_at_depth(
+                    &child_prefix,
+                    None,
+                    child_block,
+                    ctx,
+                    depth + 1,
+                ));
+            }
         }
 
         col = col.child(
@@ -634,7 +755,17 @@ fn render_spans(text_id: &str, spans: &[MdSpan], ctx: &MdRenderCtx) -> AnyElemen
 
     for span in spans {
         let display: Cow<'_, str> = if span.math {
-            Cow::Owned(format_inline_math(&span.text))
+            let mut cache = ctx.inline_math_cache.borrow_mut();
+            if let Some(hit) = cache.get(&span.text) {
+                Cow::Owned(hit.clone())
+            } else {
+                let formatted = format_inline_math(&span.text);
+                if cache.len() >= 2048 {
+                    cache.clear();
+                }
+                cache.insert(span.text.clone(), formatted.clone());
+                Cow::Owned(formatted)
+            }
         } else {
             Cow::Borrowed(&span.text)
         };
@@ -956,6 +1087,7 @@ fn render_alert_blockquote(
     kind: AlertKind,
     blocks: &[MdBlock],
     ctx: &MdRenderCtx,
+    depth: usize,
 ) -> AnyElement {
     let s = strings(ctx.locale);
     let (title, icon, accent) = match kind {
@@ -1103,9 +1235,48 @@ fn render_alert_blockquote(
                         .text_color(ctx.colors.foreground.opacity(0.92))
                         .children(blocks.iter().enumerate().map(|(i, b)| {
                             let child_prefix = format!("{id_prefix}-alert-{i}");
-                            render_block(&child_prefix, None, b, ctx)
+                            render_block_at_depth(
+                                &child_prefix,
+                                None,
+                                b,
+                                ctx,
+                                depth.min(MAX_RENDER_NESTING_DEPTH),
+                            )
                         })),
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_deep_blocks_unwraps_32_nested_blockquotes_iteratively() {
+        let leaf = MdBlock::Paragraph {
+            spans: vec![MdSpan {
+                text: "deep leaf".into(),
+                bold: false,
+                italic: false,
+                strikethrough: false,
+                code: false,
+                math: false,
+                link_url: None,
+            }],
+            source_lines: 0..1,
+        };
+        let mut current = leaf;
+        for _ in 0..32 {
+            current = MdBlock::BlockQuote {
+                alert: None,
+                blocks: vec![current],
+                source_lines: 0..1,
+            };
+        }
+        let wrapped = [current];
+        let flat = flatten_deep_blocks(&wrapped);
+        assert_eq!(flat.len(), 1);
+        assert!(matches!(flat[0], MdBlock::Paragraph { .. }));
+    }
 }

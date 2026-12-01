@@ -2,6 +2,25 @@
 
 use super::*;
 
+pub(super) fn fit_image_display_size(
+    intrinsic: Option<(u32, u32)>,
+    max_w: f32,
+    max_h: f32,
+) -> (f32, f32) {
+    let max_w = max_w.max(120.0);
+    let max_h = max_h.max(120.0);
+    match intrinsic {
+        Some((iw, ih)) if iw > 0 && ih > 0 => {
+            let scale = (max_w / iw as f32).min(max_h / ih as f32).min(1.0);
+            (
+                (iw as f32 * scale).round().max(1.0),
+                (ih as f32 * scale).round().max(1.0),
+            )
+        }
+        _ => (max_w.min(480.0), max_h.min(320.0)),
+    }
+}
+
 fn render_local_image_element(
     id_prefix: &str,
     path: PathBuf,
@@ -21,6 +40,9 @@ fn render_local_image_element(
     let click_path = path.clone();
     let click_title = title;
     let click_ext = external_url;
+    let dims = crate::markdown::cached_image_dimensions(&path);
+    let (disp_w, disp_h) =
+        fit_image_display_size(dims, ctx.available_diagram_width.min(760.0), 520.0);
 
     div()
         .w_full()
@@ -31,6 +53,12 @@ fn render_local_image_element(
         .child(
             div()
                 .id(ElementId::Name(format!("{id_prefix}-img-wrap").into()))
+                .w(px(disp_w))
+                .h(px(disp_h))
+                .flex()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .rounded_md()
                 .cursor(CursorStyle::PointingHand)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
@@ -48,10 +76,8 @@ fn render_local_image_element(
                 .child(
                     img(path)
                         .id(ElementId::Name(format!("{id_prefix}-img").into()))
-                        .max_w(px(820.0))
-                        .max_h(px(720.0))
+                        .size_full()
                         .object_fit(gpui::ObjectFit::Contain)
-                        .rounded_md()
                         .with_fallback(move || {
                             let label = fallback_label.clone();
                             let detail = fallback_url
@@ -192,4 +218,26 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
         .rev()
         .collect();
     format!("{start}…{end}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_image_display_size;
+
+    #[test]
+    fn fit_image_display_size_clamps_by_column_and_height_without_upscaling() {
+        assert_eq!(
+            fit_image_display_size(Some((1024, 1024)), 760.0, 520.0),
+            (520.0, 520.0)
+        );
+        assert_eq!(
+            fit_image_display_size(Some((480, 160)), 760.0, 520.0),
+            (480.0, 160.0)
+        );
+        assert_eq!(
+            fit_image_display_size(Some((2000, 400)), 760.0, 520.0),
+            (760.0, 152.0)
+        );
+        assert_eq!(fit_image_display_size(None, 760.0, 520.0), (480.0, 320.0));
+    }
 }

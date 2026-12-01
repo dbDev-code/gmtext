@@ -6,6 +6,13 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/icons/gmtext.ico");
 
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // Windows defaults to a 1 MiB main-thread stack; reserve 8 MiB to match Linux/macOS.
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:8388608"),
+            Ok("gnu") => println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608"),
+            _ => {}
+        }
+
         #[cfg(windows)]
         {
             let mut res = winresource::WindowsResource::new();

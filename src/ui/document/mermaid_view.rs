@@ -6,6 +6,8 @@
 //! - [`render_mermaid_canvas`] renders the diagram at any zoom factor (`0.25`..`3.0`)
 //!   inside the full-window interactive lightbox.
 
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, App, CursorStyle, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Rgba, SharedString, Styled,
@@ -13,16 +15,13 @@ use gpui::{
 };
 use gpui_component::ThemeColor;
 
-use crate::markdown::{
-    EdgeStyle, FlowEdgeLayout, FlowNodeLayout, FlowchartLayout, MermaidDiagram, NodeShape,
-    SequenceItemLayout, SequenceLayout,
-};
+use crate::markdown::{EdgeStyle, FlowNodeLayout, MermaidDiagram, NodeShape, SequenceItemLayout};
 
 /// Renders the entire Mermaid diagram scaled proportionally to fit `available_width`,
 /// and invokes `on_open_lightbox` when clicked.
 pub fn render_mermaid_inline(
     id_prefix: &str,
-    diagram: &MermaidDiagram,
+    diagram: &Arc<MermaidDiagram>,
     available_width: f32,
     is_dark: bool,
     colors: &ThemeColor,
@@ -59,24 +58,27 @@ pub fn render_mermaid_inline(
 
 /// Renders a Mermaid diagram at an explicit zoom `scale` factor.
 pub fn render_mermaid_canvas(
-    diagram: &MermaidDiagram,
+    diagram: &Arc<MermaidDiagram>,
     scale: f32,
     is_dark: bool,
     colors: &ThemeColor,
 ) -> AnyElement {
     let s = scale.clamp(0.25, 3.0);
-    match diagram {
-        MermaidDiagram::Flowchart(layout) => render_flowchart(layout, s, is_dark, colors),
-        MermaidDiagram::Sequence(layout) => render_sequence(layout, s, is_dark, colors),
+    match diagram.as_ref() {
+        MermaidDiagram::Flowchart(_) => render_flowchart(diagram, s, is_dark, colors),
+        MermaidDiagram::Sequence(_) => render_sequence(diagram, s, is_dark, colors),
     }
 }
 
 fn render_flowchart(
-    layout: &FlowchartLayout,
+    diagram: &Arc<MermaidDiagram>,
     s: f32,
     is_dark: bool,
     colors: &ThemeColor,
 ) -> AnyElement {
+    let MermaidDiagram::Flowchart(layout) = diagram.as_ref() else {
+        return div().into_any_element();
+    };
     let w = (layout.width * s).ceil();
     let h = (layout.height * s).ceil();
 
@@ -101,21 +103,21 @@ fn render_flowchart(
     let node_border = colors.primary.opacity(if is_dark { 0.52 } else { 0.42 });
     let label_pill_bg = colors.background.opacity(if is_dark { 0.95 } else { 0.98 });
 
-    let edges_for_paint: Vec<FlowEdgeLayout> = layout.edges.clone();
-    let diamonds_for_paint: Vec<FlowNodeLayout> = layout
-        .nodes
-        .iter()
-        .filter(|n| n.shape == NodeShape::Diamond)
-        .cloned()
-        .collect();
-
+    let diagram_for_paint = Arc::clone(diagram);
     let paths_canvas = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            let MermaidDiagram::Flowchart(layout) = diagram_for_paint.as_ref() else {
+                return;
+            };
             let ox = bounds.origin.x;
             let oy = bounds.origin.y;
 
-            for d in &diamonds_for_paint {
+            for d in layout
+                .nodes
+                .iter()
+                .filter(|n| n.shape == NodeShape::Diamond)
+            {
                 let pts = [
                     point(ox + px((d.x + d.w * 0.5) * s), oy + px(d.y * s)),
                     point(ox + px((d.x + d.w) * s), oy + px((d.y + d.h * 0.5) * s)),
@@ -134,7 +136,7 @@ fn render_flowchart(
                 }
             }
 
-            for edge in &edges_for_paint {
+            for edge in &layout.edges {
                 if edge.points.len() < 2 {
                     continue;
                 }
@@ -341,11 +343,14 @@ fn render_flow_node(
 }
 
 fn render_sequence(
-    layout: &SequenceLayout,
+    diagram: &Arc<MermaidDiagram>,
     s: f32,
     is_dark: bool,
     colors: &ThemeColor,
 ) -> AnyElement {
+    let MermaidDiagram::Sequence(layout) = diagram.as_ref() else {
+        return div().into_any_element();
+    };
     let w = (layout.width * s).ceil();
     let h = (layout.height * s).ceil();
     let line_color = colors.muted_foreground.opacity(0.8);
@@ -382,19 +387,21 @@ fn render_sequence(
         })
     };
 
-    let participants = layout.participants.clone();
-    let items = layout.items.clone();
+    let diagram_for_paint = Arc::clone(diagram);
     let life_top = layout.lifeline_top * s;
     let life_bot = layout.lifeline_bottom * s;
 
     let bg_canvas = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            let MermaidDiagram::Sequence(layout) = diagram_for_paint.as_ref() else {
+                return;
+            };
             let ox = bounds.origin.x;
             let oy = bounds.origin.y;
             let dash = px((4.0 * s).clamp(2.0, 8.0));
 
-            for p in &participants {
+            for p in &layout.participants {
                 let mut pb =
                     PathBuilder::stroke(px((1.2 * s).clamp(0.8, 2.0))).dash_array(&[dash, dash]);
                 pb.move_to(point(ox + px(p.center_x * s), oy + px(life_top)));
@@ -404,7 +411,7 @@ fn render_sequence(
                 }
             }
 
-            for item in &items {
+            for item in &layout.items {
                 if let SequenceItemLayout::Message {
                     from_x,
                     to_x,

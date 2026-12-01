@@ -10,6 +10,8 @@ use gpui_component::{IconName, Sizable as _, ThemeColor};
 
 use crate::markdown::{MathNode, MathStyle};
 
+const MAX_MATH_RENDER_DEPTH: usize = 10;
+
 pub struct MathRenderProps<'a> {
     pub id_prefix: &'a str,
     pub tex: &'a str,
@@ -105,25 +107,136 @@ pub fn render_math_block(
                         .items_center()
                         .justify_center()
                         .text_color(props.colors.foreground)
-                        .child(render_nodes(nodes, formula_fs, &props)),
+                        .child(render_nodes(nodes, formula_fs, &props, 0)),
                 ),
         )
         .into_any_element()
 }
 
-fn render_nodes(nodes: &[MathNode], fs: f32, props: &MathRenderProps<'_>) -> AnyElement {
+/// Unwraps nested `MathNode::Group` wrappers iteratively in document order.
+fn flatten_groups<'a>(nodes: &'a [MathNode]) -> Vec<&'a MathNode> {
+    let mut flat = Vec::with_capacity(nodes.len());
+    let mut stack: Vec<&'a MathNode> = nodes.iter().rev().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            MathNode::Group(inner) => {
+                for child in inner.iter().rev() {
+                    stack.push(child);
+                }
+            }
+            other => flat.push(other),
+        }
+    }
+    flat
+}
+
+/// Renders an arbitrarily deep `MathNode` slice into plain linear text without recursion.
+fn math_nodes_plain_text(nodes: &[MathNode]) -> String {
+    enum Step<'a> {
+        Slice(&'a [MathNode]),
+        Node(&'a MathNode),
+        Lit(&'static str),
+        Str(&'a str),
+    }
+
+    let mut out = String::new();
+    let mut stack = vec![Step::Slice(nodes)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Lit(s) => out.push_str(s),
+            Step::Str(s) => out.push_str(s),
+            Step::Slice(slice) => {
+                for n in slice.iter().rev() {
+                    stack.push(Step::Node(n));
+                }
+            }
+            Step::Node(node) => match node {
+                MathNode::Text(t) | MathNode::Ident(t) | MathNode::Op(t) => out.push_str(t),
+                MathNode::Space(_) => out.push(' '),
+                MathNode::Group(inner) | MathNode::Styled { body: inner, .. } => {
+                    stack.push(Step::Slice(inner));
+                }
+                MathNode::Frac { num, den } => {
+                    stack.push(Step::Lit(")"));
+                    stack.push(Step::Slice(den));
+                    stack.push(Step::Lit(")/("));
+                    stack.push(Step::Slice(num));
+                    stack.push(Step::Lit("("));
+                }
+                MathNode::Sqrt { index, body } => {
+                    stack.push(Step::Lit(")"));
+                    stack.push(Step::Slice(body));
+                    stack.push(Step::Lit("√("));
+                    if let Some(idx) = index {
+                        stack.push(Step::Slice(idx));
+                    }
+                }
+                MathNode::Script { base, sub, sup, .. } => {
+                    if let Some(sp) = sup {
+                        stack.push(Step::Lit(")"));
+                        stack.push(Step::Slice(sp));
+                        stack.push(Step::Lit("^("));
+                    }
+                    if let Some(sb) = sub {
+                        stack.push(Step::Lit(")"));
+                        stack.push(Step::Slice(sb));
+                        stack.push(Step::Lit("_("));
+                    }
+                    stack.push(Step::Node(base));
+                }
+                MathNode::Delimited { left, right, body } => {
+                    stack.push(Step::Str(right));
+                    stack.push(Step::Slice(body));
+                    stack.push(Step::Str(left));
+                }
+                MathNode::Matrix { left, right, rows } => {
+                    stack.push(Step::Str(right));
+                    for (ri, row) in rows.iter().enumerate().rev() {
+                        if ri + 1 < rows.len() {
+                            stack.push(Step::Lit("; "));
+                        }
+                        for (ci, cell) in row.iter().enumerate().rev() {
+                            if ci + 1 < row.len() {
+                                stack.push(Step::Lit(", "));
+                            }
+                            stack.push(Step::Slice(cell));
+                        }
+                    }
+                    stack.push(Step::Str(left));
+                }
+            },
+        }
+    }
+    out
+}
+
+fn render_nodes(
+    nodes: &[MathNode],
+    fs: f32,
+    props: &MathRenderProps<'_>,
+    depth: usize,
+) -> AnyElement {
     if nodes.is_empty() {
         return div().into_any_element();
     }
+    if depth >= MAX_MATH_RENDER_DEPTH {
+        return div()
+            .text_size(px(fs))
+            .line_height(px(fs * 1.25))
+            .text_color(props.colors.foreground)
+            .child(SharedString::from(math_nodes_plain_text(nodes)))
+            .into_any_element();
+    }
+    let flat = flatten_groups(nodes);
     div()
         .flex()
         .flex_row()
         .items_center()
-        .children(nodes.iter().map(|n| render_node(n, fs, props)))
+        .children(flat.into_iter().map(|n| render_node(n, fs, props, depth)))
         .into_any_element()
 }
 
-fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElement {
+fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>, depth: usize) -> AnyElement {
     let fg = props.colors.foreground;
     let accent_math = if props.is_dark {
         gpui::Hsla::from(Rgba {
@@ -135,6 +248,17 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
     } else {
         fg
     };
+
+    if depth >= MAX_MATH_RENDER_DEPTH {
+        return div()
+            .text_size(px(fs))
+            .line_height(px(fs * 1.25))
+            .text_color(fg)
+            .child(SharedString::from(math_nodes_plain_text(
+                std::slice::from_ref(node),
+            )))
+            .into_any_element();
+    }
 
     match node {
         MathNode::Text(t) => div()
@@ -168,12 +292,12 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                 .into_any_element()
         }
 
-        MathNode::Group(inner) => render_nodes(inner, fs, props),
+        MathNode::Group(inner) => render_nodes(inner, fs, props, depth),
 
         MathNode::Space(w) => div().w(px(*w)).h(px(1.0)).into_any_element(),
 
         MathNode::Styled { style, body } => {
-            let inner = render_nodes(body, fs, props);
+            let inner = render_nodes(body, fs, props, depth + 1);
             let mut wrap = div();
             wrap = match style {
                 MathStyle::Bold => wrap.font_weight(FontWeight::BOLD),
@@ -197,7 +321,7 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                         .pb(px(2.0))
                         .flex()
                         .justify_center()
-                        .child(render_nodes(num, sub_fs, props)),
+                        .child(render_nodes(num, sub_fs, props, depth + 1)),
                 )
                 .child(
                     div()
@@ -212,7 +336,7 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                         .pt(px(2.5))
                         .flex()
                         .justify_center()
-                        .child(render_nodes(den, sub_fs, props)),
+                        .child(render_nodes(den, sub_fs, props, depth + 1)),
                 )
                 .into_any_element()
         }
@@ -225,12 +349,12 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                 .flex_row()
                 .items_end()
                 .when_some(index.as_ref(), |d, idx_nodes| {
-                    d.child(
-                        div()
-                            .mb(px(fs * 0.55))
-                            .mr(px(-2.0))
-                            .child(render_nodes(idx_nodes, idx_fs, props)),
-                    )
+                    d.child(div().mb(px(fs * 0.55)).mr(px(-2.0)).child(render_nodes(
+                        idx_nodes,
+                        idx_fs,
+                        props,
+                        depth + 1,
+                    )))
                 })
                 .child(
                     div()
@@ -246,7 +370,7 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                         .border_color(fg.opacity(0.85))
                         .pt(px(2.0))
                         .px_1()
-                        .child(render_nodes(body, fs, props)),
+                        .child(render_nodes(body, fs, props, depth + 1)),
                 )
                 .into_any_element()
         }
@@ -266,11 +390,21 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                     .items_center()
                     .justify_center()
                     .when_some(sup.as_ref(), |d, s| {
-                        d.child(div().mb(px(-2.0)).child(render_nodes(s, script_fs, props)))
+                        d.child(div().mb(px(-2.0)).child(render_nodes(
+                            s,
+                            script_fs,
+                            props,
+                            depth + 1,
+                        )))
                     })
-                    .child(render_node(base, fs, props))
+                    .child(render_node(base, fs, props, depth + 1))
                     .when_some(sub.as_ref(), |d, s| {
-                        d.child(div().mt(px(-2.0)).child(render_nodes(s, script_fs, props)))
+                        d.child(div().mt(px(-2.0)).child(render_nodes(
+                            s,
+                            script_fs,
+                            props,
+                            depth + 1,
+                        )))
                     })
                     .into_any_element()
             } else {
@@ -278,7 +412,7 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(render_node(base, fs, props))
+                    .child(render_node(base, fs, props, depth + 1))
                     .child(
                         div()
                             .flex()
@@ -289,14 +423,14 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                                 d.child(
                                     div()
                                         .mb(px(if sub.is_some() { 1.0 } else { fs * 0.42 }))
-                                        .child(render_nodes(s, script_fs, props)),
+                                        .child(render_nodes(s, script_fs, props, depth + 1)),
                                 )
                             })
                             .when_some(sub.as_ref(), |d, s| {
                                 d.child(
                                     div()
                                         .mt(px(if sup.is_some() { 1.0 } else { fs * 0.42 }))
-                                        .child(render_nodes(s, script_fs, props)),
+                                        .child(render_nodes(s, script_fs, props, depth + 1)),
                                 )
                             }),
                     )
@@ -319,7 +453,7 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                             .child(SharedString::from(left.clone())),
                     )
                 })
-                .child(render_nodes(body, fs, props))
+                .child(render_nodes(body, fs, props, depth + 1))
                 .when(!right.is_empty(), |d| {
                     d.child(
                         div()
@@ -351,7 +485,7 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                                 .min_w(px(16.0))
                                 .flex()
                                 .justify_center()
-                                .child(render_nodes(cell, fs * 0.94, props))
+                                .child(render_nodes(cell, fs * 0.94, props, depth + 1))
                         }))
                 }));
 
@@ -381,5 +515,32 @@ fn render_node(node: &MathNode, fs: f32, props: &MathRenderProps<'_>) -> AnyElem
                 })
                 .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_groups_and_plain_text_handle_deep_nesting_iteratively() {
+        let mut group = vec![MathNode::Ident("x".into())];
+        for _ in 0..40 {
+            group = vec![MathNode::Group(group)];
+        }
+        let flat = flatten_groups(&group);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0], &MathNode::Ident("x".into()));
+
+        let mut frac = MathNode::Ident("1".into());
+        for _ in 0..40 {
+            frac = MathNode::Frac {
+                num: vec![MathNode::Ident("1".into())],
+                den: vec![frac],
+            };
+        }
+        let txt = math_nodes_plain_text(&[frac]);
+        assert!(txt.contains("1"));
+        assert!(txt.contains(")/("));
     }
 }
