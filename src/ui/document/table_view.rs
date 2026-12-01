@@ -80,11 +80,10 @@ pub fn format_selection_tsv(data: &TableData, sel: TableSelection) -> String {
     }
 
     let mut out = String::new();
-    for r in r0..=r1 {
-        if r > r0 {
+    for (offset, row) in data.rows[r0..=r1].iter().enumerate() {
+        if offset > 0 {
             out.push('\n');
         }
-        let row = &data.rows[r];
         for c in c0..=c1 {
             if c > c0 {
                 out.push('\t');
