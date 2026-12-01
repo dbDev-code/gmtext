@@ -32,6 +32,12 @@ use crate::ui::split_view::render_split_view;
 use crate::ui::table_view::TableView;
 use crate::ui::text_viewport::{TextViewport, TextViewportPrefs};
 
+mod loaders;
+mod prefs;
+mod reload;
+
+pub use prefs::ViewerPrefs;
+
 /// Background Markdown parsing status.
 #[derive(Debug, Clone)]
 pub enum MarkdownLoadState {
@@ -83,59 +89,6 @@ pub enum TabSessionEvent {
 }
 
 impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
-
-/// Snapshot of user viewer preferences applied to a tab session.
-#[derive(Debug, Clone, Copy)]
-pub struct ViewerPrefs {
-    pub font_size: f32,
-    pub line_height: f32,
-    pub word_wrap: bool,
-    pub show_line_numbers: bool,
-    pub sync_scroll_enabled: bool,
-    pub default_md_mode: DefaultMdMode,
-    pub load_remote_images: bool,
-    pub md_huge_threshold_mb: u64,
-    pub md_max_width: u32,
-    pub locale: Locale,
-}
-
-impl ViewerPrefs {
-    /// The one place that maps app settings onto what a tab actually reads.
-    pub fn from_config(config: &AppConfig) -> Self {
-        Self {
-            font_size: config.font_size,
-            line_height: config.line_height,
-            word_wrap: config.word_wrap,
-            show_line_numbers: config.show_line_numbers,
-            sync_scroll_enabled: config.sync_scroll,
-            default_md_mode: config.default_md_mode,
-            load_remote_images: config.load_remote_images,
-            md_huge_threshold_mb: config.md_huge_threshold_mb,
-            md_max_width: config.md_max_width,
-            locale: config.locale,
-        }
-    }
-
-    fn text_prefs(self) -> TextViewportPrefs {
-        TextViewportPrefs {
-            font_size: self.font_size,
-            line_height_ratio: self.line_height,
-            word_wrap: self.word_wrap,
-            show_line_numbers: self.show_line_numbers,
-            locale: self.locale,
-        }
-    }
-
-    fn markdown_prefs(self) -> MarkdownPrefs {
-        MarkdownPrefs {
-            font_size: self.font_size,
-            line_height: self.line_height,
-            max_width: self.md_max_width,
-            locale: self.locale,
-            load_remote_images: self.load_remote_images,
-        }
-    }
-}
 
 /// State and view for a single open document tab.
 pub struct TabSession {
@@ -531,56 +484,6 @@ impl TabSession {
         .detach();
     }
 
-    fn refresh_table_state(&mut self, cx: &mut Context<Self>) {
-        if delimiter_for_path(self.doc.path()).is_none() {
-            self.table_state = TableLoadState::NotDelimited;
-            self.table_visible = false;
-            return;
-        }
-        if self.doc.file_size() > MAX_TABLE_BYTES as u64 {
-            self.table_state = TableLoadState::TooLarge;
-            self.table_visible = false;
-            return;
-        }
-        self.table_state = TableLoadState::Loading;
-        self.table_visible = true;
-        self.start_table_parse(cx);
-    }
-
-    /// Parses a CSV / TSV file off the UI thread. Files above the cap stay in source view.
-    fn start_table_parse(&mut self, cx: &mut Context<Self>) {
-        let doc = Arc::clone(&self.doc);
-        let Some(delimiter) = delimiter_for_path(doc.path()) else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let parsed = cx
-                .background_executor()
-                .spawn(async move {
-                    doc.full_text_if_within(MAX_TABLE_BYTES)
-                        .map(|text| parse_delimited(&text, delimiter))
-                })
-                .await;
-
-            let _ = this.update(cx, |this, cx| {
-                match parsed {
-                    Some(data) => {
-                        this.table_view
-                            .update(cx, |tv, cx| tv.set_data(Arc::new(data), cx));
-                        this.table_state = TableLoadState::Ready;
-                    }
-                    None => {
-                        this.table_state = TableLoadState::TooLarge;
-                        this.table_visible = false;
-                    }
-                }
-                cx.emit(TabSessionEvent::TitleOrStatusChanged);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
         self.text_viewport
             .update(cx, |tv, cx| tv.toggle_bookmark(cx));
@@ -594,127 +497,6 @@ impl TabSession {
     pub fn prev_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_viewport
             .update(cx, |tv, cx| tv.prev_bookmark(window, cx));
-    }
-
-    pub fn is_table(&self) -> bool {
-        self.table_state != TableLoadState::NotDelimited
-    }
-    /// Loading or ready: the table/source toggle is meaningful.
-    pub fn table_available(&self) -> bool {
-        matches!(
-            self.table_state,
-            TableLoadState::Loading | TableLoadState::Ready
-        )
-    }
-
-    pub fn table_visible(&self) -> bool {
-        self.table_visible
-    }
-
-    pub fn set_table_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if !self.table_available() || self.table_visible == visible {
-            return;
-        }
-        self.table_visible = visible;
-        cx.emit(TabSessionEvent::TitleOrStatusChanged);
-        cx.notify();
-    }
-
-    pub fn start_markdown_parse(&mut self, cx: &mut Context<Self>) {
-        self.md_state = MarkdownLoadState::Loading;
-        let doc = Arc::clone(&self.doc);
-        let base_dir = doc.path().parent().map(PathBuf::from);
-        cx.spawn(async move |this, cx| {
-            let parsed = cx
-                .background_executor()
-                .spawn(async move {
-                    let text = doc.full_text_if_within(128 * 1024 * 1024);
-                    match text {
-                        Some(raw) => {
-                            let parent = doc.path().parent().map(std::path::PathBuf::from);
-                            let result =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    parse_markdown(&raw, parent.as_deref())
-                                }));
-                            match result {
-                                Ok(doc) => Ok(Arc::new(doc)),
-                                Err(_) => {
-                                    Err("Markdown preview stopped after an internal parser error"
-                                        .to_string())
-                                }
-                            }
-                        }
-                        None => Err("File exceeds 128 MB Markdown preview cap".to_string()),
-                    }
-                })
-                .await;
-
-            let _ = this.update(cx, |this, cx| {
-                match parsed {
-                    Ok(md_doc) => {
-                        this.markdown_view.update(cx, |mv, cx| {
-                            mv.set_document(Arc::clone(&md_doc), base_dir, cx);
-                        });
-                        this.md_state = MarkdownLoadState::Ready(md_doc);
-                    }
-                    Err(err) => {
-                        this.md_state = MarkdownLoadState::Error(err);
-                    }
-                }
-                this.apply_pending_anchor(cx);
-                cx.emit(TabSessionEvent::TitleOrStatusChanged);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn reveal_anchor(&mut self, fragment: &str, cx: &mut Context<Self>) {
-        let fragment = fragment.trim();
-        if fragment.is_empty() {
-            return;
-        }
-        self.pending_anchor = Some(fragment.to_string());
-        if !self.doc.is_markdown() {
-            self.pending_anchor = None;
-            return;
-        }
-        if matches!(
-            self.md_state,
-            MarkdownLoadState::DeferredHuge | MarkdownLoadState::NotMarkdown
-        ) {
-            self.start_markdown_parse(cx);
-            return;
-        }
-        self.apply_pending_anchor(cx);
-    }
-
-    fn apply_pending_anchor(&mut self, cx: &mut Context<Self>) {
-        let Some(fragment) = self.pending_anchor.clone() else {
-            return;
-        };
-        let MarkdownLoadState::Ready(md) = &self.md_state else {
-            return;
-        };
-        let slug_hit = md.toc.iter().find(|item| {
-            item.anchor.eq_ignore_ascii_case(&fragment)
-                || item.title.eq_ignore_ascii_case(&fragment)
-                || crate::markdown::normalize_heading_slug(&item.anchor)
-                    .eq_ignore_ascii_case(&crate::markdown::normalize_heading_slug(&fragment))
-                || crate::markdown::normalize_heading_slug(&item.title)
-                    .eq_ignore_ascii_case(&crate::markdown::normalize_heading_slug(&fragment))
-        });
-        let Some(item) = slug_hit.cloned() else {
-            self.pending_anchor = None;
-            return;
-        };
-        self.pending_anchor = None;
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(item.source_line, ScrollStrategy::Top, true, None, cx);
-        });
-        self.markdown_view.update(cx, |mv, cx| {
-            mv.scroll_to_block(item.block_idx, cx);
-        });
     }
 
     pub fn document(&self) -> &Arc<Document> {
@@ -777,33 +559,6 @@ impl TabSession {
 
     pub fn file_stamp(&self) -> (Option<SystemTime>, u64) {
         (self.last_mtime, self.last_len)
-    }
-
-    pub fn on_external_metadata(
-        &mut self,
-        new_mtime: Option<SystemTime>,
-        new_len: u64,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        if new_mtime == self.last_mtime && new_len == self.last_len {
-            return Ok(());
-        }
-        // A truncated mmap can SIGBUS the process the next time a line is read.
-        // Reload before that read, even when tail-follow is off.
-        if mapped_file_shrank(self.doc.is_mapped(), self.doc.file_size(), new_len) {
-            // A truncated mmap can SIGBUS on the next line read: this reload must
-            // win over any in-flight reopen, so clear the guard and bump the generation.
-            self.reload_pending = false;
-            return self.reload_from_disk_with_tail(self.auto_reload, false, cx);
-        }
-        if self.auto_reload {
-            self.reload_from_disk_with_tail(true, false, cx)?;
-        } else if !self.externally_modified {
-            self.externally_modified = true;
-            cx.emit(TabSessionEvent::TitleOrStatusChanged);
-            cx.notify();
-        }
-        Ok(())
     }
 
     pub fn set_view_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
@@ -919,105 +674,6 @@ impl TabSession {
         if self.doc.is_markdown() && !matches!(self.md_state, MarkdownLoadState::DeferredHuge) {
             self.start_markdown_parse(cx);
         }
-        cx.emit(TabSessionEvent::TitleOrStatusChanged);
-        cx.notify();
-    }
-
-    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        self.reload_from_disk_with_tail(false, true, cx)
-    }
-
-    /// Reopens the file on the background executor; the result is applied when it lands.
-    fn reload_from_disk_with_tail(
-        &mut self,
-        tail_to_bottom: bool,
-        announce_errors: bool,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        if !announce_errors && self.reload_pending {
-            // The in-flight reopen will refresh the stamp; a second one would only cancel it.
-            return Ok(());
-        }
-        self.reload_generation = self.reload_generation.wrapping_add(1);
-        let generation = self.reload_generation;
-        self.reload_pending = true;
-        let path = self.doc.path().to_path_buf();
-        cx.spawn(async move |this, cx| {
-            let opened = cx
-                .background_executor()
-                .spawn(async move {
-                    let doc = Document::open(&path)?;
-                    let (mtime, len) = read_file_stamp(doc.path(), doc.file_size());
-                    let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
-                    Ok::<_, anyhow::Error>((doc, highlighter, mtime, len))
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.reload_generation != generation {
-                    return;
-                }
-                match opened {
-                    Ok((doc, highlighter, mtime, len)) => {
-                        this.apply_reloaded_doc(doc, highlighter, mtime, len, tail_to_bottom, cx);
-                    }
-                    Err(err) => {
-                        // The watcher retries every 1.5 s; only a manual reload explains itself.
-                        this.reload_pending = false;
-                        this.externally_modified = true;
-                        if announce_errors {
-                            cx.emit(TabSessionEvent::ReloadFailed(err.to_string()));
-                        }
-                        cx.emit(TabSessionEvent::TitleOrStatusChanged);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-        Ok(())
-    }
-
-    fn apply_reloaded_doc(
-        &mut self,
-        new_doc: Arc<Document>,
-        new_hl: Arc<ViewportHighlighter>,
-        mtime: Option<SystemTime>,
-        len: u64,
-        tail_to_bottom: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.reload_pending = false;
-        self.last_mtime = mtime;
-        self.last_len = len;
-        self.externally_modified = false;
-        self.force_open_binary = false;
-
-        self.doc = new_doc;
-        self.highlighter = new_hl;
-        self.tail_follow = if tail_to_bottom {
-            TailFollow::on_reload(self.doc.is_indexing_complete())
-        } else {
-            TailFollow::default()
-        };
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.set_document(Arc::clone(&self.doc), Arc::clone(&self.highlighter), cx);
-            if tail_to_bottom {
-                let last = self.doc.total_lines().saturating_sub(1);
-                tv.scroll_to_line(last, ScrollStrategy::Bottom, false, None, cx);
-            }
-        });
-        self.search_bar.update(cx, |sb, cx| {
-            sb.set_document(Arc::clone(&self.doc), cx);
-        });
-        if self.doc.is_markdown() {
-            if self.doc.file_size() > self.md_huge_threshold_bytes {
-                self.md_state = MarkdownLoadState::DeferredHuge;
-            } else {
-                self.start_markdown_parse(cx);
-            }
-        }
-        self.refresh_table_state(cx);
-        self.ensure_background_poll(cx);
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
     }
@@ -1244,6 +900,9 @@ impl Render for TabSession {
     }
 }
 
+#[allow(dead_code)]
+fn _unused_range(_: Range<usize>) {}
+
 /// Keeps the viewport pinned to the growing end of a file while indexing is unfinished.
 ///
 /// Opening or reloading only indexes the first 4 MB synchronously. Scrolling to
@@ -1280,9 +939,6 @@ fn read_file_stamp(path: &std::path::Path, fallback_len: u64) -> (Option<SystemT
         Err(_) => (None, fallback_len),
     }
 }
-
-#[allow(dead_code)]
-fn _unused_range(_: Range<usize>) {}
 
 #[cfg(test)]
 mod tests {
