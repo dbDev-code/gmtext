@@ -276,3 +276,117 @@ fn leading_indent_columns(text: &str) -> usize {
     }
     cols
 }
+
+fn rgb_u32_to_hsla(rgb: u32) -> Hsla {
+    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+    let b = (rgb & 0xFF) as f32 / 255.0;
+    Hsla::from(Rgba { r, g, b, a: 1.0 })
+}
+/// Flatten syntax, search, and selection highlight layers into strictly sorted,
+/// non-overlapping byte ranges so `gpui::StyledText::with_highlights` renders
+/// selection and search highlights cleanly on top of syntax highlighting.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn merge_line_highlights(
+    text: &str,
+    syntax: &[LineSpan],
+    search: &[Range<usize>],
+    active_search: Option<&Range<usize>>,
+    selection: Option<Range<usize>>,
+    match_bg: Hsla,
+    active_match_bg: Hsla,
+    selection_bg: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let valid = |r: &Range<usize>| -> bool {
+        r.start < r.end
+            && r.end <= text.len()
+            && text.is_char_boundary(r.start)
+            && text.is_char_boundary(r.end)
+    };
+
+    let mut points =
+        Vec::with_capacity((syntax.len() + search.len() + usize::from(selection.is_some())) * 2);
+    for sp in syntax {
+        if valid(&sp.byte_range) {
+            points.push(sp.byte_range.start);
+            points.push(sp.byte_range.end);
+        }
+    }
+    for r in search {
+        if valid(r) {
+            points.push(r.start);
+            points.push(r.end);
+        }
+    }
+    if let Some(r) = active_search
+        && valid(r)
+    {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    if let Some(ref sel) = selection
+        && valid(sel)
+    {
+        points.push(sel.start);
+        points.push(sel.end);
+    }
+
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    points.sort_unstable();
+    points.dedup();
+
+    let mut out = Vec::new();
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a >= b {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        let mut has_style = false;
+
+        if let Some(sp) = syntax
+            .iter()
+            .find(|sp| valid(&sp.byte_range) && sp.byte_range.start <= a && sp.byte_range.end >= b)
+        {
+            style.color = Some(rgb_u32_to_hsla(sp.rgb));
+            if sp.bold {
+                style.font_weight = Some(FontWeight::BOLD);
+            }
+            if sp.italic {
+                style.font_style = Some(FontStyle::Italic);
+            }
+            has_style = true;
+        }
+
+        if let Some(act) = active_search
+            && valid(act)
+            && act.start <= a
+            && act.end >= b
+        {
+            style.background_color = Some(active_match_bg);
+            has_style = true;
+        } else if search
+            .iter()
+            .any(|r| valid(r) && r.start <= a && r.end >= b)
+        {
+            style.background_color = Some(match_bg);
+            has_style = true;
+        }
+
+        if let Some(ref sel) = selection
+            && valid(sel)
+            && sel.start <= a
+            && sel.end >= b
+        {
+            style.background_color = Some(selection_bg);
+            has_style = true;
+        }
+
+        if has_style {
+            out.push((a..b, style));
+        }
+    }
+    out
+}
