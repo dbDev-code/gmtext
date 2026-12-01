@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The header overflow menu lists Dark, Light, and System themes with the active one checked, instead of cycling blindly. Bookmark actions are reachable from the text context menu and the command palette, and their shortcuts work even when the text view is not focused.
 - Hovering the line-number gutter reveals a hollow bookmark dot with a tooltip; clicking it toggles the bookmark. Bookmarked lines keep a filled dot.
+- Remote `http`/`https` images are off by default. Settings → Markdown turns on fetching and caching them.
 
 ### Added
 - Markdown previews show leading YAML frontmatter as a key/value properties panel. Nested or block-scalar frontmatter falls back to a highlighted YAML block.
@@ -20,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Line hit-testing used bounds one row below each line, so gutter clicks and text selection resolved to the previous line.
+- A Markdown file can no longer make the viewer read a UNC share, a `\\?\` device path, or a `file://host/` URL, which on Windows sent the user's NTLM hash to the host.
+- Inline math nesting is capped at 32 levels, so a crafted document renders literal text instead of overflowing the stack during preview.
+- The search bar reads progress from the running job instead of copying up to 200,000 matches on every repaint.
+- Reloading a file, from the menu, tail-follow, or the external-change watcher, reopens it on a background thread instead of blocking the window.
 - In word-wrap mode, a wrapped row's line background no longer shows through the line-number column beside its wrapped visual lines.
 - Command palette results scroll in a fixed-height list instead of being clipped at the bottom, and arrow-key selection keeps the active row in view. The search field renders as a single bordered control instead of a doubled focus ring.
 
