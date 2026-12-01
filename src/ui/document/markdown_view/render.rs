@@ -174,6 +174,7 @@ fn render_block_at_depth(
                         Button::new(ElementId::Name(format!("{id_prefix}-mermaid-zoom").into()))
                             .ghost()
                             .xsmall()
+                            .cursor_pointer()
                             .icon(LucideIcon::Maximize2)
                             .label(s.md_zoom_diagram)
                             .on_click(move |_, _, cx| {
@@ -195,6 +196,7 @@ fn render_block_at_depth(
                     ))
                     .ghost()
                     .xsmall()
+                    .cursor_pointer()
                     .icon(if show_source {
                         LucideIcon::Eye
                     } else {
@@ -220,6 +222,7 @@ fn render_block_at_depth(
                 Button::new(ElementId::Name(format!("{id_prefix}-copy-btn").into()))
                     .ghost()
                     .xsmall()
+                    .cursor_pointer()
                     .icon(if is_copied {
                         IconName::Check
                     } else {

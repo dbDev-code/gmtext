@@ -337,6 +337,7 @@ impl Render for SearchBar {
             .child(
                 Button::new("search-case")
                     .xsmall()
+                    .cursor_pointer()
                     .with_variant(if self.case_sensitive {
                         gpui_component::button::ButtonVariant::Primary
                     } else {
@@ -353,6 +354,7 @@ impl Render for SearchBar {
             .child(
                 Button::new("search-regex")
                     .xsmall()
+                    .cursor_pointer()
                     .with_variant(if self.use_regex {
                         gpui_component::button::ButtonVariant::Primary
                     } else {
@@ -384,6 +386,7 @@ impl Render for SearchBar {
                 Button::new("search-prev")
                     .xsmall()
                     .ghost()
+                    .cursor_pointer()
                     .icon(LucideIcon::ChevronUp)
                     .tooltip(s.search_prev)
                     .on_click(cx.listener(|this, _, _, cx| this.prev_match(cx))),
@@ -392,6 +395,7 @@ impl Render for SearchBar {
                 Button::new("search-next")
                     .xsmall()
                     .ghost()
+                    .cursor_pointer()
                     .icon(LucideIcon::ChevronDown)
                     .tooltip(s.search_next)
                     .on_click(cx.listener(|this, _, _, cx| this.next_match(cx))),
@@ -400,6 +404,7 @@ impl Render for SearchBar {
                 Button::new("search-close")
                     .xsmall()
                     .ghost()
+                    .cursor_pointer()
                     .icon(LucideIcon::Close)
                     .tooltip(s.search_close)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),

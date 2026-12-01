@@ -83,6 +83,7 @@ impl GmtextApp {
                         Button::new("sb-ext-modified")
                             .xsmall()
                             .outline()
+                            .cursor_pointer()
                             .icon(LucideIcon::RefreshCw)
                             .label(s.status_file_changed)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -126,6 +127,7 @@ impl GmtextApp {
                 Button::new("sb-goto-line")
                     .xsmall()
                     .ghost()
+                    .cursor_pointer()
                     .label(pos_text)
                     .tooltip(s.status_goto_tip)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -154,6 +156,7 @@ impl GmtextApp {
                     Button::new("sb-ext-modified")
                         .xsmall()
                         .outline()
+                        .cursor_pointer()
                         .icon(LucideIcon::RefreshCw)
                         .label(s.status_file_changed)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -181,6 +184,7 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-bookmarks")
                         .xsmall()
+                        .cursor_pointer()
                         .with_variant(if meta.bookmark_count > 0 {
                             ButtonVariant::Secondary
                         } else {
@@ -205,6 +209,7 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-tail")
                         .xsmall()
+                        .cursor_pointer()
                         .with_variant(if meta.auto_reload {
                             ButtonVariant::Secondary
                         } else {
@@ -225,6 +230,7 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-language")
                         .xsmall()
+                        .cursor_pointer()
                         .with_variant(if self.language_picker_open {
                             ButtonVariant::Secondary
                         } else {
@@ -244,6 +250,7 @@ impl GmtextApp {
                 .right(
                     Button::new("sb-encoding")
                         .xsmall()
+                        .cursor_pointer()
                         .with_variant(if self.encoding_picker_open {
                             ButtonVariant::Secondary
                         } else {
@@ -264,6 +271,7 @@ impl GmtextApp {
                     Button::new("sb-wrap")
                         .xsmall()
                         .ghost()
+                        .cursor_pointer()
                         .label(if meta.wrap_capped {
                             s.status_wrap_capped
                         } else if self.config.word_wrap {
@@ -282,6 +290,7 @@ impl GmtextApp {
                     Button::new("sb-font-size")
                         .xsmall()
                         .ghost()
+                        .cursor_pointer()
                         .label(format!("{}px", self.config.font_size.round() as i32))
                         .tooltip(s.open_settings)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -308,6 +317,7 @@ impl GmtextApp {
                 Button::new("sb-locale")
                     .xsmall()
                     .ghost()
+                    .cursor_pointer()
                     .icon(LucideIcon::Globe)
                     .label(self.config.locale.display_name())
                     .tooltip(s.switch_language)

@@ -385,6 +385,7 @@ impl Render for Sidebar {
                         Button::new("sidebar-tab-files")
                             .xsmall()
                             .flex_1()
+                            .cursor_pointer()
                             .with_variant(if self.active_tab == SidebarTab::Files {
                                 gpui_component::button::ButtonVariant::Secondary
                             } else {
@@ -401,6 +402,7 @@ impl Render for Sidebar {
                         Button::new("sidebar-tab-outline")
                             .xsmall()
                             .flex_1()
+                            .cursor_pointer()
                             .with_variant(if self.active_tab == SidebarTab::Outline {
                                 gpui_component::button::ButtonVariant::Secondary
                             } else {
@@ -417,6 +419,7 @@ impl Render for Sidebar {
                         Button::new("sidebar-tab-bookmarks")
                             .xsmall()
                             .flex_1()
+                            .cursor_pointer()
                             .with_variant(if self.active_tab == SidebarTab::Bookmarks {
                                 gpui_component::button::ButtonVariant::Secondary
                             } else {
@@ -472,6 +475,7 @@ impl Render for Sidebar {
                                             Button::new("sidebar-refresh-folder")
                                                 .xsmall()
                                                 .ghost()
+                                                .cursor_pointer()
                                                 .icon(LucideIcon::RefreshCw)
                                                 .tooltip(s.sidebar_refresh)
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -515,6 +519,7 @@ impl Render for Sidebar {
                                             .pl(px(8.0 + depth as f32 * 14.0))
                                             .pr_2()
                                             .py_1()
+                                            .when(!is_placeholder, |li| li.cursor_pointer())
                                             .selected(selected || is_active_file)
                                             .child(
                                                 div()
@@ -582,6 +587,7 @@ impl Render for Sidebar {
                                         Button::new("sidebar-open-folder")
                                             .small()
                                             .outline()
+                                            .cursor_pointer()
                                             .icon(LucideIcon::FolderOpen)
                                             .label(s.open_folder)
                                             .on_click(cx.listener(|_, _, _, cx| {
@@ -727,6 +733,7 @@ impl Render for Sidebar {
                                             Button::new("sidebar-clear-bookmarks")
                                                 .xsmall()
                                                 .ghost()
+                                                .cursor_pointer()
                                                 .icon(LucideIcon::Trash)
                                                 .label(s.sidebar_clear_bookmarks)
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -809,6 +816,7 @@ impl Render for Sidebar {
                                                                         ))
                                                                         .xsmall()
                                                                         .ghost()
+                                                                        .cursor_pointer()
                                                                         .icon(LucideIcon::FileText)
                                                                         .tooltip(s.bookmark_edit_note)
                                                                         .on_click(
@@ -833,6 +841,7 @@ impl Render for Sidebar {
                                                                         ))
                                                                         .xsmall()
                                                                         .ghost()
+                                                                        .cursor_pointer()
                                                                         .icon(LucideIcon::Close)
                                                                         .tooltip(s.bookmark_remove_item)
                                                                         .on_click(
@@ -882,6 +891,7 @@ impl Render for Sidebar {
                                                                     Button::new(("bm-save", ix))
                                                                         .xsmall()
                                                                         .primary()
+                                                                        .cursor_pointer()
                                                                         .icon(LucideIcon::Check)
                                                                         .on_click(move |_, _, cx| {
                                                                             cx.stop_propagation();
@@ -894,6 +904,7 @@ impl Render for Sidebar {
                                                                     Button::new(("bm-cancel", ix))
                                                                         .xsmall()
                                                                         .ghost()
+                                                                        .cursor_pointer()
                                                                         .icon(LucideIcon::Close)
                                                                         .on_click(move |_, _, cx| {
                                                                             cx.stop_propagation();

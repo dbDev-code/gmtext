@@ -175,6 +175,7 @@ pub fn render_welcome<V: 'static>(
                         .child(
                             Button::new("welcome-open-file")
                                 .primary()
+                                .cursor_pointer()
                                 .icon(LucideIcon::FileText)
                                 .label(s.open_file)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -184,6 +185,7 @@ pub fn render_welcome<V: 'static>(
                         .child(
                             Button::new("welcome-open-folder")
                                 .outline()
+                                .cursor_pointer()
                                 .icon(LucideIcon::FolderOpen)
                                 .label(s.open_folder)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -194,6 +196,7 @@ pub fn render_welcome<V: 'static>(
                             d.child(
                                 Button::new("welcome-reopen-folder")
                                     .outline()
+                                    .cursor_pointer()
                                     .icon(LucideIcon::Folder)
                                     .label(format!("{}: {}", s.welcome_reopen_folder, folder_name))
                                     .tooltip(folder_path.display().to_string())
@@ -211,6 +214,7 @@ pub fn render_welcome<V: 'static>(
                             d.child(
                                 Button::new("welcome-restore-session")
                                     .outline()
+                                    .cursor_pointer()
                                     .icon(LucideIcon::FileClock)
                                     .label(format!(
                                         "{} ({})",
@@ -280,6 +284,7 @@ pub fn render_welcome<V: 'static>(
                                                 Button::new("welcome-clear-recent")
                                                     .xsmall()
                                                     .ghost()
+                                                    .cursor_pointer()
                                                     .icon(LucideIcon::Trash)
                                                     .label(s.clear_recent)
                                                     .on_click(cx.listener(

@@ -106,6 +106,7 @@ impl GmtextApp {
                     .child(
                         Button::new("tb-sidebar")
                             .xsmall()
+                            .cursor_pointer()
                             .with_variant(if self.config.sidebar_open {
                                 ButtonVariant::Secondary
                             } else {
@@ -124,6 +125,7 @@ impl GmtextApp {
                             Button::new("tb-open-file")
                                 .xsmall()
                                 .ghost()
+                                .cursor_pointer()
                                 .icon(LucideIcon::FilePlus)
                                 .tooltip(format!("{} ({MOD_KEY}+O)", s.open_file))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -134,6 +136,7 @@ impl GmtextApp {
                             Button::new("tb-open-folder")
                                 .xsmall()
                                 .ghost()
+                                .cursor_pointer()
                                 .icon(LucideIcon::FolderOpen)
                                 .tooltip(format!("{} ({MOD_KEY}+Shift+O)", s.open_folder))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -278,6 +281,7 @@ impl GmtextApp {
                                             Button::new(("close-tab", ix))
                                                 .xsmall()
                                                 .ghost()
+                                                .cursor_pointer()
                                                 .icon(LucideIcon::Close)
                                                 .on_click(move |_, _, cx| {
                                                     cx.stop_propagation();
@@ -293,6 +297,7 @@ impl GmtextApp {
                                 Button::new("tabbar-new-open")
                                     .xsmall()
                                     .ghost()
+                                    .cursor_pointer()
                                     .icon(LucideIcon::Plus)
                                     .tooltip(format!("{} ({MOD_KEY}+O)", s.open_file))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -329,6 +334,7 @@ impl GmtextApp {
                                     .child(
                                         Button::new("table-mode-source")
                                             .xsmall()
+                                            .cursor_pointer()
                                             .with_variant(if visible {
                                                 ButtonVariant::Ghost
                                             } else {
@@ -343,6 +349,7 @@ impl GmtextApp {
                                     .child(
                                         Button::new("table-mode-table")
                                             .xsmall()
+                                            .cursor_pointer()
                                             .with_variant(if visible {
                                                 ButtonVariant::Primary
                                             } else {
@@ -372,6 +379,7 @@ impl GmtextApp {
                                 .child(
                                     Button::new("json-mode-raw")
                                         .xsmall()
+                                        .cursor_pointer()
                                         .with_variant(if pretty {
                                             ButtonVariant::Ghost
                                         } else {
@@ -386,6 +394,7 @@ impl GmtextApp {
                                 .child(
                                     Button::new("json-mode-pretty")
                                         .xsmall()
+                                        .cursor_pointer()
                                         .with_variant(if pretty {
                                             ButtonVariant::Primary
                                         } else {
@@ -414,6 +423,7 @@ impl GmtextApp {
                                 .child(
                                     Button::new("svg-mode-source")
                                         .xsmall()
+                                        .cursor_pointer()
                                         .with_variant(if preview {
                                             ButtonVariant::Ghost
                                         } else {
@@ -428,6 +438,7 @@ impl GmtextApp {
                                 .child(
                                     Button::new("svg-mode-preview")
                                         .xsmall()
+                                        .cursor_pointer()
                                         .with_variant(if preview {
                                             ButtonVariant::Primary
                                         } else {
@@ -458,6 +469,7 @@ impl GmtextApp {
                                     .child(
                                         Button::new("mode-source")
                                             .xsmall()
+                                            .cursor_pointer()
                                             .with_variant(if mode == MarkdownViewMode::Source {
                                                 ButtonVariant::Primary
                                             } else {
@@ -472,6 +484,7 @@ impl GmtextApp {
                                     .child(
                                         Button::new("mode-preview")
                                             .xsmall()
+                                            .cursor_pointer()
                                             .with_variant(if mode == MarkdownViewMode::Preview {
                                                 ButtonVariant::Primary
                                             } else {
@@ -486,6 +499,7 @@ impl GmtextApp {
                                     .child(
                                         Button::new("mode-split")
                                             .xsmall()
+                                            .cursor_pointer()
                                             .with_variant(if mode == MarkdownViewMode::Split {
                                                 ButtonVariant::Primary
                                             } else {
@@ -501,6 +515,7 @@ impl GmtextApp {
                                         inner.child(
                                             Button::new("toggle-sync-scroll")
                                                 .xsmall()
+                                                .cursor_pointer()
                                                 .with_variant(if self.config.sync_scroll {
                                                     ButtonVariant::Secondary
                                                 } else {
@@ -529,6 +544,7 @@ impl GmtextApp {
                                 Button::new("tb-search")
                                     .xsmall()
                                     .ghost()
+                                    .cursor_pointer()
                                     .icon(LucideIcon::Search)
                                     .tooltip(format!("{MOD_KEY}+F"))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -541,6 +557,7 @@ impl GmtextApp {
                         .child(
                             Button::new("tb-more")
                                 .xsmall()
+                                .cursor_pointer()
                                 .with_variant(if self.header_menu_open {
                                     ButtonVariant::Secondary
                                 } else {
@@ -560,6 +577,7 @@ impl GmtextApp {
                     .child(
                         Button::new("tb-settings")
                             .xsmall()
+                            .cursor_pointer()
                             .with_variant(if self.settings_modal.read(cx).is_visible() {
                                 ButtonVariant::Secondary
                             } else {

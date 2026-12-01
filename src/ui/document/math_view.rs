@@ -68,6 +68,7 @@ pub fn render_math_block(
                     ))
                     .ghost()
                     .xsmall()
+                    .cursor_pointer()
                     .icon(if props.copied {
                         IconName::Check
                     } else {

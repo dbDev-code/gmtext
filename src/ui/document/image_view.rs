@@ -357,6 +357,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-zoom-out")
                                             .xsmall()
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(LucideIcon::ZoomOut)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.zoom_around_center(this.zoom / 1.2);
@@ -367,6 +368,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-zoom-100")
                                             .xsmall()
                                             .outline()
+                                            .cursor_pointer()
                                             .label(zoom_pct)
                                             .tooltip(s.image_view_actual)
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -378,6 +380,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-zoom-in")
                                             .xsmall()
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(LucideIcon::ZoomIn)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.zoom_around_center(this.zoom * 1.2);
@@ -388,6 +391,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-fit")
                                             .xsmall()
                                             .outline()
+                                            .cursor_pointer()
                                             .icon(LucideIcon::Maximize2)
                                             .label(s.image_view_fit)
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -399,6 +403,7 @@ impl Render for ImagePreviewView {
                                         Button::new("img-view-open-ext")
                                             .xsmall()
                                             .outline()
+                                            .cursor_pointer()
                                             .icon(LucideIcon::ExternalLink)
                                             .label(s.lightbox_open_external)
                                             .on_click(move |_, _, _| {
@@ -494,6 +499,7 @@ impl ImagePreviewView {
                             Button::new("image-open-as-text")
                                 .small()
                                 .outline()
+                                .cursor_pointer()
                                 .label(action_label)
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(ImageViewEvent::OpenAsText);

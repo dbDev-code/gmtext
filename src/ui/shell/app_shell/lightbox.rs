@@ -86,6 +86,7 @@ impl GmtextApp {
                         Button::new("lightbox-open-ext")
                             .xsmall()
                             .outline()
+                            .cursor_pointer()
                             .icon(LucideIcon::ExternalLink)
                             .label(s.lightbox_open_external)
                             .on_click(move |_, _, _| {
@@ -96,6 +97,7 @@ impl GmtextApp {
                         Button::new("lightbox-close-btn")
                             .xsmall()
                             .primary()
+                            .cursor_pointer()
                             .icon(LucideIcon::Close)
                             .label(s.lightbox_close)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -269,6 +271,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-zoom-out")
                             .xsmall()
                             .ghost()
+                            .cursor_pointer()
                             .icon(LucideIcon::ZoomOut)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(ref mut state) = this.mermaid_lightbox {
@@ -284,6 +287,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-zoom-reset")
                             .xsmall()
                             .outline()
+                            .cursor_pointer()
                             .label(zoom_pct)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(ref mut state) = this.mermaid_lightbox {
@@ -296,6 +300,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-zoom-in")
                             .xsmall()
                             .ghost()
+                            .cursor_pointer()
                             .icon(LucideIcon::ZoomIn)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(ref mut state) = this.mermaid_lightbox {
@@ -311,6 +316,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-fit")
                             .xsmall()
                             .outline()
+                            .cursor_pointer()
                             .icon(LucideIcon::Maximize2)
                             .label(s.mermaid_lightbox_fit)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -329,6 +335,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-copy")
                             .xsmall()
                             .outline()
+                            .cursor_pointer()
                             .icon(LucideIcon::Copy)
                             .label(s.copy_code)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -346,6 +353,7 @@ impl GmtextApp {
                         Button::new("mermaid-lb-close")
                             .xsmall()
                             .primary()
+                            .cursor_pointer()
                             .icon(LucideIcon::Close)
                             .label(s.lightbox_close)
                             .on_click(cx.listener(|this, _, _, cx| {

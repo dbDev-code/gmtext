@@ -169,6 +169,7 @@ impl Render for GotoLineModal {
                                 Button::new("goto-close")
                                     .xsmall()
                                     .ghost()
+                                    .cursor_pointer()
                                     .icon(LucideIcon::Close)
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                             ),

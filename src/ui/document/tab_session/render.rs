@@ -82,6 +82,7 @@ impl Render for TabSession {
                                 Button::new("binary-open-anyway")
                                     .small()
                                     .outline()
+                                    .cursor_pointer()
                                     .label(s.binary_open_anyway)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.force_open_binary = true;
@@ -146,6 +147,7 @@ impl Render for TabSession {
                             Button::new("force-md-preview")
                                 .xsmall()
                                 .primary()
+                                .cursor_pointer()
                                 .icon(LucideIcon::Eye)
                                 .label(s.huge_md_force_render)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -207,6 +209,7 @@ impl Render for TabSession {
                             Button::new("dismiss-json-error")
                                 .xsmall()
                                 .ghost()
+                                .cursor_pointer()
                                 .icon(LucideIcon::Close)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dismiss_json_error(cx);
