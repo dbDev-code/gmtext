@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -370,6 +371,11 @@ impl ConfigStore {
                     AppConfig::default()
                 }
             },
+            // First run: follow the OS language; a written config keeps the user's choice.
+            Err(err) if err.kind() == ErrorKind::NotFound => AppConfig {
+                locale: Locale::system_or_default(),
+                ..AppConfig::default()
+            },
             Err(_) => AppConfig::default(),
         }
     }
@@ -422,7 +428,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = ConfigStore::with_path(dir.path().join("nested").join("config.json"));
 
-        assert_eq!(store.load(), AppConfig::default());
+        assert_eq!(
+            store.load(),
+            AppConfig {
+                locale: Locale::system_or_default(),
+                ..AppConfig::default()
+            }
+        );
 
         let mut cfg = AppConfig {
             locale: Locale::Ja,

@@ -61,6 +61,26 @@ impl Locale {
             Locale::Ja => Locale::ZhCn,
         }
     }
+
+    /// Maps a BCP-47 or POSIX language tag to a supported locale.
+    ///
+    /// Only the primary subtag matters, so `zh-TW`, `zh_Hant` and
+    /// `en_US.UTF-8` all resolve. Returns `None` for unsupported languages.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag.split(['-', '_']).next()?.to_ascii_lowercase().as_str() {
+            "zh" => Some(Locale::ZhCn),
+            "en" => Some(Locale::En),
+            "ja" => Some(Locale::Ja),
+            _ => None,
+        }
+    }
+
+    /// Returns the OS UI locale when supported, falling back to English.
+    pub fn system_or_default() -> Self {
+        sys_locale::get_locale()
+            .and_then(|tag| Self::from_tag(&tag))
+            .unwrap_or(Locale::En)
+    }
 }
 
 /// Complete, strongly typed UI string bundle.
@@ -1450,5 +1470,15 @@ mod tests {
             let back: Locale = serde_json::from_str(&json).unwrap();
             assert_eq!(back, locale);
         }
+    }
+
+    #[test]
+    fn locale_from_tag_maps_primary_subtag() {
+        assert_eq!(Locale::from_tag("zh-CN"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_tag("zh_TW"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_tag("en_US.UTF-8"), Some(Locale::En));
+        assert_eq!(Locale::from_tag("ja-JP"), Some(Locale::Ja));
+        assert_eq!(Locale::from_tag("de-DE"), None);
+        assert_eq!(Locale::from_tag(""), None);
     }
 }
