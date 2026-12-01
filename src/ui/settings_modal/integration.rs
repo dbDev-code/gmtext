@@ -244,6 +244,7 @@ pub(super) fn render(
                 Button::new("assoc-update-path")
                     .small()
                     .outline()
+                    .cursor_pointer()
                     .icon(LucideIcon::RefreshCw)
                     .label(s.assoc_update_path)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -257,6 +258,7 @@ pub(super) fn render(
                 Button::new("assoc-unregister")
                     .small()
                     .outline()
+                    .cursor_pointer()
                     .icon(LucideIcon::Trash)
                     .label(s.assoc_unregister)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -269,6 +271,7 @@ pub(super) fn render(
             Button::new("assoc-refresh")
                 .small()
                 .ghost()
+                .cursor_pointer()
                 .icon(LucideIcon::RefreshCw)
                 .tooltip(s.assoc_refresh)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -290,6 +293,7 @@ pub(super) fn render(
                 .into_any_element(),
             card_switch_row(
                 "assoc-context-menu",
+                Some(LucideIcon::FolderOpen),
                 s.settings_context_menu,
                 s.settings_context_menu_desc,
                 status.context_menu_enabled,
@@ -368,6 +372,7 @@ fn render_assoc_row(
         } else {
             Button::new(("assoc-set-default", ix))
                 .small()
+                .cursor_pointer()
                 .label(s.assoc_set_default)
                 .tooltip(s.assoc_open_default_apps)
                 .on_click(cx.listener(|this, _, _, cx| {

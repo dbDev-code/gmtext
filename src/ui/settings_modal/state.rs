@@ -7,10 +7,245 @@
 use std::path::PathBuf;
 
 use gpui::SharedString;
+use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::config::AppConfig;
 use crate::file_assoc::IntegrationStatus;
-use crate::i18n::strings;
+use crate::i18n::{Strings, strings};
+
+use super::SettingsSection;
+
+#[derive(Debug, Clone)]
+pub(super) struct SettingSearchHit {
+    pub section: SettingsSection,
+    pub section_label: &'static str,
+    pub icon: LucideIcon,
+    pub title: &'static str,
+    pub desc: &'static str,
+}
+
+/// Filter every configurable option across all six settings sections by query tokens.
+pub(super) fn search_settings(query: &str, s: &Strings) -> Vec<SettingSearchHit> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    let mut entries: Vec<(
+        SettingsSection,
+        &'static str,
+        LucideIcon,
+        &'static str,
+        &'static str,
+        &'static str,
+    )> = vec![
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::Globe,
+            s.settings_language,
+            s.settings_language_desc,
+            "language locale i18n chinese english japanese 语言 界面",
+        ),
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::FileClock,
+            s.settings_restore_session,
+            s.settings_restore_session_desc,
+            "session restore tabs startup 会话 恢复 标签页",
+        ),
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::PanelLeft,
+            s.settings_sidebar_open,
+            s.settings_sidebar_open_desc,
+            "sidebar open startup panel 侧栏 折叠 展开",
+        ),
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::SlidersHorizontal,
+            s.settings_sidebar_width,
+            s.settings_sidebar_width_desc,
+            "sidebar width size 侧栏 宽度",
+        ),
+        #[cfg(target_os = "windows")]
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::SlidersHorizontal,
+            s.settings_close_to_tray,
+            s.settings_close_to_tray_desc,
+            "tray minimize close windows 托盘 最小化",
+        ),
+        #[cfg(target_os = "windows")]
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::FolderOpen,
+            s.settings_file_assoc,
+            s.settings_file_assoc_desc,
+            "default file opener association context menu explorer 关联 默认 右键",
+        ),
+        (
+            SettingsSection::Appearance,
+            s.settings_sec_appearance,
+            LucideIcon::Sun,
+            s.settings_theme_mode,
+            s.settings_theme_mode_desc,
+            "theme dark light system mode 主题 深色 浅色 外观",
+        ),
+        (
+            SettingsSection::Appearance,
+            s.settings_sec_appearance,
+            LucideIcon::Palette,
+            s.settings_color_scheme,
+            s.settings_color_scheme_desc,
+            "palette color scheme charcoal midnight paper 配色 护眼",
+        ),
+        (
+            SettingsSection::Appearance,
+            s.settings_sec_appearance,
+            LucideIcon::Type,
+            s.settings_ui_font,
+            s.settings_ui_font_desc,
+            "interface ui font family 字体 界面",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::Type,
+            s.settings_font_size,
+            s.settings_font_size_desc,
+            "font size zoom px 字号 字体 大小",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::SlidersHorizontal,
+            s.settings_line_height,
+            s.settings_line_height_desc,
+            "line height spacing ratio 行距 行高",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::Code,
+            s.settings_mono_font,
+            s.settings_mono_font_desc,
+            "monospace code font family consolas jetbrains cascadia 等宽 源码 字体",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::TextWrap,
+            s.settings_word_wrap,
+            s.settings_word_wrap_desc,
+            "word wrap soft wrap 换行 自动换行",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::ListOrdered,
+            s.settings_line_numbers,
+            s.settings_line_numbers_desc,
+            "line numbers gutter 行号",
+        ),
+        (
+            SettingsSection::Markdown,
+            s.settings_sec_markdown,
+            LucideIcon::BookOpen,
+            s.settings_default_md_mode,
+            s.settings_default_md_mode_desc,
+            "markdown default view source preview split 源码 预览 分栏",
+        ),
+        (
+            SettingsSection::Markdown,
+            s.settings_sec_markdown,
+            LucideIcon::FileImage,
+            s.settings_load_remote_images,
+            s.settings_load_remote_images_desc,
+            "remote images http https network svg 远程 图片",
+        ),
+        (
+            SettingsSection::Markdown,
+            s.settings_sec_markdown,
+            LucideIcon::RefreshCw,
+            s.settings_sync_scroll,
+            s.settings_sync_scroll_desc,
+            "sync scroll split 同步滚动",
+        ),
+        (
+            SettingsSection::Markdown,
+            s.settings_sec_markdown,
+            LucideIcon::Maximize2,
+            s.settings_md_width,
+            s.settings_md_width_desc,
+            "markdown column max width 阅读 宽度",
+        ),
+        (
+            SettingsSection::Markdown,
+            s.settings_sec_markdown,
+            LucideIcon::Database,
+            s.settings_md_threshold,
+            s.settings_md_threshold_desc,
+            "huge markdown threshold mb 超大 阈值",
+        ),
+        (
+            SettingsSection::ShortcutsData,
+            s.settings_sec_data,
+            LucideIcon::Keyboard,
+            s.shortcuts_title,
+            s.settings_sec_data_desc,
+            "shortcuts keybindings bookmark 快捷键 书签",
+        ),
+        (
+            SettingsSection::ShortcutsData,
+            s.settings_sec_data,
+            LucideIcon::FolderOpen,
+            s.settings_config_path,
+            s.settings_grp_config_data,
+            "config json recent reset clear 配置 路径 清空 重置 默认",
+        ),
+        (
+            SettingsSection::About,
+            s.settings_sec_about,
+            LucideIcon::Info,
+            s.about_support_title,
+            s.about_support_desc,
+            "about version github license diagnostics 关于 版本 开源",
+        ),
+    ];
+
+    entries
+        .drain(..)
+        .filter_map(|(section, section_label, icon, title, desc, kw)| {
+            let haystack = format!(
+                "{} {} {} {}",
+                section_label.to_ascii_lowercase(),
+                title.to_ascii_lowercase(),
+                desc.to_ascii_lowercase(),
+                kw
+            );
+            tokens
+                .iter()
+                .all(|tok| haystack.contains(tok))
+                .then_some(SettingSearchHit {
+                    section,
+                    section_label,
+                    icon,
+                    title,
+                    desc,
+                })
+        })
+        .collect()
+}
 
 /// Form state for the settings modal.
 ///
@@ -161,5 +396,23 @@ mod tests {
             state.feedback.as_deref(),
             Some(strings(Locale::ZhCn).settings_reset_done)
         );
+    }
+
+    #[test]
+    fn search_settings_matches_bilingual_queries() {
+        let zh = strings(Locale::ZhCn);
+        let hits = search_settings("字体", zh);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().any(|h| h.section == SettingsSection::Reading));
+
+        let en_hits = search_settings("theme", strings(Locale::En));
+        assert!(
+            en_hits
+                .iter()
+                .any(|h| h.section == SettingsSection::Appearance)
+        );
+
+        assert!(search_settings("nonexistent_xyz_token", zh).is_empty());
+        assert!(search_settings("   ", zh).is_empty());
     }
 }

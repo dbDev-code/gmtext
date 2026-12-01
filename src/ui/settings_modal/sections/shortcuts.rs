@@ -1,10 +1,11 @@
-//! Shortcuts and data section: shortcut grid, config path, recent files, reset.
+//! Shortcuts and data section: keycap grid, config path, recent files count, reset.
 
 use gpui::{
     AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
+use gpui_component::Disableable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
@@ -13,7 +14,20 @@ use crate::i18n::{Strings, strings};
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
-use super::super::widgets::settings_card;
+use super::super::widgets::{render_keycaps, settings_card};
+
+#[cfg(target_os = "macos")]
+macro_rules! k {
+    ($suffix:literal) => {
+        concat!("Cmd+", $suffix)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! k {
+    ($suffix:literal) => {
+        concat!("Ctrl+", $suffix)
+    };
+}
 
 pub(super) fn render(
     state: &SettingsState,
@@ -22,19 +36,27 @@ pub(super) fn render(
 ) -> AnyElement {
     let colors = cx.theme().colors;
     let shortcuts = [
-        ("Ctrl+O", s.shortcut_open_file),
-        ("Ctrl+Shift+O", s.open_folder),
-        ("Ctrl+P", s.shortcut_quick_open),
-        ("Ctrl+Shift+P", s.shortcut_command_palette),
-        ("Ctrl+F / F3", s.shortcut_search),
-        ("Ctrl+G", s.shortcut_goto_line),
-        ("Ctrl+1 / 2 / 3", s.shortcut_modes),
+        (k!("O"), s.shortcut_open_file),
+        (k!("Shift+O"), s.open_folder),
+        (k!("P"), s.shortcut_quick_open),
+        (k!("Shift+P"), s.shortcut_command_palette),
+        (k!("F / F3"), s.shortcut_search),
+        (k!("G"), s.shortcut_goto_line),
+        (
+            k!("F2"),
+            s.ctx_toggle_bookmark
+                .split(" (")
+                .next()
+                .unwrap_or(s.ctx_toggle_bookmark),
+        ),
+        ("F2 / Shift+F2", s.shortcut_bookmark),
+        (k!("1 / 2 / 3"), s.shortcut_modes),
         ("Alt+Z", s.shortcut_wrap),
-        ("Ctrl+B", s.shortcut_sidebar),
-        ("Ctrl+=", s.zoom_in),
-        ("Ctrl+-", s.zoom_out),
-        ("Ctrl+0", s.zoom_reset),
-        ("Ctrl+,", s.shortcut_settings),
+        (k!("B"), s.shortcut_sidebar),
+        (k!("="), s.zoom_in),
+        (k!("-"), s.zoom_out),
+        (k!("0"), s.zoom_reset),
+        (k!(","), s.shortcut_settings),
         ("F5", s.reload_file),
     ];
     let mid = shortcuts.len().div_ceil(2);
@@ -66,20 +88,7 @@ pub(super) fn render(
                             .text_color(colors.muted_foreground)
                             .child(desc),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(colors.muted.opacity(0.75))
-                            .border_1()
-                            .border_color(colors.border.opacity(0.75))
-                            .font_family(mono_font.clone())
-                            .text_size(px(10.5))
-                            .text_color(colors.foreground)
-                            .child(keys),
-                    )
+                    .child(render_keycaps(keys, mono_font.clone(), &colors))
             }))
     };
 
@@ -107,10 +116,21 @@ pub(super) fn render(
         .gap_2()
         .child(
             div()
-                .text_size(px(13.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(colors.foreground)
-                .child(s.settings_config_path),
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(colors.muted_foreground)
+                        .child(gpui_component::Icon::new(LucideIcon::FolderOpen).xsmall()),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(colors.foreground)
+                        .child(s.settings_config_path),
+                ),
         )
         .child(
             div()
@@ -137,6 +157,7 @@ pub(super) fn render(
                     Button::new("set-copy-cfg-path")
                         .small()
                         .outline()
+                        .cursor_pointer()
                         .icon(LucideIcon::Copy)
                         .tooltip(s.settings_copy_path)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -150,6 +171,7 @@ pub(super) fn render(
                     Button::new("set-open-cfg-dir")
                         .small()
                         .outline()
+                        .cursor_pointer()
                         .icon(LucideIcon::FolderOpen)
                         .tooltip(s.settings_open_config_dir)
                         .on_click(cx.listener(|this, _, _, _| {
@@ -161,6 +183,8 @@ pub(super) fn render(
         )
         .into_any_element();
 
+    let recent_count = state.config.recent_files.len();
+    let clear_label = format!("{} ({recent_count})", s.clear_recent);
     let data_actions_row = div()
         .px_4()
         .py_3()
@@ -172,14 +196,17 @@ pub(super) fn render(
             Button::new("set-clear-recent")
                 .small()
                 .outline()
+                .disabled(recent_count == 0)
+                .when(recent_count > 0, |b| b.cursor_pointer())
                 .icon(LucideIcon::Trash)
-                .label(s.clear_recent)
+                .label(clear_label)
                 .on_click(cx.listener(|this, _, _, cx| this.clear_recent(cx))),
         )
         .child(
             Button::new("set-reset-defaults")
                 .small()
                 .danger()
+                .cursor_pointer()
                 .icon(LucideIcon::RotateCcw)
                 .label(if state.confirm_reset {
                     s.settings_confirm_reset

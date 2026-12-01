@@ -1,7 +1,8 @@
-//! Markdown section: preview behavior, reading width, and large-document threshold.
+//! Markdown section: preview behavior, reading column width visualizer, and threshold.
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px, relative};
 use gpui_component::ActiveTheme as _;
+use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::config::DefaultMdMode;
 use crate::i18n::Strings;
@@ -9,7 +10,8 @@ use crate::i18n::Strings;
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
 use super::super::widgets::{
-    card_inline_row, card_switch_row, segment_item, segmented_track, settings_card,
+    card_inline_row, card_stacked_row, card_switch_row, segment_item, segmented_track,
+    settings_card,
 };
 
 pub(super) fn render(
@@ -21,9 +23,9 @@ pub(super) fn render(
     let is_dark = cx.theme().is_dark();
 
     let modes = [
-        (DefaultMdMode::Source, s.mode_source),
-        (DefaultMdMode::Preview, s.mode_preview),
-        (DefaultMdMode::Split, s.mode_split),
+        (DefaultMdMode::Source, s.mode_source, LucideIcon::Code),
+        (DefaultMdMode::Preview, s.mode_preview, LucideIcon::Eye),
+        (DefaultMdMode::Split, s.mode_split, LucideIcon::Columns2),
     ];
     let thresholds = [5u64, 10, 20, 50];
     let widths = [
@@ -35,12 +37,12 @@ pub(super) fn render(
 
     let mode_control = segmented_track(
         &colors,
-        modes.into_iter().enumerate().map(|(ix, (m, lbl))| {
+        modes.into_iter().enumerate().map(|(ix, (m, lbl, ic))| {
             let active = state.config.default_md_mode == m;
             segment_item(
                 ("seg-md-mode", ix),
                 lbl,
-                None,
+                Some(ic),
                 active,
                 is_dark,
                 &colors,
@@ -69,6 +71,45 @@ pub(super) fn render(
         }),
     );
 
+    let column_ratio = match state.config.md_max_width {
+        0 => 1.0,
+        w => (w as f32 / 1200.0).clamp(0.45, 0.96),
+    };
+    let width_visualizer = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_start()
+                .child(width_control),
+        )
+        .child(
+            div()
+                .h(px(20.0))
+                .w_full()
+                .rounded_md()
+                .bg(colors.muted.opacity(0.45))
+                .border_1()
+                .border_color(colors.border.opacity(0.55))
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(relative(column_ratio))
+                        .h(px(10.0))
+                        .rounded_sm()
+                        .bg(colors.primary.opacity(0.24))
+                        .border_1()
+                        .border_color(colors.primary.opacity(0.55)),
+                ),
+        );
+
     let threshold_control = segmented_track(
         &colors,
         thresholds.into_iter().enumerate().map(|(ix, mb)| {
@@ -96,6 +137,7 @@ pub(super) fn render(
             &colors,
             vec![
                 card_inline_row(
+                    Some(LucideIcon::BookOpen),
                     s.settings_default_md_mode,
                     s.settings_default_md_mode_desc,
                     &colors,
@@ -103,6 +145,7 @@ pub(super) fn render(
                 ),
                 card_switch_row(
                     "set-remote-images",
+                    Some(LucideIcon::FileImage),
                     s.settings_load_remote_images,
                     s.settings_load_remote_images_desc,
                     state.config.load_remote_images,
@@ -113,6 +156,7 @@ pub(super) fn render(
                 ),
                 card_switch_row(
                     "set-sync-scroll",
+                    Some(LucideIcon::RefreshCw),
                     s.settings_sync_scroll,
                     s.settings_sync_scroll_desc,
                     state.config.sync_scroll,
@@ -127,13 +171,15 @@ pub(super) fn render(
             Some(s.settings_grp_layout_perf),
             &colors,
             vec![
-                card_inline_row(
+                card_stacked_row(
+                    Some(LucideIcon::Maximize2),
                     s.settings_md_width,
                     s.settings_md_width_desc,
                     &colors,
-                    width_control,
+                    width_visualizer,
                 ),
                 card_inline_row(
+                    Some(LucideIcon::Database),
                     s.settings_md_threshold,
                     s.settings_md_threshold_desc,
                     &colors,

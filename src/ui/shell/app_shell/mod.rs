@@ -132,8 +132,14 @@ impl GmtextApp {
         let s_init = strings(locale);
         let sidebar = cx.new(|cx| Sidebar::new(locale, initial_folder.clone(), window, cx));
         let goto_modal = cx.new(|cx| GotoLineModal::new(locale, window, cx));
-        let settings_modal =
-            cx.new(|cx| SettingsModal::new(config.clone(), config_store.path().to_path_buf(), cx));
+        let settings_modal = cx.new(|cx| {
+            SettingsModal::new(
+                config.clone(),
+                config_store.path().to_path_buf(),
+                window,
+                cx,
+            )
+        });
         let command_palette = cx.new(|cx| {
             let mut p = CommandPaletteModal::new(locale, window, cx);
             p.set_root_folder(initial_folder.clone(), cx);

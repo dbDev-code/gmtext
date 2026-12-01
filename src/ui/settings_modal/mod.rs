@@ -16,12 +16,15 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, IntoElement, Render, SharedString, Window, div};
+use gpui::{
+    AppContext as _, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
+};
+use gpui_component::input::{InputEvent, InputState};
 
 use crate::config::AppConfig;
 use crate::i18n::strings;
 
-use state::SettingsState;
+use state::{SettingSearchHit, SettingsState, search_settings};
 
 pub(super) mod integration;
 mod sections;
@@ -56,14 +59,26 @@ impl gpui::EventEmitter<SettingsEvent> for SettingsModal {}
 pub struct SettingsModal {
     visible: bool,
     section: SettingsSection,
+    search_input: Entity<InputState>,
+    _sub_search: Subscription,
     pub(super) state: SettingsState,
 }
 
 impl SettingsModal {
-    pub fn new(config: AppConfig, config_path: PathBuf, _cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config: AppConfig,
+        config_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = strings(config.locale).settings_search_placeholder;
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub_search = cx.subscribe_in(&search_input, window, Self::on_search_event);
         Self {
             visible: false,
             section: SettingsSection::General,
+            search_input,
+            _sub_search: sub_search,
             state: SettingsState::new(config, config_path),
         }
     }
@@ -72,9 +87,14 @@ impl SettingsModal {
         self.visible
     }
 
-    pub fn open(&mut self, config: AppConfig, cx: &mut Context<Self>) {
+    pub fn open(&mut self, config: AppConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = strings(config.locale).settings_search_placeholder;
         self.state.replace_config(config);
         self.state.clear_transients();
+        self.search_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+            inp.set_value("", window, cx);
+        });
         integration::load_status(&mut self.state);
         self.visible = true;
         cx.notify();
@@ -89,8 +109,49 @@ impl SettingsModal {
         }
     }
 
-    pub fn sync_config(&mut self, config: AppConfig, cx: &mut Context<Self>) {
+    pub fn sync_config(&mut self, config: AppConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = strings(config.locale).settings_search_placeholder;
         self.state.replace_config(config);
+        self.search_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn on_search_event(
+        &mut self,
+        _state: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn search_query(&self, cx: &gpui::App) -> String {
+        self.search_input.read(cx).value().to_string()
+    }
+
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_search_hit(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = section;
+        self.state.clear_transients();
+        self.search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
         cx.notify();
     }
 
@@ -99,12 +160,6 @@ impl SettingsModal {
         if integration::reload_status_if_changed(&mut self.state) {
             cx.notify();
         }
-    }
-
-    pub(super) fn activate_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
-        self.section = section;
-        self.state.clear_transients();
-        cx.notify();
     }
 
     pub(super) fn commit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut AppConfig)) {
@@ -145,7 +200,22 @@ impl Render for SettingsModal {
         let s = strings(self.state.config.locale);
         let section = self.section;
         let feedback = self.state.feedback.clone();
+        let query = self.search_query(cx);
+        let hits: Option<Vec<SettingSearchHit>> = if query.trim().is_empty() {
+            None
+        } else {
+            Some(search_settings(&query, s))
+        };
         let content = sections::render(section, &self.state, s, cx);
-        shell::render(section, feedback, s, content, cx)
+        shell::render(
+            section,
+            feedback,
+            &self.search_input,
+            !query.trim().is_empty(),
+            hits,
+            s,
+            content,
+            cx,
+        )
     }
 }

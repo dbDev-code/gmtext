@@ -1,4 +1,4 @@
-//! Reading section: live type specimen, typography, wrap, and line numbers.
+//! Reading section: syntax-colored live type specimen, typography presets, wrap, and line numbers.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString,
@@ -42,16 +42,65 @@ pub(super) fn render(
     let preview_fs = state.config.font_size;
     let preview_lh = px((preview_fs * state.config.line_height).round().max(18.0));
 
-    let sample_lines = [
-        ("1", "fn open_mmap(path: &Path) -> Result<Document> {"),
-        ("2", "    // 秒开 GB 级大文件 · Zero-copy UTF-8 & CJK"),
-        ("3", "    Document::open_fast(path)"),
-    ];
+    let kw_color: gpui::Hsla = if is_dark {
+        gpui::rgb(0xc678dd).into()
+    } else {
+        gpui::rgb(0x9333ea).into()
+    };
+    let fn_color: gpui::Hsla = colors.primary;
+    let ty_color: gpui::Hsla = if is_dark {
+        gpui::rgb(0xe5c07b).into()
+    } else {
+        gpui::rgb(0xb45309).into()
+    };
+    let comment_color: gpui::Hsla = if is_dark {
+        gpui::rgb(0x7ec699).into()
+    } else {
+        gpui::rgb(0x15803d).into()
+    };
+
+    let code_row = |num: &'static str, active: bool, tokens: Vec<(gpui::Hsla, &'static str)>| {
+        div()
+            .px_3p5()
+            .when(active, |d| {
+                d.bg(colors.primary.opacity(if is_dark { 0.1 } else { 0.06 }))
+            })
+            .flex()
+            .items_center()
+            .gap_3()
+            .when(state.config.show_line_numbers, |d| {
+                d.child(
+                    div()
+                        .w(px(22.0))
+                        .text_right()
+                        .text_size(px((preview_fs * 0.85).max(10.5)))
+                        .text_color(if active {
+                            colors.primary
+                        } else {
+                            colors.muted_foreground.opacity(0.65)
+                        })
+                        .child(num),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .flex()
+                    .items_center()
+                    .children(
+                        tokens
+                            .into_iter()
+                            .map(|(c, txt)| div().text_color(c).child(txt)),
+                    ),
+            )
+    };
 
     let specimen_card = div()
         .rounded(px(12.0))
         .border_1()
-        .border_color(colors.border.opacity(0.8))
+        .border_color(colors.border.opacity(0.75))
         .bg(colors.popover)
         .overflow_hidden()
         .flex()
@@ -60,20 +109,41 @@ pub(super) fn render(
             div()
                 .px_3p5()
                 .py_2()
-                .rounded_tl(px(11.0))
-                .rounded_tr(px(11.0))
                 .border_b_1()
                 .border_color(colors.border.opacity(0.45))
                 .bg(colors.muted.opacity(0.35))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(colors.muted_foreground)
-                        .child(s.settings_live_preview),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.muted_foreground)
+                                .child(s.settings_live_preview),
+                        )
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(colors.background)
+                                .border_1()
+                                .border_color(colors.border.opacity(0.6))
+                                .text_size(px(10.0))
+                                .text_color(colors.muted_foreground)
+                                .child(if state.config.word_wrap {
+                                    s.status_wrap_on
+                                } else {
+                                    s.status_wrap_off
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -94,46 +164,93 @@ pub(super) fn render(
         )
         .child(
             div()
-                .px_3p5()
                 .py_2p5()
-                .rounded_bl(px(11.0))
-                .rounded_br(px(11.0))
                 .bg(colors.background)
                 .font_family(preview_font)
                 .text_size(px(preview_fs))
                 .line_height(preview_lh)
                 .flex()
                 .flex_col()
-                .children(sample_lines.into_iter().map(|(num, code)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .when(state.config.show_line_numbers, |d| {
-                            d.child(
-                                div()
-                                    .w(px(22.0))
-                                    .text_right()
-                                    .text_size(px((preview_fs * 0.85).max(10.5)))
-                                    .text_color(colors.muted_foreground.opacity(0.65))
-                                    .child(num),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(colors.foreground)
-                                .child(code),
-                        )
-                })),
+                .child(code_row(
+                    "1",
+                    false,
+                    vec![
+                        (kw_color, "fn "),
+                        (fn_color, "open_mmap"),
+                        (colors.foreground, "(path: &"),
+                        (ty_color, "Path"),
+                        (colors.foreground, ") -> "),
+                        (ty_color, "Result"),
+                        (colors.foreground, "<"),
+                        (ty_color, "Document"),
+                        (colors.foreground, "> {"),
+                    ],
+                ))
+                .child(code_row(
+                    "2",
+                    true,
+                    vec![(
+                        comment_color,
+                        "    // Open multi-GB files read-only · Zero-copy UTF-8 & CJK",
+                    )],
+                ))
+                .child(code_row(
+                    "3",
+                    false,
+                    vec![
+                        (colors.foreground, "    "),
+                        (ty_color, "Document"),
+                        (colors.foreground, "::"),
+                        (fn_color, "open_fast"),
+                        (colors.foreground, "(path)"),
+                    ],
+                )),
         );
 
-    let font_size_stepper = div()
+    let size_presets = [12.0f32, 14.0, 16.0, 18.0, 20.0];
+    let font_size_controls = div()
         .flex()
         .items_center()
-        .gap_1p5()
+        .gap_2()
+        .child(div().flex().items_center().gap_1().children(
+            size_presets.into_iter().enumerate().map(|(ix, sz)| {
+                let active = (state.config.font_size - sz).abs() < 0.25;
+                div()
+                    .id(("preset-fs", ix))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if active {
+                        colors.primary
+                    } else {
+                        colors.border.opacity(0.65)
+                    })
+                    .bg(if active {
+                        colors.primary.opacity(0.12)
+                    } else {
+                        colors.muted.opacity(0.35)
+                    })
+                    .when(!active, |d| d.hover(|st| st.bg(colors.list_hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit(cx, |cfg| cfg.font_size = sz);
+                    }))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_size(px(11.0))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        colors.primary
+                    } else {
+                        colors.muted_foreground
+                    })
+                    .child(format!("{}", sz as i32))
+            }),
+        ))
         .when(
             (state.config.font_size - DEFAULT_FONT_SIZE).abs() > 0.1,
             |d| {
@@ -141,6 +258,7 @@ pub(super) fn render(
                     Button::new("set-fs-reset")
                         .xsmall()
                         .ghost()
+                        .cursor_pointer()
                         .icon(LucideIcon::RotateCcw)
                         .tooltip(s.zoom_reset)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -163,6 +281,7 @@ pub(super) fn render(
                     Button::new("set-fs-dec")
                         .xsmall()
                         .ghost()
+                        .cursor_pointer()
                         .icon(LucideIcon::Minus)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.commit(cx, |cfg| {
@@ -172,9 +291,9 @@ pub(super) fn render(
                 )
                 .child(
                     div()
-                        .min_w(px(52.0))
+                        .min_w(px(48.0))
                         .text_center()
-                        .text_size(px(12.5))
+                        .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(colors.foreground)
@@ -184,6 +303,7 @@ pub(super) fn render(
                     Button::new("set-fs-inc")
                         .xsmall()
                         .ghost()
+                        .cursor_pointer()
                         .icon(LucideIcon::Plus)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.commit(cx, |cfg| {
@@ -249,6 +369,7 @@ pub(super) fn render(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.commit(cx, |cfg| cfg.mono_font_family = val_owned.clone());
                     }))
+                    .when_some(val, |d, fam| d.font_family(fam))
                     .text_size(px(12.0))
                     .font_weight(if active {
                         gpui::FontWeight::SEMIBOLD
@@ -273,18 +394,21 @@ pub(super) fn render(
             &colors,
             vec![
                 card_inline_row(
+                    Some(LucideIcon::Type),
                     s.settings_font_size,
                     s.settings_font_size_desc,
                     &colors,
-                    font_size_stepper,
+                    font_size_controls,
                 ),
                 card_inline_row(
+                    Some(LucideIcon::SlidersHorizontal),
                     s.settings_line_height,
                     s.settings_line_height_desc,
                     &colors,
                     lh_control,
                 ),
                 card_stacked_row(
+                    Some(LucideIcon::Code),
                     s.settings_mono_font,
                     s.settings_mono_font_desc,
                     &colors,
@@ -298,6 +422,7 @@ pub(super) fn render(
             vec![
                 card_switch_row(
                     "set-word-wrap",
+                    Some(LucideIcon::TextWrap),
                     s.settings_word_wrap,
                     s.settings_word_wrap_desc,
                     state.config.word_wrap,
@@ -308,6 +433,7 @@ pub(super) fn render(
                 ),
                 card_switch_row(
                     "set-line-numbers",
+                    Some(LucideIcon::ListOrdered),
                     s.settings_line_numbers,
                     s.settings_line_numbers_desc,
                     state.config.show_line_numbers,

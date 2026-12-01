@@ -200,7 +200,7 @@ impl GmtextApp {
         self.language_filter_input
             .update(cx, |inp, cx| inp.set_placeholder(lang_ph, window, cx));
         self.settings_modal
-            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
         cx.notify();
     }
 
@@ -256,7 +256,7 @@ impl GmtextApp {
         self.viewport_context_menu = None;
         self.tab_context_menu = None;
         self.settings_modal
-            .update(cx, |sm, cx| sm.open(self.config.clone(), cx));
+            .update(cx, |sm, cx| sm.open(self.config.clone(), window, cx));
         self.focus_handle.focus(window, cx);
         cx.notify();
     }

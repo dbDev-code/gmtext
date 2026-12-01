@@ -1,7 +1,8 @@
-//! General section: language, window and session, and system integration.
+//! General section: language, window and session, sidebar defaults, and system integration.
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_component::ActiveTheme as _;
+use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Locale, Strings};
 
@@ -38,6 +39,85 @@ pub(super) fn render(
         }),
     );
 
+    let sidebar_widths = [
+        (200.0f32, s.settings_width_compact),
+        (240.0f32, s.settings_width_standard),
+        (300.0f32, s.settings_width_wide),
+    ];
+    let cur_width = state.config.sidebar_width;
+    let active_width_ix = if cur_width < 220.0 {
+        0
+    } else if cur_width < 270.0 {
+        1
+    } else {
+        2
+    };
+    let sidebar_width_control = segmented_track(
+        &colors,
+        sidebar_widths
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (w, lbl))| {
+                let active = ix == active_width_ix;
+                segment_item(
+                    ("seg-sidebar-w", ix),
+                    lbl,
+                    None,
+                    active,
+                    is_dark,
+                    &colors,
+                    cx.listener(move |this, _, _, cx| {
+                        this.commit(cx, |cfg| cfg.sidebar_width = w);
+                    }),
+                )
+            }),
+    );
+
+    let mut session_rows = vec![
+        card_switch_row(
+            "set-restore-session",
+            Some(LucideIcon::FileClock),
+            s.settings_restore_session,
+            s.settings_restore_session_desc,
+            state.config.restore_session,
+            &colors,
+            cx.listener(|this, checked: &bool, _, cx| {
+                this.commit(cx, |cfg| cfg.restore_session = *checked);
+            }),
+        ),
+        card_switch_row(
+            "set-sidebar-open",
+            Some(LucideIcon::PanelLeft),
+            s.settings_sidebar_open,
+            s.settings_sidebar_open_desc,
+            state.config.sidebar_open,
+            &colors,
+            cx.listener(|this, checked: &bool, _, cx| {
+                this.commit(cx, |cfg| cfg.sidebar_open = *checked);
+            }),
+        ),
+        card_inline_row(
+            Some(LucideIcon::SlidersHorizontal),
+            s.settings_sidebar_width,
+            s.settings_sidebar_width_desc,
+            &colors,
+            sidebar_width_control,
+        ),
+    ];
+
+    #[cfg(target_os = "windows")]
+    session_rows.push(card_switch_row(
+        "set-close-to-tray",
+        Some(LucideIcon::SlidersHorizontal),
+        s.settings_close_to_tray,
+        s.settings_close_to_tray_desc,
+        state.config.close_to_tray,
+        &colors,
+        cx.listener(|this, checked: &bool, _, cx| {
+            this.commit(cx, |cfg| cfg.close_to_tray = *checked);
+        }),
+    ));
+
     let mut content = div()
         .flex()
         .flex_col()
@@ -46,6 +126,7 @@ pub(super) fn render(
             None,
             &colors,
             vec![card_inline_row(
+                Some(LucideIcon::Globe),
                 s.settings_language,
                 s.settings_language_desc,
                 &colors,
@@ -55,28 +136,7 @@ pub(super) fn render(
         .child(settings_card(
             Some(s.settings_grp_window_session),
             &colors,
-            vec![
-                card_switch_row(
-                    "set-restore-session",
-                    s.settings_restore_session,
-                    s.settings_restore_session_desc,
-                    state.config.restore_session,
-                    &colors,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.commit(cx, |cfg| cfg.restore_session = *checked);
-                    }),
-                ),
-                card_switch_row(
-                    "set-close-to-tray",
-                    s.settings_close_to_tray,
-                    s.settings_close_to_tray_desc,
-                    state.config.close_to_tray,
-                    &colors,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.commit(cx, |cfg| cfg.close_to_tray = *checked);
-                    }),
-                ),
-            ],
+            session_rows,
         ));
 
     if state.integration_status.supported {

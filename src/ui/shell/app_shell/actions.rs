@@ -380,7 +380,7 @@ impl GmtextApp {
         );
         self.save_config();
         self.settings_modal
-            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
         cx.notify();
     }
 
@@ -401,7 +401,7 @@ impl GmtextApp {
         );
         self.save_config();
         self.settings_modal
-            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), cx));
+            .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
         cx.notify();
     }
 

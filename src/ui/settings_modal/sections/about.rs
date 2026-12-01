@@ -1,4 +1,4 @@
-//! About section: brand card, support environment, and repository link.
+//! About section: hero identity card, support environment, and repository link.
 
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement,
@@ -39,6 +39,8 @@ pub(super) fn render(
         (s.about_arch_label, arch.to_string()),
     ];
 
+    let tech_badges = ["Rust 2024", "GPUI", "MIT"];
+
     div()
         .flex()
         .flex_col()
@@ -46,67 +48,96 @@ pub(super) fn render(
         .child(
             div()
                 .p_4()
-                .rounded_xl()
+                .rounded(px(12.0))
                 .border_1()
-                .border_color(colors.border.opacity(0.8))
+                .border_color(colors.primary.opacity(0.28))
                 .bg(colors.popover)
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap_3p5()
-                .child(
-                    img("brand/gmtext.png")
-                        .w(px(40.0))
-                        .h(px(40.0))
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .rounded_lg()
-                        .flex_shrink_0(),
-                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap_0p5()
+                        .items_center()
+                        .gap_3p5()
                         .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(15.0))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(colors.foreground)
-                                        .child(s.app_name),
-                                )
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(colors.primary.opacity(0.12))
-                                        .text_size(px(11.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(colors.primary)
-                                        .child(version),
-                                ),
+                            img("brand/gmtext.png")
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .rounded_xl()
+                                .flex_shrink_0(),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(colors.muted_foreground)
-                                .truncate()
-                                .child(s.welcome_subtitle),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_size(px(15.5))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.foreground)
+                                                .child(s.app_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(colors.primary.opacity(0.14))
+                                                .text_size(px(11.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.primary)
+                                                .child(version),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(colors.muted_foreground)
+                                        .truncate()
+                                        .child(s.welcome_subtitle),
+                                ),
                         ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .children(tech_badges.into_iter().map(|badge| {
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(colors.muted.opacity(0.65))
+                                .border_1()
+                                .border_color(colors.border.opacity(0.7))
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.muted_foreground)
+                                .child(badge)
+                        })),
                 ),
         )
         .child(
             div()
                 .p_4()
-                .rounded_xl()
+                .rounded(px(12.0))
                 .border_1()
-                .border_color(colors.border.opacity(0.8))
+                .border_color(colors.border.opacity(0.75))
                 .bg(colors.popover)
                 .flex()
                 .flex_col()
@@ -142,6 +173,7 @@ pub(super) fn render(
                             Button::new("about-copy-support")
                                 .small()
                                 .outline()
+                                .cursor_pointer()
                                 .icon(LucideIcon::Copy)
                                 .label(s.about_copy_support)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -199,9 +231,9 @@ pub(super) fn render(
             div()
                 .id("about-github-card")
                 .p_4()
-                .rounded_xl()
+                .rounded(px(12.0))
                 .border_1()
-                .border_color(colors.border.opacity(0.8))
+                .border_color(colors.border.opacity(0.75))
                 .bg(colors.popover)
                 .cursor_pointer()
                 .hover(|st| st.border_color(colors.primary.opacity(0.6)))

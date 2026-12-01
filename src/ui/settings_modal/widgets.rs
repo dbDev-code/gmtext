@@ -8,18 +8,18 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::switch::Switch;
-use gpui_component::{FocusableExt as _, Sizable as _};
+use gpui_component::{FocusableExt as _, Sizable as _, ThemeColor};
 use gpui_kit_assets::IconName as LucideIcon;
 
 pub(super) fn settings_card(
     group_title: Option<&'static str>,
-    colors: &gpui_component::ThemeColor,
+    colors: &ThemeColor,
     rows: Vec<AnyElement>,
 ) -> gpui::Div {
     let mut card = div()
-        .rounded_xl()
+        .rounded(px(12.0))
         .border_1()
-        .border_color(colors.border.opacity(0.8))
+        .border_color(colors.border.opacity(0.75))
         .bg(colors.popover)
         .overflow_hidden()
         .flex()
@@ -27,7 +27,7 @@ pub(super) fn settings_card(
 
     for (ix, row) in rows.into_iter().enumerate() {
         if ix > 0 {
-            card = card.child(div().h(px(1.0)).mx_4().bg(colors.border.opacity(0.45)));
+            card = card.child(div().h(px(1.0)).mx_4().bg(colors.border.opacity(0.42)));
         }
         card = card.child(row);
     }
@@ -40,8 +40,8 @@ pub(super) fn settings_card(
             d.child(
                 div()
                     .px_1()
-                    .text_size(px(12.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors.muted_foreground)
                     .child(title),
             )
@@ -49,19 +49,33 @@ pub(super) fn settings_card(
         .child(card)
 }
 
-pub(super) fn card_inline_row(
+fn row_label_block(
+    icon: Option<LucideIcon>,
     title: &'static str,
     desc: &'static str,
-    colors: &gpui_component::ThemeColor,
-    right_control: impl IntoElement,
-) -> AnyElement {
+    colors: &ThemeColor,
+) -> gpui::Div {
     div()
-        .px_4()
-        .py_3p5()
         .flex()
         .items_center()
-        .justify_between()
-        .gap_4()
+        .gap_3()
+        .when_some(icon, |d, ic| {
+            d.child(
+                div()
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded_lg()
+                    .bg(colors.muted.opacity(0.7))
+                    .border_1()
+                    .border_color(colors.border.opacity(0.5))
+                    .text_color(colors.muted_foreground)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(gpui_component::Icon::new(ic).xsmall()),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -83,14 +97,37 @@ pub(super) fn card_inline_row(
                         .child(desc),
                 ),
         )
+}
+
+pub(super) fn card_inline_row(
+    icon: Option<LucideIcon>,
+    title: &'static str,
+    desc: &'static str,
+    colors: &ThemeColor,
+    right_control: impl IntoElement,
+) -> AnyElement {
+    div()
+        .px_4()
+        .py_3p5()
+        .hover(|st| st.bg(colors.list_hover.opacity(0.32)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            row_label_block(icon, title, desc, colors)
+                .flex_1()
+                .min_w_0(),
+        )
         .child(div().flex_shrink_0().child(right_control))
         .into_any_element()
 }
 
 pub(super) fn card_stacked_row(
+    icon: Option<LucideIcon>,
     title: &'static str,
     desc: &'static str,
-    colors: &gpui_component::ThemeColor,
+    colors: &ThemeColor,
     body: impl IntoElement,
 ) -> AnyElement {
     div()
@@ -99,42 +136,31 @@ pub(super) fn card_stacked_row(
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(colors.foreground)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(colors.muted_foreground)
-                        .child(desc),
-                ),
-        )
+        .child(row_label_block(icon, title, desc, colors))
         .child(body)
         .into_any_element()
 }
 
 pub(super) fn card_switch_row(
     id: &'static str,
+    icon: Option<LucideIcon>,
     title: &'static str,
     desc: &'static str,
     checked: bool,
-    colors: &gpui_component::ThemeColor,
+    colors: &ThemeColor,
     on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     card_inline_row(
+        icon,
         title,
         desc,
         colors,
-        FocusVisibleSwitch(Switch::new(id).checked(checked).on_change(on_change)),
+        FocusVisibleSwitch(
+            Switch::new(id)
+                .cursor_pointer()
+                .checked(checked)
+                .on_change(on_change),
+        ),
     )
 }
 
@@ -150,13 +176,13 @@ impl gpui::RenderOnce for FocusVisibleSwitch {
 }
 
 pub(super) fn segmented_track<I: IntoIterator<Item = gpui::Stateful<gpui::Div>>>(
-    colors: &gpui_component::ThemeColor,
+    colors: &ThemeColor,
     items: I,
 ) -> gpui::Div {
     div()
         .p(px(3.0))
-        .rounded_lg()
-        .bg(colors.muted.opacity(0.72))
+        .rounded(px(9.0))
+        .bg(colors.muted.opacity(0.75))
         .border_1()
         .border_color(colors.border.opacity(0.6))
         .flex()
@@ -171,7 +197,7 @@ pub(super) fn segment_item(
     icon: Option<LucideIcon>,
     active: bool,
     is_dark: bool,
-    colors: &gpui_component::ThemeColor,
+    colors: &ThemeColor,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let active_bg = if is_dark {
@@ -216,4 +242,55 @@ pub(super) fn segment_item(
             d.child(gpui_component::Icon::new(ic).xsmall())
         })
         .child(label.into())
+}
+
+/// Render a shortcut string (e.g. `Ctrl+Shift+P` or `Ctrl+1 / 2 / 3`) as tactile keycaps.
+pub(super) fn render_keycaps(
+    keys: &str,
+    mono_font: SharedString,
+    colors: &ThemeColor,
+) -> gpui::Div {
+    let mut container = div().flex().items_center().gap_1().flex_shrink_0();
+    for (alt_ix, part) in keys.split(" / ").enumerate() {
+        if alt_ix > 0 {
+            container = container.child(
+                div()
+                    .px_0p5()
+                    .text_size(px(10.5))
+                    .text_color(colors.muted_foreground.opacity(0.75))
+                    .child("/"),
+            );
+        }
+        for (mod_ix, cap) in part.split('+').enumerate() {
+            if mod_ix > 0 {
+                container = container.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(colors.muted_foreground.opacity(0.75))
+                        .child("+"),
+                );
+            }
+            let cap_label = if cap.is_empty() && part.ends_with('+') {
+                "+"
+            } else {
+                cap
+            };
+            container = container.child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(5.0))
+                    .bg(colors.background)
+                    .border_1()
+                    .border_b_2()
+                    .border_color(colors.border.opacity(0.9))
+                    .font_family(mono_font.clone())
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(colors.foreground)
+                    .child(cap_label.to_string()),
+            );
+        }
+    }
+    container
 }
