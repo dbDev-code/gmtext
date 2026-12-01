@@ -84,6 +84,16 @@ struct RenderedMdText {
     prepainted_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
+/// Everything the Markdown preview reads from the app config.
+#[derive(Debug, Clone, Copy)]
+pub struct MarkdownPrefs {
+    pub font_size: f32,
+    pub line_height: f32,
+    pub max_width: u32,
+    pub locale: Locale,
+    pub load_remote_images: bool,
+}
+
 /// Virtualized Markdown preview entity.
 pub struct MarkdownView {
     doc: Arc<MarkdownDoc>,
@@ -121,15 +131,10 @@ impl Focusable for MarkdownView {
 }
 
 impl MarkdownView {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         doc: Arc<MarkdownDoc>,
         base_dir: Option<PathBuf>,
-        font_size: f32,
-        line_height_ratio: f32,
-        max_width: u32,
-        locale: Locale,
-        load_remote_images: bool,
+        prefs: MarkdownPrefs,
         cx: &mut Context<Self>,
     ) -> Self {
         let count = doc.blocks.len().max(1);
@@ -138,11 +143,11 @@ impl MarkdownView {
             base_dir,
             list_state: ListState::new(count, ListAlignment::Top, px(240.0)),
             focus_handle: cx.focus_handle(),
-            font_size,
-            line_height_ratio,
-            max_width,
-            locale,
-            load_remote_images,
+            font_size: prefs.font_size,
+            line_height_ratio: prefs.line_height,
+            max_width: prefs.max_width,
+            locale: prefs.locale,
+            load_remote_images: prefs.load_remote_images,
             search_query: String::new(),
             search_case_sensitive: false,
             search_use_regex: false,
@@ -191,21 +196,13 @@ impl MarkdownView {
         cx.notify();
     }
 
-    pub fn set_preferences(
-        &mut self,
-        font_size: f32,
-        line_height_ratio: f32,
-        max_width: u32,
-        locale: Locale,
-        load_remote_images: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let enabled_remote = !self.load_remote_images && load_remote_images;
-        self.font_size = font_size;
-        self.line_height_ratio = line_height_ratio;
-        self.max_width = max_width;
-        self.locale = locale;
-        self.load_remote_images = load_remote_images;
+    pub fn set_preferences(&mut self, prefs: MarkdownPrefs, cx: &mut Context<Self>) {
+        let enabled_remote = !self.load_remote_images && prefs.load_remote_images;
+        self.font_size = prefs.font_size;
+        self.line_height_ratio = prefs.line_height;
+        self.max_width = prefs.max_width;
+        self.locale = prefs.locale;
+        self.load_remote_images = prefs.load_remote_images;
         if enabled_remote {
             self.trigger_remote_image_fetches(cx);
         }

@@ -18,7 +18,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::bookmarks::SharedBookmarks;
-use crate::config::DefaultMdMode;
+use crate::config::{AppConfig, DefaultMdMode};
 use crate::engine::delimited::{MAX_TABLE_BYTES, TableData, delimiter_for_path, parse_delimited};
 use crate::engine::{Document, SearchJob, TextEncoding, ViewportHighlighter, mapped_file_shrank};
 use crate::i18n::{Locale, strings};
@@ -26,7 +26,7 @@ use crate::markdown::{
     MarkdownDoc, MarkdownViewMode, ScrollSyncGuard, SyncOrigin, TocItem, block_to_source_line,
     parse_markdown, source_line_to_block,
 };
-use crate::ui::markdown_view::{MarkdownView, MarkdownViewEvent};
+use crate::ui::markdown_view::{MarkdownPrefs, MarkdownView, MarkdownViewEvent};
 use crate::ui::search_bar::{SearchBar, SearchBarEvent};
 use crate::ui::split_view::render_split_view;
 use crate::ui::table_view::TableView;
@@ -99,6 +99,44 @@ pub struct ViewerPrefs {
     pub locale: Locale,
 }
 
+impl ViewerPrefs {
+    /// The one place that maps app settings onto what a tab actually reads.
+    pub fn from_config(config: &AppConfig) -> Self {
+        Self {
+            font_size: config.font_size,
+            line_height: config.line_height,
+            word_wrap: config.word_wrap,
+            show_line_numbers: config.show_line_numbers,
+            sync_scroll_enabled: config.sync_scroll,
+            default_md_mode: config.default_md_mode,
+            load_remote_images: config.load_remote_images,
+            md_huge_threshold_mb: config.md_huge_threshold_mb,
+            md_max_width: config.md_max_width,
+            locale: config.locale,
+        }
+    }
+
+    fn text_prefs(self) -> TextViewportPrefs {
+        TextViewportPrefs {
+            font_size: self.font_size,
+            line_height_ratio: self.line_height,
+            word_wrap: self.word_wrap,
+            show_line_numbers: self.show_line_numbers,
+            locale: self.locale,
+        }
+    }
+
+    fn markdown_prefs(self) -> MarkdownPrefs {
+        MarkdownPrefs {
+            font_size: self.font_size,
+            line_height: self.line_height,
+            max_width: self.md_max_width,
+            locale: self.locale,
+            load_remote_images: self.load_remote_images,
+        }
+    }
+}
+
 /// State and view for a single open document tab.
 pub struct TabSession {
     doc: Arc<Document>,
@@ -146,13 +184,7 @@ impl TabSession {
             TextViewport::new(
                 Arc::clone(&doc),
                 Arc::clone(&highlighter),
-                TextViewportPrefs {
-                    font_size: prefs.font_size,
-                    line_height_ratio: prefs.line_height,
-                    word_wrap: prefs.word_wrap,
-                    show_line_numbers: prefs.show_line_numbers,
-                    locale: prefs.locale,
-                },
+                prefs.text_prefs(),
                 bookmarks,
                 cx,
             )
@@ -161,11 +193,7 @@ impl TabSession {
             MarkdownView::new(
                 Arc::new(MarkdownDoc::default()),
                 base_dir,
-                prefs.font_size,
-                prefs.line_height,
-                prefs.md_max_width,
-                prefs.locale,
-                prefs.load_remote_images,
+                prefs.markdown_prefs(),
                 cx,
             )
         });
@@ -1006,26 +1034,10 @@ impl TabSession {
         self.md_huge_threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
 
         self.text_viewport.update(cx, |tv, cx| {
-            tv.set_preferences(
-                TextViewportPrefs {
-                    font_size: prefs.font_size,
-                    line_height_ratio: prefs.line_height,
-                    word_wrap: prefs.word_wrap,
-                    show_line_numbers: prefs.show_line_numbers,
-                    locale: prefs.locale,
-                },
-                cx,
-            );
+            tv.set_preferences(prefs.text_prefs(), cx);
         });
         self.markdown_view.update(cx, |mv, cx| {
-            mv.set_preferences(
-                prefs.font_size,
-                prefs.line_height,
-                prefs.md_max_width,
-                prefs.locale,
-                prefs.load_remote_images,
-                cx,
-            );
+            mv.set_preferences(prefs.markdown_prefs(), cx);
         });
         if locale_changed {
             self.search_bar.update(cx, |sb, cx| {
@@ -1274,7 +1286,29 @@ fn _unused_range(_: Range<usize>) {}
 
 #[cfg(test)]
 mod tests {
-    use super::TailFollow;
+    use super::{AppConfig, TailFollow, ViewerPrefs};
+
+    #[test]
+    fn viewer_prefs_follow_the_config() {
+        let config = AppConfig {
+            font_size: 17.0,
+            word_wrap: false,
+            sync_scroll: false,
+            load_remote_images: true,
+            md_max_width: 900,
+            md_huge_threshold_mb: 7,
+            ..AppConfig::default()
+        };
+        let prefs = ViewerPrefs::from_config(&config);
+        assert_eq!(prefs.font_size, 17.0);
+        assert!(!prefs.word_wrap);
+        assert!(!prefs.sync_scroll_enabled);
+        assert!(prefs.load_remote_images);
+        assert_eq!(prefs.md_max_width, 900);
+        assert_eq!(prefs.md_huge_threshold_mb, 7);
+        assert_eq!(prefs.text_prefs().line_height_ratio, config.line_height);
+        assert_eq!(prefs.markdown_prefs().max_width, 900);
+    }
 
     #[test]
     fn tail_follow_waits_for_the_real_end() {

@@ -465,21 +465,6 @@ impl GmtextApp {
             .map(|entry| &entry.session)
     }
 
-    fn current_viewer_prefs(&self) -> ViewerPrefs {
-        ViewerPrefs {
-            font_size: self.config.font_size,
-            line_height: self.config.line_height,
-            word_wrap: self.config.word_wrap,
-            show_line_numbers: self.config.show_line_numbers,
-            sync_scroll_enabled: self.config.sync_scroll,
-            default_md_mode: self.config.default_md_mode,
-            load_remote_images: self.config.load_remote_images,
-            md_huge_threshold_mb: self.config.md_huge_threshold_mb,
-            md_max_width: self.config.md_max_width,
-            locale: self.config.locale,
-        }
-    }
-
     fn sync_sidebar_toc(&self, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session() {
             let sess = session.read(cx);
@@ -528,7 +513,7 @@ impl GmtextApp {
                 if !this.tabs.is_empty() {
                     return;
                 }
-                let prefs = this.current_viewer_prefs();
+                let prefs = ViewerPrefs::from_config(&this.config);
                 for (doc, item) in loaded {
                     let session = cx
                         .new(|cx| TabSession::new(doc, prefs, this.bookmarks.clone(), window, cx));
@@ -626,7 +611,7 @@ impl GmtextApp {
 
                 match res {
                     Ok(doc) => {
-                        let prefs = this.current_viewer_prefs();
+                        let prefs = ViewerPrefs::from_config(&this.config);
                         let session = cx.new(|cx| {
                             TabSession::new(doc, prefs, this.bookmarks.clone(), window, cx)
                         });
@@ -720,7 +705,7 @@ impl GmtextApp {
     }
 
     fn apply_preferences_to_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prefs = self.current_viewer_prefs();
+        let prefs = ViewerPrefs::from_config(&self.config);
 
         for tab in &self.tabs {
             tab.session.update(cx, |sess, cx| {
