@@ -69,8 +69,10 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-c", CopySelection, Some("TextViewport")),
         KeyBinding::new("ctrl-c", CopySelection, Some("MarkdownView")),
+        KeyBinding::new("ctrl-c", CopySelection, Some("TableView")),
         KeyBinding::new("ctrl-a", SelectAll, Some("TextViewport")),
         KeyBinding::new("ctrl-a", SelectAll, Some("MarkdownView")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("TableView")),
         KeyBinding::new("up", MoveLineUp, Some("TextViewport")),
         KeyBinding::new("down", MoveLineDown, Some("TextViewport")),
         KeyBinding::new("pageup", PageUp, Some("TextViewport")),
@@ -109,7 +111,9 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-0", ZoomReset, None),
         KeyBinding::new("cmd-c", CopySelection, Some("TextViewport")),
         KeyBinding::new("cmd-c", CopySelection, Some("MarkdownView")),
+        KeyBinding::new("cmd-c", CopySelection, Some("TableView")),
         KeyBinding::new("cmd-a", SelectAll, Some("TextViewport")),
         KeyBinding::new("cmd-a", SelectAll, Some("MarkdownView")),
+        KeyBinding::new("cmd-a", SelectAll, Some("TableView")),
     ]);
 }
