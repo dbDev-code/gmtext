@@ -1,13 +1,9 @@
 # 快捷键一览 / Keyboard Shortcuts
 
-| 快捷键 | 功能（中文） | Action (English) |
-|---|---|---|
 macOS 上表中的 `Ctrl` 对应 `Cmd`（Command）。`Alt+Z`、`F3`、`F5`、方向键和 `Escape` 不变。
 
-新安装默认自动换行。已经保存在配置里的 `word_wrap: false` 保持关闭，不会被改成开启。`Alt+Z` 是切换（开 ↔ 关），不是只负责开启。状态栏「换行: 开/关」和设置里的「自动换行」跟它是同一个开关，改任何一个都会立刻更新另外两个并写入配置。
-
-New installs default to word wrap on. A saved config with `word_wrap` set to false stays off. `Alt+Z` toggles wrap. The status-bar wrap control and Settings → Word Wrap are the same switch: changing any one updates the other two and writes the config.
-
+| 快捷键 | 功能（中文） | Action (English) |
+|---|---|---|
 | `Ctrl+O` | 打开文件 | Open File |
 | `Ctrl+Shift+O` | 打开文件夹 | Open Folder |
 | `Ctrl+W` | 关闭当前标签页 | Close Active Tab |
@@ -26,3 +22,7 @@ New installs default to word wrap on. A saved config with `word_wrap` set to fal
 | `F5` | 重新加载当前文件 | Reload File |
 | `Ctrl+,` | 打开设置页面 | Open Settings |
 | `Escape` | 关闭搜索栏或浮层弹窗 | Close Overlay / Modal |
+
+新安装默认自动换行。已经保存在配置里的 `word_wrap: false` 保持关闭，不会被改成开启。`Alt+Z` 是切换（开 ↔ 关），不是只负责开启。状态栏「换行: 开/关」和设置里的「自动换行」跟它是同一个开关，改任何一个都会立刻更新另外两个并写入配置。
+
+New installs default to word wrap on. A saved config with `word_wrap` set to false stays off. `Alt+Z` toggles wrap. The status-bar wrap control and Settings → Word Wrap are the same switch: changing any one updates the other two and writes the config.
