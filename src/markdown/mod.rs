@@ -5,6 +5,7 @@ pub mod math;
 pub mod mermaid;
 pub mod parser;
 pub mod paths;
+pub mod preview;
 pub mod remote_image;
 pub mod sync;
 
@@ -22,6 +23,9 @@ pub use parser::{normalize_heading_slug, parse_markdown};
 pub use paths::{
     ImageBytesError, LinkTarget, ResolvedImage, classify_link, resolve_markdown_image,
     validate_image_bytes,
+};
+pub use preview::{
+    ImageDisplay, ImageNotice, collect_remote_image_urls, find_anchor_block, plan_image,
 };
 pub use remote_image::{
     RemoteImageState, begin_remote_image_fetch, fetch_remote_image_blocking, lookup_remote_image,

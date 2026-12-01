@@ -34,10 +34,10 @@ use crate::engine::MAX_COPY_BYTES;
 use crate::engine::{LineSpan, floor_char_boundary, highlight_code_block, word_range_at};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
-    AlertKind, LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan, MermaidDiagram,
-    RemoteImageState, ResolvedImage, TableAlign, begin_remote_image_fetch, classify_link,
-    fetch_remote_image_blocking, format_inline_math, lookup_remote_image, normalize_heading_slug,
-    parse_mermaid,
+    AlertKind, ImageDisplay, ImageNotice, LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan,
+    MermaidDiagram, ResolvedImage, TableAlign, begin_remote_image_fetch, classify_link,
+    collect_remote_image_urls, fetch_remote_image_blocking, find_anchor_block, format_inline_math,
+    lookup_remote_image, parse_mermaid, plan_image,
 };
 use crate::ui::math_view::{MathRenderProps, render_math_block};
 use crate::ui::mermaid_view::render_mermaid_inline;
@@ -233,11 +233,7 @@ impl MarkdownView {
     }
 
     fn trigger_remote_image_fetches(&self, cx: &mut Context<Self>) {
-        let mut urls = Vec::new();
-        for block in &self.doc.blocks {
-            collect_remote_urls(block, &mut urls);
-        }
-        for url in urls {
+        for url in collect_remote_image_urls(&self.doc) {
             if begin_remote_image_fetch(&url) {
                 cx.spawn(async move |this, cx| {
                     let _ = cx
@@ -1512,86 +1508,54 @@ fn render_image(
     ctx: &MdRenderCtx,
 ) -> AnyElement {
     let s = strings(ctx.locale);
-    let caption = if alt.is_empty() { None } else { Some(alt) };
-    match source {
-        ResolvedImage::Local(path) => {
-            let title = if alt.is_empty() {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("image")
-                    .to_string()
-            } else {
-                alt.to_string()
+    let muted = ctx.colors.muted_foreground;
+    match plan_image(alt, source, ctx.load_remote_images, lookup_remote_image) {
+        ImageDisplay::Local {
+            path,
+            title,
+            external_url,
+            caption,
+            fallback_url,
+        } => render_local_image_element(
+            id_prefix,
+            path,
+            title,
+            external_url,
+            caption.as_deref(),
+            fallback_url.map(|url| truncate_middle(&url, 180)),
+            ctx,
+        ),
+        ImageDisplay::Notice {
+            kind,
+            detail,
+            clickable_url,
+        } => {
+            let (message, fg) = match kind {
+                ImageNotice::RemoteDisabled => (s.image_remote_disabled, ctx.colors.link),
+                ImageNotice::RemoteLoading => (s.image_loading, muted),
+                ImageNotice::RemoteFailed => (s.image_remote_failed, ctx.colors.link),
+                ImageNotice::Missing => (s.image_missing, muted),
+                ImageNotice::Unsupported => (s.image_unsupported, muted),
+                ImageNotice::TooLarge => (s.image_too_large, muted),
             };
-            render_local_image_element(id_prefix, path.clone(), title, None, caption, None, ctx)
-        }
-        ResolvedImage::Remote(remote) => {
-            if !ctx.load_remote_images {
-                return clickable_remote_notice(
+            match clickable_url {
+                Some(url) => clickable_remote_notice(
                     id_prefix,
-                    s.image_remote_disabled,
-                    remote,
-                    ctx.colors.link,
-                    ctx.colors.border,
-                    ctx.colors.muted,
-                );
-            }
-            match lookup_remote_image(remote) {
-                Some(RemoteImageState::Ready(local_path)) => {
-                    let title = if alt.is_empty() {
-                        remote.clone()
-                    } else {
-                        alt.to_string()
-                    };
-                    render_local_image_element(
-                        id_prefix,
-                        local_path,
-                        title,
-                        Some(remote.clone()),
-                        caption,
-                        Some(truncate_middle(remote, 180)),
-                        ctx,
-                    )
-                }
-                Some(RemoteImageState::Failed(_)) => clickable_remote_notice(
-                    id_prefix,
-                    s.image_remote_failed,
-                    remote,
-                    ctx.colors.link,
+                    message,
+                    &url,
+                    fg,
                     ctx.colors.border,
                     ctx.colors.muted,
                 ),
-                Some(RemoteImageState::Loading) | None => clickable_remote_notice(
-                    id_prefix,
-                    s.image_loading,
-                    remote,
-                    ctx.colors.muted_foreground,
+                None => image_notice(
+                    message.to_string(),
+                    truncate_middle(&detail, 180),
+                    fg,
                     ctx.colors.border,
                     ctx.colors.muted,
                 ),
             }
         }
-        ResolvedImage::Missing(detail) => image_notice(
-            s.image_missing.to_string(),
-            truncate_middle(detail, 180),
-            ctx.colors.muted_foreground,
-            ctx.colors.border,
-            ctx.colors.muted,
-        ),
-        ResolvedImage::Unsupported(detail) => image_notice(
-            s.image_unsupported.to_string(),
-            truncate_middle(detail, 180),
-            ctx.colors.muted_foreground,
-            ctx.colors.border,
-            ctx.colors.muted,
-        ),
-        ResolvedImage::TooLarge(detail) => image_notice(
-            s.image_too_large.to_string(),
-            truncate_middle(detail, 180),
-            ctx.colors.muted_foreground,
-            ctx.colors.border,
-            ctx.colors.muted,
-        ),
     }
 }
 
@@ -1652,24 +1616,6 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
         .rev()
         .collect();
     format!("{start}…{end}")
-}
-
-fn find_anchor_block(doc: &MarkdownDoc, fragment: &str) -> Option<usize> {
-    let fragment = fragment.trim();
-    if fragment.is_empty() {
-        return None;
-    }
-    let decoded = crate::markdown::paths::percent_decode(fragment);
-    let slug = normalize_heading_slug(&decoded);
-    doc.toc.iter().find_map(|item| {
-        let matches = item.anchor.eq_ignore_ascii_case(&decoded)
-            || item.title.eq_ignore_ascii_case(&decoded)
-            || (!slug.is_empty()
-                && (normalize_heading_slug(&item.anchor) == slug
-                    || normalize_heading_slug(&item.title) == slug
-                    || item.anchor.eq_ignore_ascii_case(&slug)));
-        matches.then_some(item.block_idx)
-    })
 }
 
 fn selection_range(
@@ -1743,32 +1689,6 @@ fn overlay_selection(
     before.extend(tails);
     before.extend(after);
     before
-}
-
-fn collect_remote_urls(block: &MdBlock, out: &mut Vec<String>) {
-    match block {
-        MdBlock::Image {
-            source: ResolvedImage::Remote(url),
-            ..
-        } => {
-            if !out.contains(url) {
-                out.push(url.clone());
-            }
-        }
-        MdBlock::BlockQuote { blocks, .. } => {
-            for b in blocks {
-                collect_remote_urls(b, out);
-            }
-        }
-        MdBlock::List { items, .. } => {
-            for item in items {
-                for b in &item.children {
-                    collect_remote_urls(b, out);
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 fn overlay_search_highlights(
