@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -89,8 +90,11 @@ pub struct CommandPaletteModal {
     scanned_folder: Option<PathBuf>,
     folder_files: Vec<PathBuf>,
     known_files: Vec<PathBuf>,
+    known_files_version: u64,
     selected_ix: usize,
     scan_generation: u64,
+    cache_key: Option<(String, u64, u64, bool, Locale)>,
+    cached_entries: Rc<Vec<PaletteEntry>>,
     list_scroll: UniformListScrollHandle,
     _sub: gpui::Subscription,
 }
@@ -117,8 +121,11 @@ impl CommandPaletteModal {
             scanned_folder: None,
             folder_files: Vec::new(),
             known_files: Vec::new(),
+            known_files_version: 0,
             selected_ix: 0,
             scan_generation: 0,
+            cache_key: None,
+            cached_entries: Rc::new(Vec::new()),
             list_scroll: UniformListScrollHandle::new(),
             _sub: sub,
         }
@@ -142,6 +149,7 @@ impl CommandPaletteModal {
             self.root_folder = folder;
             self.scanned_folder = None;
             self.folder_files.clear();
+            self.cache_key = None;
             cx.notify();
         }
     }
@@ -172,10 +180,11 @@ impl CommandPaletteModal {
             }
         }
         self.known_files = combined;
+        self.known_files_version = self.known_files_version.wrapping_add(1);
+        self.cache_key = None;
 
         if let Some(folder) = root_folder
             && self.scanned_folder.as_ref() != Some(&folder)
-            && folder.is_dir()
         {
             self.scan_generation = self.scan_generation.wrapping_add(1);
             let expected = self.scan_generation;
@@ -183,7 +192,13 @@ impl CommandPaletteModal {
             cx.spawn(async move |this, cx| {
                 let files = cx
                     .background_executor()
-                    .spawn(async move { collect_workspace_files(&dir_bg, MAX_WORKSPACE_FILES) })
+                    .spawn(async move {
+                        if dir_bg.is_dir() {
+                            collect_workspace_files(&dir_bg, MAX_WORKSPACE_FILES)
+                        } else {
+                            Vec::new()
+                        }
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.scan_generation != expected {
@@ -191,6 +206,7 @@ impl CommandPaletteModal {
                     }
                     this.scanned_folder = Some(folder);
                     this.folder_files = files;
+                    this.cache_key = None;
                     this.selected_ix = 0;
                     cx.notify();
                 });
@@ -286,12 +302,23 @@ impl CommandPaletteModal {
         cx.notify();
     }
 
-    fn filtered_entries(&self, cx: &App) -> Vec<PaletteEntry> {
+    fn filtered_entries(&mut self, cx: &App) -> Rc<Vec<PaletteEntry>> {
         let raw = self.input_state.read(cx).value().to_string();
+        let key = (
+            raw.clone(),
+            self.scan_generation,
+            self.known_files_version,
+            self.has_active_doc,
+            self.locale,
+        );
+        if self.cache_key.as_ref() == Some(&key) {
+            return Rc::clone(&self.cached_entries);
+        }
+
         let trimmed = raw.trim_start();
         let s = strings(self.locale);
 
-        if let Some(cmd_query) = trimmed.strip_prefix('>') {
+        let computed: Vec<PaletteEntry> = if let Some(cmd_query) = trimmed.strip_prefix('>') {
             let needle = cmd_query.trim();
             let mut scored: Vec<(i32, usize, PaletteEntry)> = all_commands(s, self.has_active_doc)
                 .into_iter()
@@ -313,66 +340,71 @@ impl CommandPaletteModal {
                 .collect();
             scored.sort_by_key(|(sc, ix, _)| (*sc, *ix));
             scored.truncate(MAX_RESULTS);
-            return scored.into_iter().map(|(_, _, e)| e).collect();
-        }
-
-        let needle = trimmed.trim();
-        let mut seen = HashSet::new();
-        let mut candidates = Vec::new();
-        for p in self.known_files.iter().chain(self.folder_files.iter()) {
-            if seen.insert(p.clone()) {
-                candidates.push(p);
-            }
-        }
-
-        let mut scored: Vec<(i32, usize, PaletteEntry)> = candidates
-            .into_iter()
-            .enumerate()
-            .filter_map(|(ix, path)| {
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file")
-                    .to_string();
-                let subtitle = if let Some(root) = &self.root_folder
-                    && let Ok(rel) = path.strip_prefix(root)
-                {
-                    rel.display().to_string()
-                } else {
-                    path.display().to_string()
-                };
-
-                if needle.is_empty() {
-                    Some((
-                        0,
-                        ix,
-                        PaletteEntry::File {
-                            path: path.clone(),
-                            display_name: name,
-                            subtitle,
-                        },
-                    ))
-                } else {
-                    let hay = format!("{name} {subtitle}");
-                    let score = fuzzy_score(&name, needle)
-                        .map(|s| s + 40)
-                        .or_else(|| fuzzy_score(&hay, needle))?;
-                    Some((
-                        -score,
-                        ix,
-                        PaletteEntry::File {
-                            path: path.clone(),
-                            display_name: name,
-                            subtitle,
-                        },
-                    ))
+            scored.into_iter().map(|(_, _, e)| e).collect()
+        } else {
+            let needle = trimmed.trim();
+            let mut seen = HashSet::new();
+            let mut candidates = Vec::new();
+            for p in self.known_files.iter().chain(self.folder_files.iter()) {
+                if seen.insert(p.clone()) {
+                    candidates.push(p);
                 }
-            })
-            .collect();
+            }
 
-        scored.sort_by_key(|(sc, ix, _)| (*sc, *ix));
-        scored.truncate(MAX_RESULTS);
-        scored.into_iter().map(|(_, _, e)| e).collect()
+            let mut scored: Vec<(i32, usize, PaletteEntry)> = candidates
+                .into_iter()
+                .enumerate()
+                .filter_map(|(ix, path)| {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    let subtitle = if let Some(root) = &self.root_folder
+                        && let Ok(rel) = path.strip_prefix(root)
+                    {
+                        rel.display().to_string()
+                    } else {
+                        path.display().to_string()
+                    };
+
+                    if needle.is_empty() {
+                        Some((
+                            0,
+                            ix,
+                            PaletteEntry::File {
+                                path: path.clone(),
+                                display_name: name,
+                                subtitle,
+                            },
+                        ))
+                    } else {
+                        let hay = format!("{name} {subtitle}");
+                        let score = fuzzy_score(&name, needle)
+                            .map(|s| s + 40)
+                            .or_else(|| fuzzy_score(&hay, needle))?;
+                        Some((
+                            -score,
+                            ix,
+                            PaletteEntry::File {
+                                path: path.clone(),
+                                display_name: name,
+                                subtitle,
+                            },
+                        ))
+                    }
+                })
+                .collect();
+
+            scored.sort_by_key(|(sc, ix, _)| (*sc, *ix));
+            scored.truncate(MAX_RESULTS);
+            scored.into_iter().map(|(_, _, e)| e).collect()
+        };
+
+        let rc = Rc::new(computed);
+        self.cache_key = Some(key);
+        self.cached_entries = Rc::clone(&rc);
+        rc
     }
 }
 
@@ -386,7 +418,7 @@ impl Render for CommandPaletteModal {
         let colors = cx.theme().colors;
         let is_dark = cx.theme().is_dark();
         let mono_font = cx.theme().mono_font_family.clone();
-        let entries = std::rc::Rc::new(self.filtered_entries(cx));
+        let entries = self.filtered_entries(cx);
         let selected_ix = self.selected_ix.min(entries.len().saturating_sub(1));
         let count = entries.len();
         let list_height = (count.clamp(1, 10) as f32) * PALETTE_ROW_H;

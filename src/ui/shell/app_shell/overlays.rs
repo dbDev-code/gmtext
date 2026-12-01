@@ -1,0 +1,656 @@
+//! Floating overlays: encoding/language pickers, context/overflow menus, and toasts.
+
+use super::*;
+
+impl GmtextApp {
+    pub(super) fn render_encoding_picker(
+        &self,
+        current_enc: TextEncoding,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+
+        div()
+            .id("encoding-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.encoding_picker_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("encoding-picker-card")
+                    .absolute()
+                    .bottom_3()
+                    .right_6()
+                    .w(px(210.0))
+                    .p_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.muted_foreground)
+                            .child(s.encoding_picker_title),
+                    )
+                    .children(TextEncoding::all().iter().enumerate().map(|(ix, &enc)| {
+                        let active = enc == current_enc;
+                        div()
+                            .id(("enc-opt", ix))
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if active {
+                                colors.list_active
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .hover(|st| st.bg(colors.list_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(tab) = this.active_session().cloned() {
+                                    tab.update(cx, |sess, cx| sess.set_encoding(enc, cx));
+                                }
+                                this.encoding_picker_open = false;
+                                cx.notify();
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.5))
+                            .child(enc.display_name())
+                            .when(active, |row| {
+                                row.child(Icon::new(LucideIcon::Check).xsmall())
+                            })
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_language_picker(
+        &self,
+        current_lang: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+        let needle = self
+            .language_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
+        let filtered_languages: Vec<&'static str> = ViewportHighlighter::available_languages()
+            .iter()
+            .filter(|lang| needle.is_empty() || lang.to_ascii_lowercase().contains(&needle))
+            .take(80)
+            .map(String::as_str)
+            .collect();
+
+        div()
+            .id("language-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.language_picker_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("language-picker-card")
+                    .absolute()
+                    .bottom_3()
+                    .right_16()
+                    .w(px(260.0))
+                    .p_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.muted_foreground)
+                            .child(s.language_picker_title),
+                    )
+                    .child(Input::new(&self.language_filter_input).small())
+                    .child(
+                        div()
+                            .id("language-picker-list")
+                            .max_h(px(260.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(filtered_languages.into_iter().enumerate().map(
+                                |(ix, lang)| {
+                                    let active = lang == current_lang;
+                                    div()
+                                        .id(("lang-opt", ix))
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .bg(if active {
+                                            colors.list_active
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .hover(|st| st.bg(colors.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(tab) = this.active_session().cloned() {
+                                                tab.update(cx, |sess, cx| {
+                                                    sess.set_language(lang, cx)
+                                                });
+                                            }
+                                            this.language_picker_open = false;
+                                            cx.notify();
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(12.5))
+                                        .child(lang)
+                                        .when(active, |row| {
+                                            row.child(Icon::new(LucideIcon::Check).xsmall())
+                                        })
+                                },
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_toast(&self, toast: String, is_err: bool, cx: &App) -> gpui::AnyElement {
+        let colors = cx.theme().colors;
+        div()
+            .id("floating-toast")
+            .absolute()
+            .bottom(px(36.0))
+            .right(px(16.0))
+            .max_w(px(420.0))
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(if is_err {
+                colors.danger.opacity(0.6)
+            } else {
+                colors.border
+            })
+            .bg(colors.popover)
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(if is_err {
+                        colors.danger
+                    } else {
+                        colors.primary
+                    })
+                    .child(
+                        Icon::new(if is_err {
+                            LucideIcon::TriangleAlert
+                        } else {
+                            LucideIcon::Check
+                        })
+                        .small(),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(colors.foreground)
+                    .truncate()
+                    .child(toast),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_viewport_context_menu(
+        &self,
+        pos: Point<Pixels>,
+        has_sel: bool,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+        let path_str = path.display().to_string();
+        let parent_dir = path.parent().map(PathBuf::from);
+
+        div()
+            .id("viewport-context-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.viewport_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.viewport_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("viewport-context-card")
+                    .absolute()
+                    .left(pos.x)
+                    .top(pos.y)
+                    .w(px(200.0))
+                    .p_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .when(has_sel, |card| {
+                        card.child(menu_row(
+                            "vctx-copy",
+                            s.ctx_copy,
+                            &colors,
+                            cx.listener(|this, _, window, cx| {
+                                this.act_copy(&CopySelection, window, cx);
+                                this.viewport_context_menu = None;
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(menu_row(
+                        "vctx-select-all",
+                        s.ctx_select_all,
+                        &colors,
+                        cx.listener(|this, _, window, cx| {
+                            this.act_select_all(&SelectAll, window, cx);
+                            this.viewport_context_menu = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                    .child(menu_row(
+                        "vctx-copy-path",
+                        s.ctx_copy_path,
+                        &colors,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                path_str.clone(),
+                            ));
+                            this.viewport_context_menu = None;
+                            this.set_toast(strings(this.config.locale).copied, false, cx);
+                        }),
+                    ))
+                    .child(menu_row(
+                        "vctx-reveal",
+                        s.ctx_reveal,
+                        &colors,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(dir) = &parent_dir {
+                                let _ = open::that(dir);
+                            }
+                            this.viewport_context_menu = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                    .child(menu_row(
+                        "vctx-wrap",
+                        s.toggle_wrap,
+                        &colors,
+                        cx.listener(|this, _, window, cx| {
+                            this.act_toggle_wrap(&ToggleWordWrap, window, cx);
+                            this.viewport_context_menu = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(menu_row(
+                        "vctx-bookmark",
+                        s.ctx_toggle_bookmark,
+                        &colors,
+                        cx.listener(|this, _, window, cx| {
+                            this.act_toggle_bookmark(&ToggleBookmark, window, cx);
+                            this.viewport_context_menu = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_header_menu(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+
+        div()
+            .id("header-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.header_menu_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("header-menu-card")
+                    .absolute()
+                    .top(px(HEADER_HEIGHT - 4.0))
+                    .right(px(8.0))
+                    .w(px(220.0))
+                    .p_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .flex_col()
+                    .when(self.active_session().is_some(), |card| {
+                        card.child(menu_row(
+                            "header-menu-open-external",
+                            s.open_with_system,
+                            &colors,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(tab) = this.active_session() {
+                                    let path = tab.read(cx).document().path().to_path_buf();
+                                    let _ = open::that(path);
+                                }
+                                this.header_menu_open = false;
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .id("header-menu-theme")
+                            .px_2p5()
+                            .pt_1()
+                            .pb_0p5()
+                            .text_size(px(11.5))
+                            .text_color(colors.muted_foreground)
+                            .child(s.switch_theme),
+                    )
+                    .children(
+                        [
+                            (ThemePreference::Dark, s.theme_dark, "header-theme-dark"),
+                            (ThemePreference::Light, s.theme_light, "header-theme-light"),
+                            (
+                                ThemePreference::System,
+                                s.theme_system,
+                                "header-theme-system",
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(mode, label, id)| {
+                            div()
+                                .id(id)
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_size(px(12.5))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .hover(|st| st.bg(colors.list_hover))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_theme_mode(mode, window, cx);
+                                    this.header_menu_open = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div().w(px(14.0)).when(self.config.theme_mode == mode, |d| {
+                                        d.child(Icon::new(LucideIcon::Check).xsmall())
+                                    }),
+                                )
+                                .child(label)
+                        }),
+                    )
+                    .child(menu_row(
+                        "header-menu-palette",
+                        s.command_palette,
+                        &colors,
+                        cx.listener(|this, _, window, cx| {
+                            this.header_menu_open = false;
+                            this.open_palette(true, window, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_tab_context_menu(
+        &self,
+        tab_ix: usize,
+        pos: Point<Pixels>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+        let path_str = path.display().to_string();
+        let parent_dir = path.parent().map(PathBuf::from);
+
+        div()
+            .id("tab-context-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("tab-context-card")
+                    .absolute()
+                    .left(pos.x)
+                    .top(pos.y)
+                    .w(px(196.0))
+                    .p_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(menu_row(
+                        "ctx-tab-close",
+                        s.close_tab,
+                        &colors,
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_tab_at(tab_ix, cx);
+                        }),
+                    ))
+                    .child(menu_row(
+                        "ctx-tab-close-others",
+                        s.tab_close_others,
+                        &colors,
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_other_tabs(tab_ix, cx);
+                        }),
+                    ))
+                    .child(menu_row(
+                        "ctx-tab-close-all",
+                        s.tab_close_all,
+                        &colors,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_all_tabs(cx);
+                        }),
+                    ))
+                    .child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                    .child(menu_row(
+                        "ctx-tab-copy-path",
+                        s.tab_copy_path,
+                        &colors,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                path_str.clone(),
+                            ));
+                            this.tab_context_menu = None;
+                            this.set_toast(strings(this.config.locale).copied, false, cx);
+                        }),
+                    ))
+                    .child(menu_row(
+                        "ctx-tab-reveal",
+                        s.tab_reveal_in_explorer,
+                        &colors,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(dir) = &parent_dir {
+                                let _ = open::that(dir);
+                            }
+                            this.tab_context_menu = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    colors: &gpui_component::ThemeColor,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = colors.list_hover;
+    div()
+        .id(id)
+        .px_2p5()
+        .py_1p5()
+        .rounded_sm()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .hover(move |st| st.bg(hover_bg))
+        .on_click(on_click)
+        .child(label)
+}
+
+pub(super) fn clamp_popup_origin(
+    pos: Point<Pixels>,
+    menu_w: f32,
+    menu_h: f32,
+    viewport: gpui::Size<Pixels>,
+) -> Point<Pixels> {
+    let margin = 8.0;
+    let vp_w = f32::from(viewport.width);
+    let vp_h = f32::from(viewport.height);
+    let max_x = (vp_w - menu_w - margin).max(margin);
+    let max_y = (vp_h - menu_h - margin).max(margin);
+    point(
+        px(f32::from(pos.x).clamp(margin, max_x)),
+        px(f32::from(pos.y).clamp(margin, max_y)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_popup_origin;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn clamp_popup_origin_keeps_menus_inside_viewport() {
+        let vp = size(px(800.0), px(600.0));
+        assert_eq!(
+            clamp_popup_origin(point(px(120.0), px(140.0)), 200.0, 190.0, vp),
+            point(px(120.0), px(140.0))
+        );
+        assert_eq!(
+            clamp_popup_origin(point(px(780.0), px(580.0)), 200.0, 190.0, vp),
+            point(px(592.0), px(402.0))
+        );
+        assert_eq!(
+            clamp_popup_origin(point(px(2.0), px(1.0)), 200.0, 190.0, vp),
+            point(px(8.0), px(8.0))
+        );
+        let tiny = size(px(150.0), px(120.0));
+        assert_eq!(
+            clamp_popup_origin(point(px(100.0), px(100.0)), 200.0, 190.0, tiny),
+            point(px(8.0), px(8.0))
+        );
+    }
+}

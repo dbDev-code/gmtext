@@ -1,0 +1,260 @@
+//! Bottom status bar rendering and active tab metadata snapshot.
+
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct ActiveTabMeta {
+    pub mode: MarkdownViewMode,
+    pub line: usize,
+    pub total_lines: usize,
+    pub file_size: u64,
+    pub enc: TextEncoding,
+    pub indexed_ok: bool,
+    pub progress: f32,
+    pub wrap_capped: bool,
+    pub auto_reload: bool,
+    pub externally_modified: bool,
+    pub is_md: bool,
+    pub lang_name: &'static str,
+    pub is_table: bool,
+    pub table_available: bool,
+    pub table_visible: bool,
+    pub bookmark_count: usize,
+}
+
+impl GmtextApp {
+    pub(super) fn active_tab_meta(&self, cx: &App) -> Option<ActiveTabMeta> {
+        self.active_session().map(|tab| {
+            let sess = tab.read(cx);
+            let doc = sess.document();
+            let bookmark_count = self.bookmarks.borrow().count(doc.path());
+            ActiveTabMeta {
+                mode: sess.view_mode(),
+                line: sess.active_line(cx),
+                total_lines: doc.total_lines(),
+                file_size: doc.file_size(),
+                enc: doc.encoding(),
+                indexed_ok: doc.is_indexing_complete(),
+                progress: doc.indexing_progress(),
+                wrap_capped: sess.is_wrap_capped(cx),
+                auto_reload: sess.is_auto_reload(),
+                externally_modified: sess.is_externally_modified(),
+                is_md: doc.is_markdown(),
+                lang_name: sess.language_name(),
+                is_table: sess.is_table(),
+                table_available: sess.table_available(),
+                table_visible: sess.table_visible(),
+                bookmark_count,
+            }
+        })
+    }
+
+    pub(super) fn render_status_bar(
+        &self,
+        active_meta: Option<&ActiveTabMeta>,
+        cx: &mut Context<Self>,
+    ) -> StatusBar {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+        let mut status_bar = StatusBar::new();
+
+        if let Some(meta) = active_meta {
+            let total_lines = meta.total_lines;
+            let pos_text = format!(
+                "{} {} / {} {}",
+                s.status_line_col,
+                meta.line + 1,
+                total_lines,
+                s.status_lines
+            );
+            status_bar = status_bar.left(
+                Button::new("sb-goto-line")
+                    .xsmall()
+                    .ghost()
+                    .label(pos_text)
+                    .tooltip(s.status_goto_tip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.goto_modal
+                            .update(cx, |gm, cx| gm.open(total_lines, window, cx));
+                    })),
+            );
+
+            if !meta.indexed_ok {
+                status_bar = status_bar.left(format!(
+                    "{}: {:.0}%",
+                    s.indexing_label,
+                    meta.progress * 100.0
+                ));
+            }
+            if self.loading_path.is_some() {
+                status_bar = status_bar.left(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.primary)
+                        .child(s.status_loading_file),
+                );
+            }
+            if meta.externally_modified {
+                status_bar = status_bar.left(
+                    Button::new("sb-ext-modified")
+                        .xsmall()
+                        .outline()
+                        .icon(LucideIcon::RefreshCw)
+                        .label(s.status_file_changed)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.act_reload(&ReloadFile, window, cx);
+                        })),
+                );
+            }
+
+            let mode_label = if meta.is_table && meta.table_visible {
+                s.mode_table
+            } else {
+                match meta.mode {
+                    MarkdownViewMode::Source => s.mode_source,
+                    MarkdownViewMode::Preview => s.mode_preview,
+                    MarkdownViewMode::Split => s.mode_split,
+                }
+            };
+            status_bar = status_bar
+                .right(
+                    Button::new("sb-bookmarks")
+                        .xsmall()
+                        .with_variant(if meta.bookmark_count > 0 {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .icon(LucideIcon::Bookmark)
+                        .label(meta.bookmark_count.to_string())
+                        .tooltip(s.status_bookmarks_tip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.config.sidebar_open = true;
+                            this.save_config();
+                            this.sidebar.update(cx, |sb, cx| sb.open_bookmarks_tab(cx));
+                            cx.notify();
+                        })),
+                )
+                .right(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .child(format_file_size(meta.file_size)),
+                )
+                .right(
+                    Button::new("sb-tail")
+                        .xsmall()
+                        .with_variant(if meta.auto_reload {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .label(if meta.auto_reload {
+                            s.status_tail_on
+                        } else {
+                            s.status_tail_off
+                        })
+                        .tooltip(s.status_tail_tip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(tab) = this.active_session().cloned() {
+                                tab.update(cx, |sess, cx| sess.toggle_auto_reload(cx));
+                            }
+                        })),
+                )
+                .right(
+                    Button::new("sb-language")
+                        .xsmall()
+                        .with_variant(if self.language_picker_open {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .label(meta.lang_name)
+                        .tooltip(s.status_language_tip)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.language_picker_open {
+                                this.language_picker_open = false;
+                                cx.notify();
+                            } else {
+                                this.open_language_picker(window, cx);
+                            }
+                        })),
+                )
+                .right(
+                    Button::new("sb-encoding")
+                        .xsmall()
+                        .with_variant(if self.encoding_picker_open {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .label(meta.enc.display_name())
+                        .tooltip(s.status_encoding_tip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.language_picker_open = false;
+                            this.encoding_picker_open = !this.encoding_picker_open;
+                            cx.notify();
+                        })),
+                )
+                .right(
+                    Button::new("sb-wrap")
+                        .xsmall()
+                        .ghost()
+                        .label(if meta.wrap_capped {
+                            s.status_wrap_capped
+                        } else if self.config.word_wrap {
+                            s.status_wrap_on
+                        } else {
+                            s.status_wrap_off
+                        })
+                        .tooltip(s.toggle_wrap)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.config.word_wrap = !this.config.word_wrap;
+                            this.save_config();
+                            this.apply_preferences_to_all(window, cx);
+                        })),
+                )
+                .right(
+                    Button::new("sb-font-size")
+                        .xsmall()
+                        .ghost()
+                        .label(format!("{}px", self.config.font_size.round() as i32))
+                        .tooltip(s.open_settings)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(cx);
+                        })),
+                );
+            if meta.is_md || meta.is_table {
+                status_bar = status_bar.right(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .child(mode_label),
+                );
+            }
+        } else {
+            status_bar = status_bar.left(div().px_1p5().text_color(colors.muted_foreground).child(
+                if self.loading_path.is_some() {
+                    s.status_loading_file
+                } else {
+                    s.status_ready
+                },
+            ));
+            status_bar = status_bar.right(
+                Button::new("sb-locale")
+                    .xsmall()
+                    .ghost()
+                    .icon(LucideIcon::Globe)
+                    .label(self.config.locale.display_name())
+                    .tooltip(s.switch_language)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.config.locale = this.config.locale.next();
+                        this.save_config();
+                        this.apply_preferences_to_all(window, cx);
+                    })),
+            );
+        }
+
+        status_bar
+    }
+}

@@ -153,20 +153,27 @@ impl Document {
         })
     }
 
+    pub fn cancel_indexing(&self) {
+        self.cancel_flag.read().store(true, Ordering::Relaxed);
+    }
+
     fn start_background_indexing(self: &Arc<Self>) {
         if self.index.read().is_complete() {
             return;
         }
-        let doc = Arc::clone(self);
+        let weak = Arc::downgrade(self);
         let cancel = Arc::clone(&self.cancel_flag.read());
         thread::Builder::new()
             .name("gmtext-indexer".into())
             .spawn(move || {
-                let bytes = doc.store.as_bytes();
                 loop {
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
+                    let Some(doc) = weak.upgrade() else {
+                        return;
+                    };
+                    let bytes = doc.store.as_bytes();
                     let params = {
                         let guard = doc.index.read();
                         guard.next_chunk_params(bytes.len(), BG_CHUNK_BYTES)
@@ -183,6 +190,9 @@ impl Document {
                         enc,
                         segment_start,
                     );
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let mut guard = doc.index.write();
                     if guard.is_complete() {
                         return;
@@ -600,5 +610,20 @@ mod tests {
         assert!(is_markdown_path(Path::new("README.MD")));
         assert!(is_markdown_path(Path::new("notes.markdown")));
         assert!(!is_markdown_path(Path::new("main.rs")));
+    }
+
+    #[test]
+    fn background_indexer_cancels_and_drops_when_owner_drops() {
+        let payload = vec![b'a'; 16 * 1024 * 1024];
+        let doc = Document::from_bytes("huge_cancel.txt", payload);
+        let weak = Arc::downgrade(&doc);
+        doc.cancel_indexing();
+        drop(doc);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while weak.strong_count() > 0 && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(weak.strong_count(), 0);
     }
 }

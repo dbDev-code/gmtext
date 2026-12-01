@@ -43,9 +43,11 @@ use crate::ui::document::tab_session::{TabSession, TabSessionEvent, ViewerPrefs}
 use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
 use crate::ui::shell::command_palette::{CommandPaletteModal, PaletteCommand, PaletteEvent};
 use crate::ui::shell::goto_line::{GotoLineEvent, GotoLineModal};
-use crate::ui::shell::sidebar::{Sidebar, SidebarEvent};
+use crate::ui::shell::sidebar::{Sidebar, SidebarBookmarkItem, SidebarEvent};
 use crate::ui::shell::tray::{TrayCommand, TrayController, hide_window, show_and_focus_window};
-use crate::ui::shell::welcome::{RecentFileEntry, WelcomeProps, format_file_size, render_welcome};
+use crate::ui::shell::welcome::{
+    RecentFileEntry, WelcomeHandlers, WelcomeProps, format_file_size, render_welcome,
+};
 use gmtext::single_instance::SingleInstanceServer;
 
 const HEADER_HEIGHT: f32 = 38.0;
@@ -92,6 +94,7 @@ pub struct GmtextApp {
     toast_message: Option<(String, bool, Instant)>,
     toast_generation: u64,
     recent_entries: Vec<RecentFileEntry>,
+    recent_generation: u64,
     tray: Option<TrayController>,
     single_instance: Option<SingleInstanceServer>,
     quitting: bool,
@@ -127,7 +130,7 @@ impl GmtextApp {
 
         let locale = config.locale;
         let s_init = strings(locale);
-        let sidebar = cx.new(|cx| Sidebar::new(locale, initial_folder.clone(), cx));
+        let sidebar = cx.new(|cx| Sidebar::new(locale, initial_folder.clone(), window, cx));
         let goto_modal = cx.new(|cx| GotoLineModal::new(locale, window, cx));
         let settings_modal =
             cx.new(|cx| SettingsModal::new(config.clone(), config_store.path().to_path_buf(), cx));
@@ -163,7 +166,7 @@ impl GmtextApp {
             }
         };
 
-        let recent_entries = build_recent_entries(&config);
+        let recent_entries = build_recent_entries_fast(&config);
 
         let mut app = Self {
             config_store,
@@ -189,6 +192,7 @@ impl GmtextApp {
             toast_message: None,
             toast_generation: 0,
             recent_entries,
+            recent_generation: 0,
             tray,
             single_instance,
             quitting: false,
@@ -239,6 +243,7 @@ impl GmtextApp {
         app.start_external_file_watcher(cx);
         app.start_tray_poller(window, cx);
         app.start_ipc_poller(window, cx);
+        app.refresh_recent_entries(cx);
 
         for p in initial_paths {
             if p.is_file() {
@@ -283,20 +288,17 @@ impl GmtextApp {
     }
 
     fn start_tray_poller(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tray.is_none() {
+        let Some(tray) = &self.tray else {
             return;
-        }
+        };
+        let waiter = tray.waiter();
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
+            while let Some(cmds) = waiter.recv().await {
                 let keep_going = this
                     .update_in(cx, |this, window, cx| {
-                        let Some(tray) = &this.tray else {
+                        if this.tray.is_none() {
                             return false;
-                        };
-                        let cmds = tray.drain_commands();
+                        }
                         for cmd in cmds {
                             match cmd {
                                 TrayCommand::ShowWindow => {
@@ -341,20 +343,17 @@ impl GmtextApp {
     }
 
     fn start_ipc_poller(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.single_instance.is_none() {
+        let Some(server) = &self.single_instance else {
             return;
-        }
+        };
+        let waiter = server.waiter();
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
+            while let Some(requests) = waiter.recv().await {
                 let keep_going = this
                     .update_in(cx, |this, window, cx| {
-                        let requests = match &this.single_instance {
-                            Some(server) => server.drain_requests(),
-                            None => return false,
-                        };
+                        if this.single_instance.is_none() {
+                            return false;
+                        }
                         for request in requests {
                             if request.focus {
                                 show_and_focus_window(window);
@@ -438,8 +437,29 @@ impl GmtextApp {
         }
     }
 
-    fn refresh_recent_entries(&mut self) {
-        self.recent_entries = build_recent_entries(&self.config);
+    fn refresh_recent_entries(&mut self, cx: &mut Context<Self>) {
+        self.recent_generation = self.recent_generation.wrapping_add(1);
+        let expected = self.recent_generation;
+        self.recent_entries = build_recent_entries_fast(&self.config);
+        if self.config.recent_files.is_empty() {
+            return;
+        }
+        let paths = self.config.recent_files.clone();
+        let opened_at = self.config.recent_opened_at.clone();
+        cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move { build_recent_entries_with_metadata(&paths, &opened_at) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.recent_generation != expected {
+                    return;
+                }
+                this.recent_entries = entries;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_toast(&mut self, msg: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
@@ -468,29 +488,46 @@ impl GmtextApp {
     fn sync_sidebar_toc(&self, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session() {
             let sess = session.read(cx);
-            let is_md = sess.document().is_markdown();
+            let doc = sess.document();
+            let is_md = doc.is_markdown();
             let toc = sess.toc_items();
-            let active_path = Some(sess.document().path().to_path_buf());
+            let physical_line = doc.physical_line(sess.active_line(cx));
+            let active_path = Some(doc.path().to_path_buf());
+            let bookmark_items: Vec<SidebarBookmarkItem> = {
+                let entries = self.bookmarks.borrow().entries(doc.path());
+                entries
+                    .into_iter()
+                    .map(|entry| {
+                        let preview = doc
+                            .read_line(entry.line)
+                            .map(|l| truncate_preview(l.text.trim(), 120))
+                            .unwrap_or_default();
+                        SidebarBookmarkItem {
+                            line: entry.line,
+                            preview,
+                            note: entry.note,
+                        }
+                    })
+                    .collect()
+            };
             self.sidebar.update(cx, |sb, cx| {
                 sb.set_toc(is_md, toc, cx);
+                sb.set_active_source_line(physical_line, cx);
+                sb.set_bookmarks(true, bookmark_items, cx);
                 sb.set_active_file(active_path, cx);
             });
         } else {
             self.sidebar.update(cx, |sb, cx| {
                 sb.set_toc(false, Vec::new(), cx);
+                sb.set_active_source_line(0, cx);
+                sb.set_bookmarks(false, Vec::new(), cx);
                 sb.set_active_file(None, cx);
             });
         }
     }
 
     fn restore_saved_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved: Vec<SessionTabState> = self
-            .config
-            .session_tabs
-            .iter()
-            .filter(|t| t.path.is_file())
-            .cloned()
-            .collect();
+        let saved = self.config.session_tabs.clone();
         if saved.is_empty() {
             return;
         }
@@ -501,8 +538,15 @@ impl GmtextApp {
                 .spawn(async move {
                     let mut out = Vec::new();
                     for item in saved {
-                        if let Ok(doc) = Document::open(&item.path) {
-                            out.push((doc, item));
+                        if item.path.is_file()
+                            && let Ok(doc) = Document::open(&item.path)
+                        {
+                            let stamp = crate::ui::document::tab_session::read_file_stamp(
+                                doc.path(),
+                                doc.file_size(),
+                            );
+                            let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
+                            out.push((doc, highlighter, stamp, item));
                         }
                     }
                     out
@@ -514,9 +558,18 @@ impl GmtextApp {
                     return;
                 }
                 let prefs = ViewerPrefs::from_config(&this.config);
-                for (doc, item) in loaded {
-                    let session = cx
-                        .new(|cx| TabSession::new(doc, prefs, this.bookmarks.clone(), window, cx));
+                for (doc, highlighter, stamp, item) in loaded {
+                    let session = cx.new(|cx| {
+                        TabSession::new(
+                            doc,
+                            highlighter,
+                            stamp,
+                            prefs,
+                            this.bookmarks.clone(),
+                            window,
+                            cx,
+                        )
+                    });
                     let mode = item.view_mode.map(|m| match m {
                         DefaultMdMode::Source => MarkdownViewMode::Source,
                         DefaultMdMode::Preview => MarkdownViewMode::Preview,
@@ -542,48 +595,32 @@ impl GmtextApp {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_win_ctrl(
-    id: &'static str,
-    icon: ComponentIcon,
-    area: WindowControlArea,
-    is_close: bool,
-    is_windows: bool,
-    colors: &gpui_component::ThemeColor,
-    on_click_non_win: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let hover_bg = if is_close {
-        colors.danger
-    } else {
-        colors.secondary_hover
-    };
-    let hover_fg = if is_close {
-        colors.danger_foreground
-    } else {
-        colors.foreground
-    };
-
-    div()
-        .id(id)
-        .w(px(40.0))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(colors.muted_foreground)
-        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-        .when(is_windows, |d| d.window_control_area(area))
-        .when(!is_windows, |d| d.on_click(on_click_non_win))
-        .child(Icon::new(icon).small())
-}
-
-fn build_recent_entries(config: &AppConfig) -> Vec<RecentFileEntry> {
+fn build_recent_entries_fast(config: &AppConfig) -> Vec<RecentFileEntry> {
     config
         .recent_files
         .iter()
         .map(|path| {
             let key = path.to_string_lossy();
             let opened_ts = config.recent_opened_at.get(key.as_ref()).copied();
+            RecentFileEntry {
+                path: path.clone(),
+                size_bytes: None,
+                timestamp_secs: opened_ts,
+                metadata_loaded: false,
+            }
+        })
+        .collect()
+}
+
+fn build_recent_entries_with_metadata(
+    paths: &[PathBuf],
+    opened_at: &std::collections::HashMap<String, u64>,
+) -> Vec<RecentFileEntry> {
+    paths
+        .iter()
+        .map(|path| {
+            let key = path.to_string_lossy();
+            let opened_ts = opened_at.get(key.as_ref()).copied();
             match fs::metadata(path) {
                 Ok(meta) if meta.is_file() => {
                     let mtime_ts = meta
@@ -595,63 +632,33 @@ fn build_recent_entries(config: &AppConfig) -> Vec<RecentFileEntry> {
                         path: path.clone(),
                         size_bytes: Some(meta.len()),
                         timestamp_secs: opened_ts.or(mtime_ts),
+                        metadata_loaded: true,
                     }
                 }
                 _ => RecentFileEntry {
                     path: path.clone(),
                     size_bytes: None,
                     timestamp_secs: opened_ts,
+                    metadata_loaded: true,
                 },
             }
         })
         .collect()
 }
 
-fn format_bytes(bytes: u64) -> String {
-    format_file_size(bytes)
-}
-
-fn lightbox_frame_dims(state: &MermaidLightboxState, window: &Window) -> (f32, f32) {
-    match state.frame_bounds.get() {
-        Some(b) if f32::from(b.size.width) > 100.0 && f32::from(b.size.height) > 100.0 => {
-            (f32::from(b.size.width), f32::from(b.size.height))
-        }
-        _ => {
-            let vp = window.viewport_size();
-            (
-                (f32::from(vp.width) * 0.90).max(400.0),
-                (f32::from(vp.height) * 0.78).max(300.0),
-            )
-        }
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let mut iter = text.char_indices();
+    if let Some((idx, _)) = iter.nth(max_chars) {
+        format!("{}…", &text[..idx])
+    } else {
+        text.to_string()
     }
-}
-
-fn zoom_lightbox_around_center(state: &mut MermaidLightboxState, new_zoom: f32) {
-    let old_zoom = state.zoom;
-    if (new_zoom - old_zoom).abs() <= 0.001 {
-        return;
-    }
-    let ratio = new_zoom / old_zoom;
-    let (cx, cy) = match state.frame_bounds.get() {
-        Some(b) => (
-            f32::from(b.size.width) * 0.5,
-            f32::from(b.size.height) * 0.5,
-        ),
-        None => (450.0, 280.0),
-    };
-    let nx = cx - (cx - f32::from(state.pan.x)) * ratio;
-    let ny = cy - (cy - f32::from(state.pan.y)) * ratio;
-    state.zoom = new_zoom;
-    state.pan = point(px(nx), px(ny));
-}
-
-fn center_lightbox_at_zoom(state: &mut MermaidLightboxState, zoom: f32, window: &Window) {
-    let (bw, bh) = lightbox_frame_dims(state, window);
-    let (dw, dh) = state.diagram.size();
-    state.zoom = zoom;
-    state.pan = point(px((bw - dw * zoom) * 0.5), px((bh - dh * zoom) * 0.5));
 }
 
 mod actions;
+mod header;
+mod lightbox;
+mod overlays;
 mod render;
+mod status_bar;
 mod tabs;

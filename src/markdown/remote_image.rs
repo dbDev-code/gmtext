@@ -31,6 +31,14 @@ static REMOTE_CACHE: LazyLock<Mutex<HashMap<String, RemoteImageState>>> =
 
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+static HTTP_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(12)))
+        .max_redirects(5)
+        .build();
+    config.into()
+});
+
 fn remote_cache_dir() -> &'static Path {
     CACHE_DIR.get_or_init(|| {
         ProjectDirs::from("com", "gmtext", "Gmtext")
@@ -62,13 +70,15 @@ fn find_cached_file_in(dir: &Path, key: &str) -> Option<PathBuf> {
     None
 }
 
+/// Returns the in-memory cached state for `url` without touching disk.
+pub fn lookup_remote_image_in_memory(url: &str) -> Option<RemoteImageState> {
+    REMOTE_CACHE.lock().get(url).cloned()
+}
+
 /// Returns the current cached state for `url`, checking disk cache on first lookup.
 pub fn lookup_remote_image(url: &str) -> Option<RemoteImageState> {
-    {
-        let guard = REMOTE_CACHE.lock();
-        if let Some(state) = guard.get(url) {
-            return Some(state.clone());
-        }
+    if let Some(state) = lookup_remote_image_in_memory(url) {
+        return Some(state);
     }
 
     let key = url_cache_key(url);
@@ -78,6 +88,18 @@ pub fn lookup_remote_image(url: &str) -> Option<RemoteImageState> {
         return Some(state);
     }
     None
+}
+
+/// Claims responsibility for resolving `url` without touching disk on the calling thread.
+///
+/// Returns `true` only once per URL while uncached in memory.
+pub fn enqueue_remote_image_fetch(url: &str) -> bool {
+    let mut guard = REMOTE_CACHE.lock();
+    if guard.contains_key(url) {
+        return false;
+    }
+    guard.insert(url.to_string(), RemoteImageState::Loading);
+    true
 }
 
 /// Claims responsibility for fetching `url`.
@@ -95,6 +117,17 @@ pub fn begin_remote_image_fetch(url: &str) -> bool {
     }
     guard.insert(url.to_string(), RemoteImageState::Loading);
     true
+}
+
+/// Checks the disk cache and otherwise downloads, validates, and caches `url` (background thread).
+pub fn resolve_or_fetch_remote_image_blocking(url: &str) -> RemoteImageState {
+    let key = url_cache_key(url);
+    if let Some(path) = find_cached_file_in(remote_cache_dir(), &key) {
+        let state = RemoteImageState::Ready(path);
+        REMOTE_CACHE.lock().insert(url.to_string(), state.clone());
+        return state;
+    }
+    fetch_remote_image_blocking(url)
 }
 
 /// Downloads, validates, and caches `url` synchronously (call from a background thread).
@@ -172,13 +205,7 @@ fn download_and_cache(url: &str, cache_dir: &Path) -> Result<PathBuf, String> {
     if is_blocked_host(url) {
         return Err("Refusing to fetch a loopback, private, or link-local image host".to_string());
     }
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(12)))
-        .max_redirects(5)
-        .build();
-    let agent: ureq::Agent = config.into();
-
-    let mut response = agent
+    let mut response = HTTP_AGENT
         .get(url)
         .header("User-Agent", "Gmtext/0.1")
         .header(

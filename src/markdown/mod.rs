@@ -28,6 +28,8 @@ pub use preview::{
     ImageDisplay, ImageNotice, collect_remote_image_urls, find_anchor_block, plan_image,
 };
 pub use remote_image::{
-    RemoteImageState, begin_remote_image_fetch, fetch_remote_image_blocking, lookup_remote_image,
+    RemoteImageState, begin_remote_image_fetch, enqueue_remote_image_fetch,
+    fetch_remote_image_blocking, lookup_remote_image, lookup_remote_image_in_memory,
+    resolve_or_fetch_remote_image_blocking,
 };
 pub use sync::{ScrollSyncGuard, SyncOrigin, block_to_source_line, source_line_to_block};

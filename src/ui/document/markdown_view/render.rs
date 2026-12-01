@@ -101,7 +101,14 @@ pub(super) fn render_block(
                 .as_deref()
                 .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"));
             let parsed_mermaid = if is_mermaid {
-                parse_mermaid(code).map(Arc::new)
+                let mut cache = ctx.mermaid_cache.borrow_mut();
+                if let Some(hit) = cache.get(&block_key) {
+                    hit.clone()
+                } else {
+                    let parsed = parse_mermaid(code).map(Arc::new);
+                    cache.insert(block_key, parsed.clone());
+                    parsed
+                }
             } else {
                 None
             };
@@ -357,10 +364,21 @@ pub(super) fn render_block(
             let block_key = top_block_ix.unwrap_or_else(|| stable_hash_str(id_prefix));
             let is_copied = ctx.copied_block == Some(block_key);
             let view_entity = ctx.view_entity.clone();
+            let nodes = {
+                let mut cache = ctx.math_cache.borrow_mut();
+                if let Some(hit) = cache.get(&block_key) {
+                    Arc::clone(hit)
+                } else {
+                    let parsed = Arc::new(parse_math(tex));
+                    cache.insert(block_key, Arc::clone(&parsed));
+                    parsed
+                }
+            };
             render_math_block(
                 MathRenderProps {
                     id_prefix,
                     tex,
+                    nodes: &nodes,
                     base_fs: ctx.base_fs,
                     is_dark: ctx.is_dark,
                     colors: &ctx.colors,

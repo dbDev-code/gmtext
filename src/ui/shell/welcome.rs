@@ -1,6 +1,7 @@
 //! Welcome page displayed when no document tabs are open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike as _, Local, TimeZone as _, Timelike as _};
@@ -18,44 +19,81 @@ use gpui_kit_assets::IconName as LucideIcon;
 use crate::i18n::{Locale, strings};
 use crate::ui::common::file_icons::file_icon_and_color;
 
+const MOD_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
 /// Display entry for a recent file with cached size and last-opened/modified timestamp.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFileEntry {
     pub path: PathBuf,
     pub size_bytes: Option<u64>,
     pub timestamp_secs: Option<u64>,
+    pub metadata_loaded: bool,
 }
 
 pub struct WelcomeProps<'a> {
     pub locale: Locale,
     pub recent_files: &'a [RecentFileEntry],
+    pub recent_folder: Option<&'a Path>,
+    pub saved_session_count: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub type WelcomeAction<V> = Box<dyn Fn(&mut V, &mut Window, &mut Context<V>) + 'static>;
+pub type WelcomePathAction<V> = Rc<dyn Fn(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static>;
+
+pub struct WelcomeHandlers<V: 'static> {
+    pub on_open_file: WelcomeAction<V>,
+    pub on_open_folder: WelcomeAction<V>,
+    pub on_open_recent_folder: WelcomePathAction<V>,
+    pub on_restore_session: WelcomeAction<V>,
+    pub on_open_recent: WelcomePathAction<V>,
+    pub on_remove_recent: WelcomePathAction<V>,
+    pub on_clear_recent: WelcomeAction<V>,
+}
+
 pub fn render_welcome<V: 'static>(
     props: WelcomeProps<'_>,
-    on_open_file: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    on_open_folder: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    on_open_settings: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    on_open_recent: impl Fn(&mut V, PathBuf, &mut Window, &mut Context<V>) + Clone + 'static,
-    on_remove_recent: impl Fn(&mut V, PathBuf, &mut Window, &mut Context<V>) + Clone + 'static,
-    on_clear_recent: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    handlers: WelcomeHandlers<V>,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
     let s = strings(props.locale);
     let colors = cx.theme().colors;
+    let is_dark = cx.theme().is_dark();
 
-    let shortcuts = [
-        ("Ctrl+O", s.shortcut_open_file),
-        ("Ctrl+P", s.shortcut_quick_open),
-        ("Ctrl+Shift+P", s.shortcut_command_palette),
-        ("Ctrl+F", s.shortcut_search),
-        ("Ctrl+G", s.shortcut_goto_line),
-        ("Ctrl+1 / 2 / 3", s.shortcut_modes),
-        ("Alt+Z", s.shortcut_wrap),
-        ("Ctrl+B", s.shortcut_sidebar),
-        ("Ctrl+,", s.shortcut_settings),
+    let shortcuts: [(String, &'static str); 10] = [
+        (format!("{MOD_KEY}+O"), s.shortcut_open_file),
+        (format!("{MOD_KEY}+P"), s.shortcut_quick_open),
+        (format!("{MOD_KEY}+Shift+P"), s.shortcut_command_palette),
+        (format!("{MOD_KEY}+F"), s.shortcut_search),
+        (format!("{MOD_KEY}+G"), s.shortcut_goto_line),
+        (format!("F2 / {MOD_KEY}+F2"), s.shortcut_bookmark),
+        (format!("{MOD_KEY}+1 / 2 / 3"), s.shortcut_modes),
+        ("Alt+Z".to_string(), s.shortcut_wrap),
+        (format!("{MOD_KEY}+B"), s.shortcut_sidebar),
+        (format!("{MOD_KEY}+,"), s.shortcut_settings),
     ];
+
+    let recent_folder_info = props.recent_folder.map(|folder| {
+        let name = folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| folder.display().to_string());
+        (folder.to_path_buf(), name)
+    });
+
+    let WelcomeHandlers {
+        on_open_file,
+        on_open_folder,
+        on_open_recent_folder,
+        on_restore_session,
+        on_open_recent,
+        on_remove_recent,
+        on_clear_recent,
+    } = handlers;
 
     div()
         .id("welcome-screen")
@@ -65,68 +103,65 @@ pub fn render_welcome<V: 'static>(
         .flex()
         .items_center()
         .justify_center()
-        .p_8()
+        .p_6()
         .child(
             div()
                 .w_full()
-                .max_w(px(780.0))
+                .max_w(px(860.0))
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap_5()
                 // Header
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_2()
+                        .items_center()
+                        .gap_3p5()
+                        .child(
+                            img("brand/gmtext.png")
+                                .w(px(48.0))
+                                .h(px(48.0))
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .rounded_lg()
+                                .flex_shrink_0(),
+                        )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    img("brand/gmtext.png")
-                                        .w(px(52.0))
-                                        .h(px(52.0))
-                                        .object_fit(gpui::ObjectFit::Contain)
-                                        .rounded_lg()
-                                        .flex_shrink_0(),
-                                )
+                                .flex_col()
+                                .gap_1()
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
                                         .flex()
-                                        .flex_col()
-                                        .gap_1()
+                                        .items_center()
+                                        .gap_2()
                                         .child(
                                             div()
-                                                .flex()
-                                                .items_baseline()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(28.0))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(colors.foreground)
-                                                        .child(s.welcome_title),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0))
-                                                        .text_color(colors.muted_foreground)
-                                                        .child(format!(
-                                                            "v{}",
-                                                            env!("CARGO_PKG_VERSION")
-                                                        )),
-                                                ),
+                                                .text_size(px(26.0))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(colors.foreground)
+                                                .child(s.welcome_title),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(14.0))
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .bg(colors.muted)
+                                                .border_1()
+                                                .border_color(colors.border)
+                                                .text_size(px(11.0))
                                                 .text_color(colors.muted_foreground)
-                                                .child(s.welcome_subtitle),
+                                                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .text_color(colors.muted_foreground)
+                                        .child(s.welcome_subtitle),
                                 ),
                         ),
                 )
@@ -134,8 +169,9 @@ pub fn render_welcome<V: 'static>(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap_2p5()
+                        .gap_2()
                         .child(
                             Button::new("welcome-open-file")
                                 .primary()
@@ -154,32 +190,55 @@ pub fn render_welcome<V: 'static>(
                                     on_open_folder(this, window, cx);
                                 })),
                         )
-                        .child(
-                            Button::new("welcome-open-settings")
-                                .ghost()
-                                .icon(LucideIcon::Settings)
-                                .label(s.settings_title)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    on_open_settings(this, window, cx);
-                                })),
-                        ),
+                        .when_some(recent_folder_info, |d, (folder_path, folder_name)| {
+                            d.child(
+                                Button::new("welcome-reopen-folder")
+                                    .outline()
+                                    .icon(LucideIcon::Folder)
+                                    .label(format!("{}: {}", s.welcome_reopen_folder, folder_name))
+                                    .tooltip(folder_path.display().to_string())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        on_open_recent_folder(
+                                            this,
+                                            folder_path.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .when(props.saved_session_count > 0, |d| {
+                            d.child(
+                                Button::new("welcome-restore-session")
+                                    .outline()
+                                    .icon(LucideIcon::FileClock)
+                                    .label(format!(
+                                        "{} ({})",
+                                        s.welcome_restore_session, props.saved_session_count
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        on_restore_session(this, window, cx);
+                                    })),
+                            )
+                        }),
                 )
-                // Recent files + Shortcuts two-column grid
+                // Recent files (protagonist) + Shortcuts (compact rail)
                 .child(
                     div()
                         .w_full()
                         .flex()
+                        .items_stretch()
                         .gap_5()
-                        // Recent files
+                        // Recent files card
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .p_4()
-                                .rounded_lg()
+                                .rounded_xl()
                                 .border_1()
                                 .border_color(colors.border)
-                                .bg(colors.muted.opacity(0.32))
+                                .bg(colors.muted.opacity(0.24))
                                 .flex()
                                 .flex_col()
                                 .gap_2p5()
@@ -191,10 +250,30 @@ pub fn render_welcome<V: 'static>(
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(13.0))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(colors.foreground)
-                                                .child(s.recent_files),
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.0))
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(colors.foreground)
+                                                        .child(s.recent_files),
+                                                )
+                                                .when(!props.recent_files.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(colors.muted)
+                                                            .text_size(px(10.5))
+                                                            .text_color(colors.muted_foreground)
+                                                            .child(
+                                                                props.recent_files.len().to_string(),
+                                                            ),
+                                                    )
+                                                }),
                                         )
                                         .when(!props.recent_files.is_empty(), |d| {
                                             d.child(
@@ -216,7 +295,7 @@ pub fn render_welcome<V: 'static>(
                                         .id("welcome-recent-scroll")
                                         .flex_1()
                                         .min_h_0()
-                                        .max_h(px(260.0))
+                                        .max_h(px(300.0))
                                         .overflow_y_scroll()
                                         .flex()
                                         .flex_col()
@@ -224,9 +303,10 @@ pub fn render_welcome<V: 'static>(
                                         .when(props.recent_files.is_empty(), |d| {
                                             d.child(
                                                 div()
-                                                    .py_6()
+                                                    .py_8()
                                                     .text_size(px(12.5))
                                                     .text_color(colors.muted_foreground)
+                                                    .text_center()
                                                     .child(s.no_recent_files),
                                             )
                                         })
@@ -239,7 +319,13 @@ pub fn render_welcome<V: 'static>(
                                             .unwrap_or("file")
                                             .to_string()
                                             .into();
-                                        let full: SharedString = path.display().to_string().into();
+                                        let parent_dir: SharedString = path
+                                            .parent()
+                                            .map(|p| p.display().to_string())
+                                            .unwrap_or_default()
+                                            .into();
+                                        let full_tip: SharedString =
+                                            path.display().to_string().into();
                                         let meta_label: SharedString = match (
                                             entry.size_bytes,
                                             entry.timestamp_secs,
@@ -251,23 +337,34 @@ pub fn render_welcome<V: 'static>(
                                             )
                                             .into(),
                                             (Some(sz), None) => format_file_size(sz).into(),
+                                            (None, Some(ts)) if !entry.metadata_loaded => {
+                                                format_recent_time(ts, props.locale).into()
+                                            }
+                                            (None, _) if !entry.metadata_loaded => "".into(),
                                             (None, _) => s.recent_missing.into(),
                                         };
-                                        let is_missing = entry.size_bytes.is_none();
+                                        let is_missing =
+                                            entry.metadata_loaded && entry.size_bytes.is_none();
                                         let path_clone = path.clone();
                                         let remove_path = path.clone();
                                         let cb = on_open_recent.clone();
                                         let remove_cb = on_remove_recent.clone();
                                         let (icon_name, icon_color) =
-                                            file_icon_and_color(path, cx.theme().is_dark());
+                                            file_icon_and_color(path, is_dark);
 
                                         div()
                                             .id(("recent-item", ix))
                                             .px_2p5()
-                                            .py_1p5()
-                                            .rounded_md()
+                                            .py_2()
+                                            .rounded_lg()
                                             .cursor_pointer()
                                             .hover(|st| st.bg(colors.list_hover))
+                                            .tooltip(move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::new(
+                                                    full_tip.clone(),
+                                                )
+                                                .build(window, cx)
+                                            })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cb(this, path_clone.clone(), window, cx);
                                             }))
@@ -276,7 +373,14 @@ pub fn render_welcome<V: 'static>(
                                             .gap_2p5()
                                             .child(
                                                 div()
+                                                    .w(px(28.0))
+                                                    .h(px(28.0))
+                                                    .rounded_md()
+                                                    .bg(icon_color.opacity(0.12))
                                                     .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
                                                     .text_color(icon_color)
                                                     .child(Icon::new(icon_name).small()),
                                             )
@@ -304,7 +408,7 @@ pub fn render_welcome<V: 'static>(
                                                                 colors.muted_foreground.opacity(0.8),
                                                             )
                                                             .truncate()
-                                                            .child(full),
+                                                            .child(parent_dir),
                                                     ),
                                             )
                                             .child(
@@ -313,17 +417,19 @@ pub fn render_welcome<V: 'static>(
                                                     .flex()
                                                     .items_center()
                                                     .gap_1p5()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.0))
-                                                            .line_height(px(20.0))
-                                                            .text_color(if is_missing {
-                                                                colors.danger
-                                                            } else {
-                                                                colors.muted_foreground
-                                                            })
-                                                            .child(meta_label),
-                                                    )
+                                                    .when(!meta_label.is_empty(), |d| {
+                                                        d.child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .line_height(px(20.0))
+                                                                .text_color(if is_missing {
+                                                                    colors.danger
+                                                                } else {
+                                                                    colors.muted_foreground
+                                                                })
+                                                                .child(meta_label),
+                                                        )
+                                                    })
                                                     .child(
                                                         div()
                                                             .id(("recent-remove", ix))
@@ -373,33 +479,45 @@ pub fn render_welcome<V: 'static>(
                                     div()
                                         .flex_shrink_0()
                                         .mt_auto()
-                                        .pt_2p5()
-                                        .border_t_1()
-                                        .border_color(colors.border.opacity(0.6))
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .bg(colors.background.opacity(0.65))
+                                        .border_1()
+                                        .border_color(colors.border.opacity(0.75))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_1p5()
                                         .text_size(px(11.5))
-                                        .text_color(colors.muted_foreground.opacity(0.8))
-                                        .text_center()
+                                        .text_color(colors.muted_foreground)
+                                        .child(Icon::new(LucideIcon::FilePlus).xsmall())
                                         .child(s.welcome_drop_hint),
                                 ),
                         )
-                        // Shortcuts card
+                        // Compact shortcuts rail
                         .child(
                             div()
-                                .w(px(290.0))
+                                .w(px(272.0))
                                 .flex_shrink_0()
                                 .p_4()
-                                .rounded_lg()
+                                .rounded_xl()
                                 .border_1()
                                 .border_color(colors.border)
-                                .bg(colors.muted.opacity(0.32))
+                                .bg(colors.muted.opacity(0.24))
                                 .flex()
                                 .flex_col()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
+                                        .pb_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
                                         .text_size(px(13.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(colors.foreground)
+                                        .child(Icon::new(LucideIcon::Keyboard).xsmall())
                                         .child(s.shortcuts_title),
                                 )
                                 .children(shortcuts.into_iter().map(|(keys, desc)| {
@@ -407,20 +525,27 @@ pub fn render_welcome<V: 'static>(
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap_2()
                                         .py_0p5()
-                                        .text_size(px(12.0))
+                                        .text_size(px(11.5))
                                         .child(
-                                            div().text_color(colors.muted_foreground).child(desc),
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(colors.muted_foreground)
+                                                .child(desc),
                                         )
                                         .child(
                                             div()
-                                                .px_2()
+                                                .flex_shrink_0()
+                                                .px_1p5()
                                                 .py_0p5()
                                                 .rounded_sm()
-                                                .bg(colors.muted)
+                                                .bg(colors.background.opacity(0.85))
                                                 .border_1()
                                                 .border_color(colors.border)
-                                                .text_size(px(11.0))
+                                                .text_size(px(10.5))
                                                 .font_family(cx.theme().mono_font_family.clone())
                                                 .text_color(colors.foreground)
                                                 .child(keys),

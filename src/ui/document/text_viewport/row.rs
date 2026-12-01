@@ -85,7 +85,15 @@ impl TextViewport {
 
         let is_active = line_idx == self.active_line;
         let is_flashed = self.flash_line.is_some_and(|(fl, _)| fl == line_idx);
-        let is_bookmarked = self.bookmarks.borrow().contains(self.doc.path(), line_idx);
+        let (is_bookmarked, bookmark_note) = {
+            let store = self.bookmarks.borrow();
+            (
+                store.contains_key(&self.bookmark_key, line_idx),
+                store
+                    .note_for_key(&self.bookmark_key, line_idx)
+                    .map(ToOwned::to_owned),
+            )
+        };
         let is_hovered = self.hovered_gutter_line == Some(line_idx);
 
         let highlights = if line_text.is_empty() {
@@ -115,7 +123,7 @@ impl TextViewport {
                     .w(gutter_w)
                     .flex_shrink_0()
                     .bg(colors.background)
-                    .when(self.show_line_numbers, |d| d.cursor(CursorStyle::Arrow))
+                    .cursor(CursorStyle::Arrow)
                     .when(is_active, |d| d.border_l_2().border_color(colors.primary))
                     .border_r_1()
                     .border_color(colors.border.opacity(0.45))
@@ -123,11 +131,12 @@ impl TextViewport {
                         div()
                             .h(row_h)
                             .w_full()
-                            .pl_2()
-                            .pr_3()
+                            .pl(px(4.0))
+                            .pr(px(8.0))
                             .flex()
                             .items_center()
-                            .justify_end()
+                            .justify_between()
+                            .gap(px(2.0))
                             .text_size(px((self.font_size * 0.85).max(11.0)))
                             .text_color(if is_active {
                                 colors.foreground
@@ -136,14 +145,19 @@ impl TextViewport {
                             })
                             .child({
                                 let tip: SharedString = if is_bookmarked {
-                                    s.bookmark_remove.into()
+                                    match bookmark_note {
+                                        Some(note) => {
+                                            format!("{} · {note}", s.bookmark_remove).into()
+                                        }
+                                        None => s.bookmark_remove.into(),
+                                    }
                                 } else {
                                     s.bookmark_add.into()
                                 };
                                 let dot_entity = entity.clone();
                                 div()
                                     .id(("bookmark-dot", line_idx))
-                                    .w(px(14.0))
+                                    .w(px(12.0))
                                     .h_full()
                                     .flex_shrink_0()
                                     .flex()
@@ -161,8 +175,8 @@ impl TextViewport {
                                     })
                                     .child(
                                         div()
-                                            .w(px(8.0))
-                                            .h(px(8.0))
+                                            .w(px(7.0))
+                                            .h(px(7.0))
                                             .rounded_full()
                                             .when(is_bookmarked, |d| d.bg(colors.danger))
                                             .when(!is_bookmarked && is_hovered, |d| {
@@ -304,29 +318,35 @@ pub(super) fn merge_line_highlights(
             && text.is_char_boundary(r.end)
     };
 
-    let mut points =
-        Vec::with_capacity((syntax.len() + search.len() + usize::from(selection.is_some())) * 2);
-    for sp in syntax {
-        if valid(&sp.byte_range) {
-            points.push(sp.byte_range.start);
-            points.push(sp.byte_range.end);
-        }
+    let mut valid_syn: Vec<&LineSpan> = syntax.iter().filter(|sp| valid(&sp.byte_range)).collect();
+    valid_syn.sort_by_key(|sp| sp.byte_range.start);
+
+    let mut valid_search: Vec<&Range<usize>> = search.iter().filter(|r| valid(r)).collect();
+    valid_search.sort_by_key(|r| r.start);
+
+    let active_search = active_search.filter(|r| valid(r));
+    let selection = selection.filter(|r| valid(r));
+
+    let mut points = Vec::with_capacity(
+        (valid_syn.len()
+            + valid_search.len()
+            + usize::from(active_search.is_some())
+            + usize::from(selection.is_some()))
+            * 2,
+    );
+    for sp in &valid_syn {
+        points.push(sp.byte_range.start);
+        points.push(sp.byte_range.end);
     }
-    for r in search {
-        if valid(r) {
-            points.push(r.start);
-            points.push(r.end);
-        }
-    }
-    if let Some(r) = active_search
-        && valid(r)
-    {
+    for r in &valid_search {
         points.push(r.start);
         points.push(r.end);
     }
-    if let Some(ref sel) = selection
-        && valid(sel)
-    {
+    if let Some(r) = active_search {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    if let Some(ref sel) = selection {
         points.push(sel.start);
         points.push(sel.end);
     }
@@ -337,18 +357,28 @@ pub(super) fn merge_line_highlights(
     points.sort_unstable();
     points.dedup();
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(points.len().saturating_sub(1));
+    let mut syn_ix = 0usize;
+    let mut search_ix = 0usize;
     for pair in points.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         if a >= b {
             continue;
         }
+        while syn_ix < valid_syn.len() && valid_syn[syn_ix].byte_range.end <= a {
+            syn_ix += 1;
+        }
+        while search_ix < valid_search.len() && valid_search[search_ix].end <= a {
+            search_ix += 1;
+        }
+
         let mut style = HighlightStyle::default();
         let mut has_style = false;
 
-        if let Some(sp) = syntax
+        if let Some(sp) = valid_syn[syn_ix..]
             .iter()
-            .find(|sp| valid(&sp.byte_range) && sp.byte_range.start <= a && sp.byte_range.end >= b)
+            .take_while(|sp| sp.byte_range.start <= a)
+            .find(|sp| sp.byte_range.end >= b)
         {
             style.color = Some(rgb_u32_to_hsla(sp.rgb));
             if sp.bold {
@@ -361,22 +391,21 @@ pub(super) fn merge_line_highlights(
         }
 
         if let Some(act) = active_search
-            && valid(act)
             && act.start <= a
             && act.end >= b
         {
             style.background_color = Some(active_match_bg);
             has_style = true;
-        } else if search
+        } else if valid_search[search_ix..]
             .iter()
-            .any(|r| valid(r) && r.start <= a && r.end >= b)
+            .take_while(|r| r.start <= a)
+            .any(|r| r.end >= b)
         {
             style.background_color = Some(match_bg);
             has_style = true;
         }
 
         if let Some(ref sel) = selection
-            && valid(sel)
             && sel.start <= a
             && sel.end >= b
         {

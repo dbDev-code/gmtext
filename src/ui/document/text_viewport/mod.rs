@@ -73,6 +73,7 @@ type CopyFeedbackCallback = Box<dyn Fn(usize, bool, &mut Window, &mut App) + 'st
 type ScrollLineCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type ActiveLineCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type ContextMenuCallback = Box<dyn Fn(Point<Pixels>, bool, &mut Window, &mut App) + 'static>;
+type BookmarksChangedCallback = Box<dyn Fn(&mut App) + 'static>;
 type SearchLineCache = RefCell<LruCache<(u64, usize), Arc<Vec<Range<usize>>>>>;
 
 #[derive(Clone)]
@@ -119,6 +120,7 @@ pub struct TextViewport {
     active_line: usize,
     flash_line: Option<(usize, Instant)>,
     bookmarks: SharedBookmarks,
+    bookmark_key: String,
     last_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     rendered_rows: Rc<RefCell<Vec<RenderedLineLayout>>>,
     decoded_cache: RefCell<LruCache<usize, Arc<DecodedLine>>>,
@@ -130,6 +132,7 @@ pub struct TextViewport {
     on_scroll_callback: Option<ScrollLineCallback>,
     on_active_line_callback: Option<ActiveLineCallback>,
     on_context_menu: Option<ContextMenuCallback>,
+    on_bookmarks_changed: Option<BookmarksChangedCallback>,
     last_reported_top_line: usize,
     last_reported_active_line: usize,
 }
@@ -149,6 +152,7 @@ impl TextViewport {
         cx: &mut Context<Self>,
     ) -> Self {
         let id = ElementId::Name(format!("text-viewport-{}", cx.entity_id()).into());
+        let bookmark_key = crate::bookmarks::path_key(doc.path());
         let mut tv = Self {
             id,
             doc,
@@ -172,6 +176,7 @@ impl TextViewport {
             active_line: 0,
             flash_line: None,
             bookmarks,
+            bookmark_key,
             last_viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             rendered_rows: Rc::new(RefCell::new(Vec::new())),
             decoded_cache: RefCell::new(LruCache::new(
@@ -185,6 +190,7 @@ impl TextViewport {
             on_scroll_callback: None,
             on_active_line_callback: None,
             on_context_menu: None,
+            on_bookmarks_changed: None,
             last_reported_top_line: 0,
             last_reported_active_line: 0,
         };
@@ -198,6 +204,7 @@ impl TextViewport {
         highlighter: Arc<ViewportHighlighter>,
         cx: &mut Context<Self>,
     ) {
+        self.bookmark_key = crate::bookmarks::path_key(doc.path());
         self.doc = doc;
         self.highlighter = highlighter;
         self.selection = TextSelection::default();
@@ -290,8 +297,34 @@ impl TextViewport {
         self.on_context_menu = Some(Box::new(cb));
     }
 
+    pub fn set_on_bookmarks_changed(&mut self, cb: impl Fn(&mut App) + 'static) {
+        self.on_bookmarks_changed = Some(Box::new(cb));
+    }
+
     pub fn active_line(&self) -> usize {
         self.active_line
+    }
+
+    /// Returns the active single-line selection if small enough to seed search.
+    pub fn selected_single_line_text(&self) -> Option<String> {
+        if self.selection.is_empty() {
+            return None;
+        }
+        let (start, end) = self.selection.ordered();
+        if start.line != end.line {
+            return None;
+        }
+        let decoded = self.get_cached_line(start.line)?;
+        let s = floor_char_boundary(&decoded.text, start.col.min(decoded.text.len()));
+        let e = floor_char_boundary(&decoded.text, end.col.min(decoded.text.len()));
+        if s >= e || e - s > 200 {
+            return None;
+        }
+        let slice = &decoded.text[s..e];
+        if slice.is_empty() || slice.contains('\n') || slice.contains('\r') {
+            return None;
+        }
+        Some(slice.to_string())
     }
 
     /// Huge-file word-wrap skipping is not implemented.
@@ -514,14 +547,28 @@ impl TextViewport {
         px((self.font_size * self.line_height_ratio).round().max(18.0))
     }
 
+    fn visible_max_line_number(&self) -> usize {
+        let total = self.doc.total_lines().max(1);
+        let top = self.top_visible_line();
+        let row_h = f32::from(self.row_height()).max(16.0);
+        let vp_h = f32::from(self.last_viewport_bounds.get().size.height);
+        let visible_rows = if vp_h > row_h {
+            (vp_h / row_h).ceil() as usize + 4
+        } else {
+            60
+        };
+        top.saturating_add(visible_rows).min(total).max(1)
+    }
+
     #[inline]
     fn gutter_width(&self) -> Pixels {
         if !self.show_line_numbers {
             return px(12.0);
         }
-        let digits = self.doc.total_lines().max(1).ilog10() as usize + 1;
-        let char_w = self.font_size * 0.62;
-        px((digits.max(4) as f32 * char_w + 40.0).ceil())
+        px(compute_gutter_width(
+            self.visible_max_line_number(),
+            self.font_size,
+        ))
     }
 
     #[inline]
@@ -602,6 +649,16 @@ impl TextViewport {
         let clamped = line.min(self.doc.total_lines().saturating_sub(1));
         self.bookmarks.borrow_mut().toggle(self.doc.path(), clamped);
         cx.notify();
+        if self.on_bookmarks_changed.is_some() {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |tv, cx| {
+                    if let Some(cb) = &tv.on_bookmarks_changed {
+                        cb(cx);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn act_toggle_bookmark(
@@ -642,6 +699,13 @@ impl TextViewport {
     }
 }
 
+pub(crate) fn compute_gutter_width(max_visible_line: usize, font_size: f32) -> f32 {
+    let digits = max_visible_line.max(1).ilog10() as usize + 1;
+    let num_fs = (font_size * 0.85).max(11.0);
+    let char_w = num_fs * 0.62;
+    (digits.max(3) as f32 * char_w + 26.0).ceil()
+}
+
 /// Whole-line selection spanning `anchor` and `current`, covering every touched line
 /// fully in either drag direction.
 fn whole_line_selection(
@@ -660,8 +724,8 @@ fn whole_line_selection(
 mod tests {
     use super::row::merge_line_highlights;
     use super::{
-        TextViewport, WRAP_LIST_MAX_LINES, WRAP_MAX_CHUNK_LINES, compute_wrap_chunk_size,
-        whole_line_selection,
+        TextViewport, WRAP_LIST_MAX_LINES, WRAP_MAX_CHUNK_LINES, compute_gutter_width,
+        compute_wrap_chunk_size, whole_line_selection,
     };
     use crate::engine::{LineSpan, TextPosition, TextSelection};
     use gpui::{Hsla, Rgba};
@@ -673,6 +737,15 @@ mod tests {
         assert_eq!(compute_wrap_chunk_size(200_001), 3);
         assert_eq!(compute_wrap_chunk_size(1_000_000), 10);
         assert_eq!(compute_wrap_chunk_size(20_000_000), 128);
+    }
+
+    #[test]
+    fn dynamic_gutter_width_stays_compact_and_scales_with_digits() {
+        let small = compute_gutter_width(21, 14.0);
+        let millions = compute_gutter_width(1_500_000, 14.0);
+        assert!(small <= 52.0, "expected compact <= 52px, got {small}");
+        assert!(millions > small);
+        assert!(millions <= 84.0, "expected <= 84px, got {millions}");
     }
 
     #[test]
@@ -784,6 +857,28 @@ mod tests {
             .expect("tail search slice missing");
         assert!(tail_search.1.color.is_some());
         assert_eq!(tail_search.1.background_color, Some(match_bg));
+
+        // Active search overrides search, selection overrides active search
+        let merged_active = merge_line_highlights(
+            line,
+            &syntax,
+            search,
+            Some(&(val_start..val_end)),
+            Some(val_start..val_start + 2),
+            match_bg,
+            active_bg,
+            sel_bg,
+        );
+        let sel_slice = merged_active
+            .iter()
+            .find(|(r, _)| *r == (val_start..val_start + 2))
+            .unwrap();
+        assert_eq!(sel_slice.1.background_color, Some(sel_bg));
+        let act_slice = merged_active
+            .iter()
+            .find(|(r, _)| *r == (val_start + 2..val_end))
+            .unwrap();
+        assert_eq!(act_slice.1.background_color, Some(active_bg));
     }
 
     #[test]

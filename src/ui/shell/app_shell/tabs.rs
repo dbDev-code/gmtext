@@ -44,7 +44,15 @@ impl GmtextApp {
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { Document::open(&target_bg) })
+                .spawn(async move {
+                    let doc = Document::open(&target_bg)?;
+                    let stamp = crate::ui::document::tab_session::read_file_stamp(
+                        doc.path(),
+                        doc.file_size(),
+                    );
+                    let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
+                    Ok::<_, anyhow::Error>((doc, highlighter, stamp))
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
@@ -72,10 +80,18 @@ impl GmtextApp {
                 }
 
                 match res {
-                    Ok(doc) => {
+                    Ok((doc, highlighter, stamp)) => {
                         let prefs = ViewerPrefs::from_config(&this.config);
                         let session = cx.new(|cx| {
-                            TabSession::new(doc, prefs, this.bookmarks.clone(), window, cx)
+                            TabSession::new(
+                                doc,
+                                highlighter,
+                                stamp,
+                                prefs,
+                                this.bookmarks.clone(),
+                                window,
+                                cx,
+                            )
                         });
                         if let Some(fragment) = fragment_bg.clone() {
                             session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
@@ -89,7 +105,7 @@ impl GmtextApp {
                         this.viewport_context_menu = None;
 
                         this.config.push_recent_file(target);
-                        this.refresh_recent_entries();
+                        this.refresh_recent_entries(cx);
                         this.save_config();
                         this.sync_sidebar_toc(cx);
                         cx.notify();
@@ -175,7 +191,7 @@ impl GmtextApp {
             });
         }
         self.sidebar
-            .update(cx, |sb, cx| sb.set_locale(prefs.locale, cx));
+            .update(cx, |sb, cx| sb.set_locale(prefs.locale, window, cx));
         self.goto_modal
             .update(cx, |gm, cx| gm.set_locale(prefs.locale, window, cx));
         self.command_palette
@@ -307,6 +323,40 @@ impl GmtextApp {
                     tab.update(cx, |sess, cx| sess.jump_to_toc(item, window, cx));
                 }
             }
+            SidebarEvent::JumpToBookmark(line) => {
+                if let Some(tab) = self.active_session().cloned() {
+                    tab.update(cx, |sess, cx| sess.jump_to_line(*line, window, cx));
+                }
+            }
+            SidebarEvent::RemoveBookmark(line) => {
+                if let Some(tab) = self.active_session().cloned() {
+                    let path = tab.read(cx).document().path().to_path_buf();
+                    self.bookmarks.borrow_mut().remove(&path, *line);
+                    tab.update(cx, |sess, cx| sess.notify_bookmarks_changed(cx));
+                    self.sync_sidebar_toc(cx);
+                    cx.notify();
+                }
+            }
+            SidebarEvent::ClearBookmarks => {
+                if let Some(tab) = self.active_session().cloned() {
+                    let path = tab.read(cx).document().path().to_path_buf();
+                    self.bookmarks.borrow_mut().clear_file(&path);
+                    tab.update(cx, |sess, cx| sess.notify_bookmarks_changed(cx));
+                    self.sync_sidebar_toc(cx);
+                    cx.notify();
+                }
+            }
+            SidebarEvent::UpdateBookmarkNote { line, note } => {
+                if let Some(tab) = self.active_session().cloned() {
+                    let path = tab.read(cx).document().path().to_path_buf();
+                    self.bookmarks
+                        .borrow_mut()
+                        .set_note(&path, *line, note.clone());
+                    tab.update(cx, |sess, cx| sess.notify_bookmarks_changed(cx));
+                    self.sync_sidebar_toc(cx);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -353,7 +403,7 @@ impl GmtextApp {
             }
             SettingsEvent::ClearRecentFiles => {
                 self.config.clear_recent_files();
-                self.refresh_recent_entries();
+                self.refresh_recent_entries(cx);
                 self.save_config();
                 cx.notify();
             }

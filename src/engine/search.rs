@@ -43,6 +43,7 @@ impl SearchOptions {
         };
         StrRegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
+            .size_limit(4 * 1024 * 1024)
             .build()
             .map(Some)
             .map_err(|e| e.to_string())
@@ -203,6 +204,7 @@ fn run_search_worker(
             match BytesRegexBuilder::new(&pattern)
                 .case_insensitive(!opts.case_sensitive)
                 .multi_line(true)
+                .size_limit(4 * 1024 * 1024)
                 .build()
             {
                 Ok(re) => search_utf8_regex(data, bom, &re, &snapshot, &cancel),

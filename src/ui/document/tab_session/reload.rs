@@ -118,10 +118,14 @@ impl TabSession {
         });
         if self.doc.is_markdown() {
             if self.doc.file_size() > self.md_huge_threshold_bytes {
+                self.md_generation = self.md_generation.wrapping_add(1);
                 self.md_state = MarkdownLoadState::DeferredHuge;
             } else {
                 self.start_markdown_parse(cx);
             }
+        } else {
+            self.md_generation = self.md_generation.wrapping_add(1);
+            self.md_state = MarkdownLoadState::NotMarkdown;
         }
         self.refresh_table_state(cx);
         self.ensure_background_poll(cx);

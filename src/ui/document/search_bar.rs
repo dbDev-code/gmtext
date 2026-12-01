@@ -106,8 +106,25 @@ impl SearchBar {
         self.visible
     }
 
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        initial_query: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.visible = true;
+        if let Some(q) = initial_query.filter(|s| !s.is_empty()) {
+            self.input_state.update(cx, |state, cx| {
+                state.set_value(q.clone(), window, cx);
+            });
+            self.launch_search(q, cx);
+        } else {
+            let existing = self.input_state.read(cx).value().to_string();
+            let (total, _, running, _) = self.job.summary();
+            if !existing.is_empty() && total == 0 && !running {
+                self.launch_search(existing, cx);
+            }
+        }
         let fh = self.input_state.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         cx.notify();

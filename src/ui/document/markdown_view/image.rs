@@ -80,7 +80,12 @@ pub(super) fn render_image(
 ) -> AnyElement {
     let s = strings(ctx.locale);
     let muted = ctx.colors.muted_foreground;
-    match plan_image(alt, source, ctx.load_remote_images, lookup_remote_image) {
+    match plan_image(
+        alt,
+        source,
+        ctx.load_remote_images,
+        lookup_remote_image_in_memory,
+    ) {
         ImageDisplay::Local {
             path,
             title,

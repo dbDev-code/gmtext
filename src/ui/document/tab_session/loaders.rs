@@ -4,6 +4,7 @@ use super::*;
 
 impl TabSession {
     pub(super) fn refresh_table_state(&mut self, cx: &mut Context<Self>) {
+        self.table_generation = self.table_generation.wrapping_add(1);
         if delimiter_for_path(self.doc.path()).is_none() {
             self.table_state = TableLoadState::NotDelimited;
             self.table_visible = false;
@@ -21,6 +22,8 @@ impl TabSession {
 
     /// Parses a CSV / TSV file off the UI thread. Files above the cap stay in source view.
     pub(super) fn start_table_parse(&mut self, cx: &mut Context<Self>) {
+        self.table_generation = self.table_generation.wrapping_add(1);
+        let generation = self.table_generation;
         let doc = Arc::clone(&self.doc);
         let Some(delimiter) = delimiter_for_path(doc.path()) else {
             return;
@@ -35,6 +38,9 @@ impl TabSession {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
+                if this.table_generation != generation {
+                    return;
+                }
                 match parsed {
                     Some(data) => {
                         this.table_view
@@ -78,6 +84,14 @@ impl TabSession {
     }
 
     pub fn start_markdown_parse(&mut self, cx: &mut Context<Self>) {
+        #[derive(Clone, Copy)]
+        enum MdParseError {
+            Internal,
+            ExceedsCap,
+        }
+
+        self.md_generation = self.md_generation.wrapping_add(1);
+        let generation = self.md_generation;
         self.md_state = MarkdownLoadState::Loading;
         let doc = Arc::clone(&self.doc);
         let base_dir = doc.path().parent().map(PathBuf::from);
@@ -95,18 +109,18 @@ impl TabSession {
                                 }));
                             match result {
                                 Ok(doc) => Ok(Arc::new(doc)),
-                                Err(_) => {
-                                    Err("Markdown preview stopped after an internal parser error"
-                                        .to_string())
-                                }
+                                Err(_) => Err(MdParseError::Internal),
                             }
                         }
-                        None => Err("File exceeds 128 MB Markdown preview cap".to_string()),
+                        None => Err(MdParseError::ExceedsCap),
                     }
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
+                if this.md_generation != generation {
+                    return;
+                }
                 match parsed {
                     Ok(md_doc) => {
                         this.markdown_view.update(cx, |mv, cx| {
@@ -115,7 +129,12 @@ impl TabSession {
                         this.md_state = MarkdownLoadState::Ready(md_doc);
                     }
                     Err(err) => {
-                        this.md_state = MarkdownLoadState::Error(err);
+                        let s = strings(this.locale);
+                        let msg = match err {
+                            MdParseError::Internal => s.md_err_parser_internal,
+                            MdParseError::ExceedsCap => s.md_err_exceeds_cap,
+                        };
+                        this.md_state = MarkdownLoadState::Error(msg.to_string());
                     }
                 }
                 this.apply_pending_anchor(cx);

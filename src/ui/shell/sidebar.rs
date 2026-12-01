@@ -1,19 +1,22 @@
-//! Collapsible left sidebar with two tabs:
+//! Collapsible left sidebar with three tabs:
 //! 1. **Files**: async-cached lazy directory tree (`gpui_component::tree::Tree`).
 //! 2. **Outline (TOC)**: Markdown headings outline with click-to-jump.
+//! 3. **Bookmarks**: per-file line bookmarks and optional notes.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::list::ListItem;
 use gpui_component::scroll::ScrollbarHandle as _;
 use gpui_component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree};
@@ -24,6 +27,7 @@ use crate::markdown::TocItem;
 use crate::ui::common::file_icons::file_icon_and_color;
 
 const PLACEHOLDER_PREFIX: &str = "__placeholder__:";
+const MAX_DIR_ENTRIES: usize = 2000;
 
 /// Active sidebar panel mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,6 +35,15 @@ pub enum SidebarTab {
     #[default]
     Files,
     Outline,
+    Bookmarks,
+}
+
+/// Display entry for a bookmark + note row in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarBookmarkItem {
+    pub line: usize,
+    pub preview: String,
+    pub note: String,
 }
 
 /// Events emitted by [`Sidebar`] to [`super::app_shell::GmtextApp`].
@@ -39,6 +52,10 @@ pub enum SidebarEvent {
     OpenFile(PathBuf),
     OpenFolderRequested,
     JumpToToc(TocItem),
+    JumpToBookmark(usize),
+    RemoveBookmark(usize),
+    ClearBookmarks,
+    UpdateBookmarkNote { line: usize, note: String },
 }
 
 impl gpui::EventEmitter<SidebarEvent> for Sidebar {}
@@ -61,15 +78,29 @@ pub struct Sidebar {
     dir_cache: HashMap<PathBuf, Vec<DirEntryMeta>>,
     folder_generation: u64,
     toc: Vec<TocItem>,
+    active_toc_idx: Option<usize>,
     is_markdown: bool,
+    bookmarks: Vec<SidebarBookmarkItem>,
+    has_active_doc: bool,
+    editing_bookmark_line: Option<usize>,
+    bookmark_note_input: Entity<InputState>,
     locale: Locale,
-    _sub: gpui::Subscription,
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl Sidebar {
-    pub fn new(locale: Locale, initial_folder: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        locale: Locale,
+        initial_folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let s = strings(locale);
         let tree_state = cx.new(|cx| TreeState::new(cx));
-        let sub = cx.subscribe(&tree_state, Self::on_tree_event);
+        let sub_tree = cx.subscribe(&tree_state, Self::on_tree_event);
+        let bookmark_note_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.bookmark_note_placeholder));
+        let sub_note = cx.subscribe_in(&bookmark_note_input, window, Self::on_note_input_event);
 
         let mut sidebar = Self {
             active_tab: SidebarTab::Files,
@@ -80,9 +111,14 @@ impl Sidebar {
             dir_cache: HashMap::new(),
             folder_generation: 0,
             toc: Vec::new(),
+            active_toc_idx: None,
             is_markdown: false,
+            bookmarks: Vec::new(),
+            has_active_doc: false,
+            editing_bookmark_line: None,
+            bookmark_note_input,
             locale,
-            _sub: sub,
+            _subs: vec![sub_tree, sub_note],
         };
 
         if let Some(folder) = initial_folder
@@ -93,9 +129,71 @@ impl Sidebar {
         sidebar
     }
 
-    pub fn set_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
+    pub fn set_locale(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
         self.locale = locale;
+        let placeholder = strings(locale).bookmark_note_placeholder;
+        self.bookmark_note_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+        });
         cx.notify();
+    }
+
+    pub fn set_bookmarks(
+        &mut self,
+        has_active_doc: bool,
+        items: Vec<SidebarBookmarkItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.has_active_doc = has_active_doc;
+        self.bookmarks = items;
+        if let Some(editing) = self.editing_bookmark_line
+            && !self.bookmarks.iter().any(|b| b.line == editing)
+        {
+            self.editing_bookmark_line = None;
+        }
+        cx.notify();
+    }
+
+    pub fn open_bookmarks_tab(&mut self, cx: &mut Context<Self>) {
+        self.active_tab = SidebarTab::Bookmarks;
+        cx.notify();
+    }
+
+    fn begin_edit_note(
+        &mut self,
+        line: usize,
+        existing_note: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_bookmark_line = Some(line);
+        self.bookmark_note_input.update(cx, |state, cx| {
+            state.set_value(existing_note, window, cx);
+        });
+        let fh = self.bookmark_note_input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        cx.notify();
+    }
+
+    fn commit_edit_note(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.editing_bookmark_line.take() else {
+            return;
+        };
+        let note = self.bookmark_note_input.read(cx).value().to_string();
+        cx.emit(SidebarEvent::UpdateBookmarkNote { line, note });
+        cx.notify();
+    }
+
+    fn on_note_input_event(
+        &mut self,
+        _state: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.commit_edit_note(cx);
+        }
     }
 
     pub fn set_active_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -108,10 +206,29 @@ impl Sidebar {
     pub fn set_toc(&mut self, is_markdown: bool, toc: Vec<TocItem>, cx: &mut Context<Self>) {
         self.is_markdown = is_markdown;
         self.toc = toc;
+        if self.toc.is_empty() || !is_markdown {
+            self.active_toc_idx = None;
+        } else if let Some(ix) = self.active_toc_idx
+            && ix >= self.toc.len()
+        {
+            self.active_toc_idx = Some(self.toc.len() - 1);
+        }
         if is_markdown && self.root_folder.is_none() && !self.toc.is_empty() {
             self.active_tab = SidebarTab::Outline;
         }
         cx.notify();
+    }
+
+    pub fn set_active_source_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let next = if !self.is_markdown || self.toc.is_empty() {
+            None
+        } else {
+            self.toc.iter().rposition(|item| item.source_line <= line)
+        };
+        if self.active_toc_idx != next {
+            self.active_toc_idx = next;
+            cx.notify();
+        }
     }
 
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
@@ -237,6 +354,7 @@ impl Render for Sidebar {
         let s = strings(self.locale);
         let colors = cx.theme().colors;
         let sidebar_entity = cx.entity().clone();
+        let bm_entity = sidebar_entity.clone();
 
         div()
             .id("gmtext-sidebar")
@@ -286,6 +404,26 @@ impl Render for Sidebar {
                             .label(s.sidebar_outline)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_tab = SidebarTab::Outline;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("sidebar-tab-bookmarks")
+                            .xsmall()
+                            .flex_1()
+                            .with_variant(if self.active_tab == SidebarTab::Bookmarks {
+                                gpui_component::button::ButtonVariant::Secondary
+                            } else {
+                                gpui_component::button::ButtonVariant::Ghost
+                            })
+                            .icon(LucideIcon::Bookmark)
+                            .label(if self.bookmarks.is_empty() {
+                                s.sidebar_bookmarks.to_string()
+                            } else {
+                                format!("{} {}", s.sidebar_bookmarks, self.bookmarks.len())
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_tab = SidebarTab::Bookmarks;
                                 cx.notify();
                             })),
                     ),
@@ -459,49 +597,323 @@ impl Render for Sidebar {
                                 .text_color(colors.muted_foreground)
                                 .child(s.sidebar_no_headings)
                         } else {
+                            let toc = Rc::new(self.toc.clone());
+                            let active_toc_idx = self.active_toc_idx;
+                            let toc_entity = cx.entity().clone();
                             d.child(
-                                div()
-                                    .id("toc-scroll")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .p_2()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .children(self.toc.iter().enumerate().map(|(ix, item)| {
-                                        let indent = item.level.saturating_sub(1) as f32 * 12.0;
-                                        let toc_clone = item.clone();
-                                        let badge = format!("H{}", item.level);
-                                        div()
-                                            .id(("toc-item", ix))
-                                            .pl(px(8.0 + indent))
-                                            .pr_2()
-                                            .py_1()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .hover(|st| st.bg(colors.list_hover))
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(SidebarEvent::JumpToToc(toc_clone.clone()));
-                                            }))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(10.5))
-                                                    .text_color(colors.muted_foreground)
-                                                    .child(badge),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.5))
-                                                    .text_color(colors.foreground)
-                                                    .truncate()
-                                                    .child(item.title.clone()),
-                                            )
-                                    })),
+                                div().size_full().p_2().child(
+                                    uniform_list(
+                                        "sidebar-toc-list",
+                                        toc.len(),
+                                        move |range, _window, cx| {
+                                            let colors = cx.theme().colors;
+                                            range
+                                                .map(|ix| {
+                                                    let item = &toc[ix];
+                                                    let indent =
+                                                        item.level.saturating_sub(1) as f32 * 12.0;
+                                                    let toc_clone = item.clone();
+                                                    let badge = format!("H{}", item.level);
+                                                    let is_current = active_toc_idx == Some(ix);
+                                                    let ent = toc_entity.clone();
+                                                    div()
+                                                        .id(("toc-item", ix))
+                                                        .w_full()
+                                                        .pl(px(8.0 + indent))
+                                                        .pr_2()
+                                                        .py_1()
+                                                        .rounded_sm()
+                                                        .cursor_pointer()
+                                                        .when(is_current, |d| {
+                                                            d.bg(colors.list_active)
+                                                        })
+                                                        .hover(|st| st.bg(colors.list_hover))
+                                                        .on_click(move |_, _, cx| {
+                                                            ent.update(cx, |_, cx| {
+                                                                cx.emit(SidebarEvent::JumpToToc(
+                                                                    toc_clone.clone(),
+                                                                ));
+                                                            });
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .text_size(px(10.5))
+                                                                .text_color(if is_current {
+                                                                    colors.primary
+                                                                } else {
+                                                                    colors.muted_foreground
+                                                                })
+                                                                .child(badge),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.5))
+                                                                .when(is_current, |d| {
+                                                                    d.font_weight(
+                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(colors.primary)
+                                                                })
+                                                                .when(!is_current, |d| {
+                                                                    d.text_color(colors.foreground)
+                                                                })
+                                                                .truncate()
+                                                                .child(item.title.clone()),
+                                                        )
+                                                        .into_any_element()
+                                                })
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .size_full(),
+                                ),
                             )
+                        }
+                    })
+                    .when(self.active_tab == SidebarTab::Bookmarks, |d| {
+                        if !self.has_active_doc || self.bookmarks.is_empty() {
+                            d.p_5()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .text_center()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(colors.foreground)
+                                        .child(s.sidebar_no_bookmarks),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(colors.muted_foreground)
+                                        .child(s.sidebar_bookmarks_hint),
+                                )
+                        } else {
+                            let count = self.bookmarks.len();
+                            let editing_line = self.editing_bookmark_line;
+                            d.flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .px_3()
+                                        .py_1()
+                                        .border_b_1()
+                                        .border_color(colors.sidebar_border.opacity(0.6))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.muted_foreground)
+                                                .child(format!("{} ({count})", s.sidebar_bookmarks)),
+                                        )
+                                        .child(
+                                            Button::new("sidebar-clear-bookmarks")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(LucideIcon::Trash)
+                                                .label(s.sidebar_clear_bookmarks)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.editing_bookmark_line = None;
+                                                    cx.emit(SidebarEvent::ClearBookmarks);
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("sidebar-bookmarks-scroll")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .p_2()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1p5()
+                                        .children(self.bookmarks.iter().enumerate().map(
+                                            |(ix, item)| {
+                                                let line = item.line;
+                                                let is_editing = editing_line == Some(line);
+                                                let note_for_edit = item.note.clone();
+                                                let note_text = item.note.clone();
+                                                let preview = item.preview.clone();
+                                                let sb_edit = bm_entity.clone();
+                                                let sb_del = bm_entity.clone();
+                                                let sb_save = bm_entity.clone();
+                                                let sb_cancel = bm_entity.clone();
+
+                                                div()
+                                                    .id(("bm-card", ix))
+                                                    .p_2()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(colors.border.opacity(0.65))
+                                                    .bg(colors.background.opacity(0.55))
+                                                    .cursor_pointer()
+                                                    .hover(|st| st.bg(colors.list_hover))
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        cx.emit(SidebarEvent::JumpToBookmark(line));
+                                                    }))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap_1()
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .py_0p5()
+                                                                    .rounded_sm()
+                                                                    .bg(colors.danger.opacity(0.14))
+                                                                    .text_size(px(11.0))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(colors.danger)
+                                                                    .child(format!("L{}", line + 1)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_0p5()
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
+                                                                    .child(
+                                                                        Button::new((
+                                                                            "bm-edit",
+                                                                            ix,
+                                                                        ))
+                                                                        .xsmall()
+                                                                        .ghost()
+                                                                        .icon(LucideIcon::FileText)
+                                                                        .tooltip(s.bookmark_edit_note)
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                cx.stop_propagation();
+                                                                                let existing = note_for_edit.clone();
+                                                                                sb_edit.update(cx, |this, cx| {
+                                                                                    this.begin_edit_note(
+                                                                                        line,
+                                                                                        existing,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                });
+                                                                            },
+                                                                        ),
+                                                                    )
+                                                                    .child(
+                                                                        Button::new((
+                                                                            "bm-del",
+                                                                            ix,
+                                                                        ))
+                                                                        .xsmall()
+                                                                        .ghost()
+                                                                        .icon(LucideIcon::Close)
+                                                                        .tooltip(s.bookmark_remove_item)
+                                                                        .on_click(
+                                                                            move |_, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                sb_del.update(cx, |_, cx| {
+                                                                                    cx.emit(SidebarEvent::RemoveBookmark(line));
+                                                                                });
+                                                                            },
+                                                                        ),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .when(is_editing, |card| {
+                                                        card.child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| {
+                                                                        cx.stop_propagation();
+                                                                    },
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .child(
+                                                                            Input::new(
+                                                                                &self.bookmark_note_input,
+                                                                            )
+                                                                            .xsmall(),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    Button::new(("bm-save", ix))
+                                                                        .xsmall()
+                                                                        .primary()
+                                                                        .icon(LucideIcon::Check)
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            sb_save.update(cx, |this, cx| {
+                                                                                this.commit_edit_note(cx);
+                                                                            });
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    Button::new(("bm-cancel", ix))
+                                                                        .xsmall()
+                                                                        .ghost()
+                                                                        .icon(LucideIcon::Close)
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            sb_cancel.update(cx, |this, cx| {
+                                                                                this.editing_bookmark_line = None;
+                                                                                cx.notify();
+                                                                            });
+                                                                        }),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when(!is_editing && !note_text.is_empty(), |card| {
+                                                        card.child(
+                                                            div()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .rounded_sm()
+                                                                .bg(colors.primary.opacity(0.10))
+                                                                .text_size(px(11.5))
+                                                                .text_color(colors.primary)
+                                                                .child(note_text),
+                                                        )
+                                                    })
+                                                    .when(!preview.is_empty(), |card| {
+                                                        card.child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .text_color(colors.muted_foreground)
+                                                                .truncate()
+                                                                .child(preview),
+                                                        )
+                                                    })
+                                            },
+                                        )),
+                                )
                         }
                     }),
             )
@@ -523,10 +935,11 @@ fn scan_dir_entries(dir: &Path) -> Vec<DirEntryMeta> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
 
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_DIR_ENTRIES) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
             if !should_skip_dir(&name) {
                 let has_children = fs::read_dir(&path)
                     .map(|mut rd| rd.next().is_some())

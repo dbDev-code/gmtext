@@ -8,11 +8,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{IconName, Sizable as _, ThemeColor};
 
-use crate::markdown::{MathNode, MathStyle, parse_math};
+use crate::markdown::{MathNode, MathStyle};
 
 pub struct MathRenderProps<'a> {
     pub id_prefix: &'a str,
     pub tex: &'a str,
+    pub nodes: &'a [MathNode],
     pub base_fs: f32,
     pub is_dark: bool,
     pub colors: &'a ThemeColor,
@@ -26,7 +27,7 @@ pub fn render_math_block(
     props: MathRenderProps<'_>,
     on_copy: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let nodes = parse_math(props.tex);
+    let nodes = props.nodes;
     let formula_fs = (props.base_fs + 1.5).clamp(13.0, 26.0);
     let card_bg = if props.is_dark {
         props.colors.muted.opacity(0.32)
@@ -104,7 +105,7 @@ pub fn render_math_block(
                         .items_center()
                         .justify_center()
                         .text_color(props.colors.foreground)
-                        .child(render_nodes(&nodes, formula_fs, &props)),
+                        .child(render_nodes(nodes, formula_fs, &props)),
                 ),
         )
         .into_any_element()

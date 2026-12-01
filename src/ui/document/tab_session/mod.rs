@@ -3,19 +3,11 @@
 //! binary-file guard, and external change / tail monitoring.
 
 use std::fs;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render,
-    ScrollStrategy, Styled, Window, div, prelude::FluentBuilder as _, px,
-};
-use gpui_component::ActiveTheme as _;
-use gpui_component::Sizable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_kit_assets::IconName as LucideIcon;
+use gpui::{App, AppContext as _, Context, Entity, Pixels, Point, ScrollStrategy, Window};
 
 use crate::bookmarks::SharedBookmarks;
 use crate::config::{AppConfig, DefaultMdMode};
@@ -28,13 +20,13 @@ use crate::markdown::{
 };
 use crate::ui::document::markdown_view::{MarkdownPrefs, MarkdownView, MarkdownViewEvent};
 use crate::ui::document::search_bar::{SearchBar, SearchBarEvent};
-use crate::ui::document::split_view::render_split_view;
-use crate::ui::document::table_view::TableView;
+use crate::ui::document::table_view::{TableView, TableViewEvent};
 use crate::ui::document::text_viewport::{TextViewport, TextViewportPrefs};
 
 mod loaders;
 mod prefs;
 mod reload;
+mod render;
 
 pub use prefs::ViewerPrefs;
 
@@ -118,20 +110,31 @@ pub struct TabSession {
     reload_generation: u64,
     /// A background reopen is in flight; the file watcher must not stack another.
     reload_pending: bool,
+    /// Bumped per Markdown parse so stale background parses are discarded.
+    md_generation: u64,
+    /// Bumped per CSV/TSV parse so stale background parses are discarded.
+    table_generation: u64,
     _subs: Vec<gpui::Subscription>,
+}
+
+impl Drop for TabSession {
+    fn drop(&mut self) {
+        self.doc.cancel_indexing();
+    }
 }
 
 impl TabSession {
     pub fn new(
         doc: Arc<Document>,
+        highlighter: Arc<ViewportHighlighter>,
+        file_stamp: (Option<SystemTime>, u64),
         prefs: ViewerPrefs,
         bookmarks: SharedBookmarks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
         let base_dir = doc.path().parent().map(PathBuf::from);
-        let (last_mtime, last_len) = read_file_stamp(doc.path(), doc.file_size());
+        let (last_mtime, last_len) = file_stamp;
 
         let text_viewport = cx.new(|cx| {
             TextViewport::new(
@@ -187,6 +190,7 @@ impl TabSession {
 
         let search_sub = cx.subscribe_in(&search_bar, window, Self::on_search_event);
         let md_sub = cx.subscribe_in(&markdown_view, window, Self::on_markdown_event);
+        let table_sub = cx.subscribe_in(&table_view, window, Self::on_table_event);
         let mut session = Self {
             doc,
             highlighter,
@@ -212,7 +216,9 @@ impl TabSession {
             tail_follow: TailFollow::default(),
             reload_generation: 0,
             reload_pending: false,
-            _subs: vec![search_sub, md_sub],
+            md_generation: 0,
+            table_generation: 0,
+            _subs: vec![search_sub, md_sub, table_sub],
         };
 
         session.wire_callbacks(cx);
@@ -257,6 +263,13 @@ impl TabSession {
                         position,
                         has_selection,
                     });
+                });
+            });
+
+            let e5 = self_entity.clone();
+            tv.set_on_bookmarks_changed(move |cx| {
+                e5.update(cx, |_, cx| {
+                    cx.emit(TabSessionEvent::TitleOrStatusChanged);
                 });
             });
         });
@@ -358,6 +371,23 @@ impl TabSession {
                 cx.emit(TabSessionEvent::ContextMenu {
                     position: *position,
                     has_selection: *has_selection,
+                });
+            }
+        }
+    }
+
+    fn on_table_event(
+        &mut self,
+        _tv: &Entity<TableView>,
+        ev: &TableViewEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            TableViewEvent::Copied(chars) => {
+                cx.emit(TabSessionEvent::CopyFeedback {
+                    chars: *chars,
+                    capped: false,
                 });
             }
         }
@@ -489,6 +519,10 @@ impl TabSession {
             .update(cx, |tv, cx| tv.toggle_bookmark(cx));
     }
 
+    pub fn notify_bookmarks_changed(&mut self, cx: &mut Context<Self>) {
+        self.text_viewport.update(cx, |_, cx| cx.notify());
+    }
+
     pub fn next_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_viewport
             .update(cx, |tv, cx| tv.next_bookmark(window, cx));
@@ -617,7 +651,15 @@ impl TabSession {
     }
 
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_bar.update(cx, |sb, cx| sb.open(window, cx));
+        let initial_query = if self.view_mode != MarkdownViewMode::Preview
+            && !(self.is_table() && self.table_visible)
+        {
+            self.text_viewport.read(cx).selected_single_line_text()
+        } else {
+            None
+        };
+        self.search_bar
+            .update(cx, |sb, cx| sb.open(initial_query, window, cx));
         cx.notify();
     }
 
@@ -674,6 +716,9 @@ impl TabSession {
         if self.doc.is_markdown() && !matches!(self.md_state, MarkdownLoadState::DeferredHuge) {
             self.start_markdown_parse(cx);
         }
+        if self.table_available() {
+            self.start_table_parse(cx);
+        }
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
     }
@@ -714,195 +759,6 @@ impl TabSession {
     }
 }
 
-impl Render for TabSession {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = strings(self.locale);
-        let colors = cx.theme().colors;
-
-        if self.doc.is_binary() && !self.force_open_binary {
-            return div()
-                .size_full()
-                .bg(colors.background)
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_8()
-                .child(
-                    div()
-                        .w(px(440.0))
-                        .p_6()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.popover)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .text_center()
-                        .child(
-                            div()
-                                .p_3()
-                                .rounded_full()
-                                .bg(colors.warning.opacity(0.16))
-                                .text_color(colors.warning)
-                                .child(
-                                    gpui_component::Icon::new(LucideIcon::TriangleAlert).large(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(colors.foreground)
-                                .child(s.binary_file_title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(colors.muted_foreground)
-                                .child(format!(
-                                    "{} ({} bytes)",
-                                    self.doc.file_name(),
-                                    self.doc.file_size()
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(colors.muted_foreground)
-                                .child(s.binary_file_desc),
-                        )
-                        .child(
-                            div().pt_2().child(
-                                Button::new("binary-open-anyway")
-                                    .small()
-                                    .outline()
-                                    .label(s.binary_open_anyway)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.force_open_binary = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                        ),
-                )
-                .into_any_element();
-        }
-
-        let show_huge_banner = matches!(self.md_state, MarkdownLoadState::DeferredHuge);
-        let is_md_loading = matches!(self.md_state, MarkdownLoadState::Loading)
-            && self.view_mode != MarkdownViewMode::Source;
-        let md_error = match &self.md_state {
-            MarkdownLoadState::Error(msg) => Some(msg.clone()),
-            _ => None,
-        };
-
-        let body: gpui::AnyElement = if self.is_table() && self.table_visible {
-            self.table_view.clone().into_any_element()
-        } else {
-            match self.view_mode {
-                MarkdownViewMode::Source => self.text_viewport.clone().into_any_element(),
-                MarkdownViewMode::Preview => self.markdown_view.clone().into_any_element(),
-                MarkdownViewMode::Split => render_split_view(
-                    ("split-pane", cx.entity_id().as_u64()),
-                    &self.text_viewport,
-                    &self.markdown_view,
-                    window,
-                    cx,
-                ),
-            }
-        };
-
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .when(show_huge_banner, |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .px_4()
-                        .py_1p5()
-                        .bg(colors.warning.opacity(0.14))
-                        .border_b_1()
-                        .border_color(colors.warning.opacity(0.4))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(colors.foreground)
-                                .child(s.huge_md_notice),
-                        )
-                        .child(
-                            Button::new("force-md-preview")
-                                .xsmall()
-                                .primary()
-                                .icon(LucideIcon::Eye)
-                                .label(s.huge_md_force_render)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.view_mode = MarkdownViewMode::Preview;
-                                    this.start_markdown_parse(cx);
-                                    cx.emit(TabSessionEvent::TitleOrStatusChanged);
-                                })),
-                        ),
-                )
-            })
-            .when(is_md_loading, |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .px_4()
-                        .py_1()
-                        .bg(colors.info.opacity(0.14))
-                        .border_b_1()
-                        .border_color(colors.info.opacity(0.35))
-                        .text_size(px(12.0))
-                        .text_color(colors.foreground)
-                        .child(s.md_parsing),
-                )
-            })
-            .when_some(md_error, |d, err| {
-                d.child(
-                    div()
-                        .w_full()
-                        .px_4()
-                        .py_1()
-                        .bg(colors.danger.opacity(0.14))
-                        .border_b_1()
-                        .border_color(colors.danger.opacity(0.4))
-                        .text_size(px(12.0))
-                        .text_color(colors.danger)
-                        .child(format!("{}: {}", s.md_parse_error, err)),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .relative()
-                    .child(body)
-                    .when(self.search_bar.read(cx).is_visible(), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_3()
-                                .right_5()
-                                .child(self.search_bar.clone()),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-}
-
-#[allow(dead_code)]
-fn _unused_range(_: Range<usize>) {}
-
 /// Keeps the viewport pinned to the growing end of a file while indexing is unfinished.
 ///
 /// Opening or reloading only indexes the first 4 MB synchronously. Scrolling to
@@ -933,7 +789,7 @@ impl TailFollow {
     }
 }
 
-fn read_file_stamp(path: &std::path::Path, fallback_len: u64) -> (Option<SystemTime>, u64) {
+pub fn read_file_stamp(path: &std::path::Path, fallback_len: u64) -> (Option<SystemTime>, u64) {
     match fs::metadata(path) {
         Ok(m) => (m.modified().ok(), m.len()),
         Err(_) => (None, fallback_len),

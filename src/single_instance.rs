@@ -7,8 +7,10 @@
 //! network ports are involved.
 
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::task::{Poll, Waker};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -29,27 +31,98 @@ pub enum InstanceRole {
     ForwardedToPrimary,
 }
 
-/// Queue owned by the primary process and polled by the UI.
+struct WakeQueue<T> {
+    items: VecDeque<T>,
+    waker: Option<Waker>,
+    closed: bool,
+}
+
+impl<T> WakeQueue<T> {
+    fn new() -> Self {
+        Self {
+            items: VecDeque::new(),
+            waker: None,
+            closed: false,
+        }
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    fn push(&mut self, item: T) {
+        self.items.push_back(item);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+
+    fn drain(&mut self) -> Vec<T> {
+        self.items.drain(..).collect()
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+/// Async handle waiting for incoming single-instance IPC requests without polling.
+#[derive(Clone)]
+pub struct IpcRequestWaiter {
+    queue: Arc<Mutex<WakeQueue<IpcOpenRequest>>>,
+}
+
+impl IpcRequestWaiter {
+    /// Resolves with queued requests as soon as one arrives, or `None` when the server closes.
+    pub async fn recv(&self) -> Option<Vec<IpcOpenRequest>> {
+        poll_fn(|cx| {
+            let mut guard = self.queue.lock();
+            if !guard.items.is_empty() {
+                return Poll::Ready(Some(guard.drain()));
+            }
+            if guard.closed {
+                return Poll::Ready(None);
+            }
+            guard.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+/// Queue owned by the primary process and awaited by the UI.
 pub struct SingleInstanceServer {
-    requests: Arc<Mutex<VecDeque<IpcOpenRequest>>>,
+    requests: Arc<Mutex<WakeQueue<IpcOpenRequest>>>,
 }
 
 impl SingleInstanceServer {
     fn new() -> Self {
         Self {
-            requests: Arc::new(Mutex::new(VecDeque::new())),
+            requests: Arc::new(Mutex::new(WakeQueue::new())),
         }
     }
 
-    /// Take all requests that arrived since the previous poll.
+    /// Take all requests that arrived since the previous check.
     pub fn drain_requests(&self) -> Vec<IpcOpenRequest> {
-        self.requests.lock().drain(..).collect()
+        self.requests.lock().drain()
+    }
+
+    /// Returns an async waiter notified whenever the background pipe thread queues a request.
+    pub fn waiter(&self) -> IpcRequestWaiter {
+        IpcRequestWaiter {
+            queue: Arc::clone(&self.requests),
+        }
+    }
+}
+
+impl Drop for SingleInstanceServer {
+    fn drop(&mut self) {
+        self.requests.lock().close();
     }
 }
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use std::collections::VecDeque;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
@@ -71,7 +144,7 @@ mod platform {
         PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
     };
 
-    use super::{InstanceRole, IpcOpenRequest, PIPE_NAME, SingleInstanceServer};
+    use super::{InstanceRole, IpcOpenRequest, PIPE_NAME, SingleInstanceServer, WakeQueue};
 
     const BUFFER_SIZE: u32 = 64 * 1024;
 
@@ -126,7 +199,7 @@ mod platform {
         serde_json::from_str(text.lines().next()?).ok()
     }
 
-    fn serve(pipe_addr: usize, queue: Arc<Mutex<VecDeque<IpcOpenRequest>>>) {
+    fn serve(pipe_addr: usize, queue: Arc<Mutex<WakeQueue<IpcOpenRequest>>>) {
         let pipe = pipe_addr as HANDLE;
         loop {
             let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) };
@@ -138,7 +211,7 @@ mod platform {
                 }
             }
             if let Some(request) = read_request(pipe) {
-                queue.lock().push_back(request);
+                queue.lock().push(request);
             }
             unsafe {
                 DisconnectNamedPipe(pipe);

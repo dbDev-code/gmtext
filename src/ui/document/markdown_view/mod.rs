@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -30,14 +30,17 @@ use gpui_component::{IconName, Sizable as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::actions::{CopySelection, SelectAll, ZoomIn, ZoomOut};
-use crate::engine::MAX_COPY_BYTES;
-use crate::engine::{LineSpan, floor_char_boundary, highlight_code_block, word_range_at};
+use crate::engine::{
+    LineSpan, MAX_COPY_BYTES, SearchOptions, floor_char_boundary, highlight_code_block,
+    word_range_at,
+};
 use crate::i18n::{Locale, strings};
 use crate::markdown::{
-    AlertKind, ImageDisplay, ImageNotice, LinkTarget, MarkdownDoc, MdBlock, MdListItem, MdSpan,
-    MermaidDiagram, ResolvedImage, TableAlign, begin_remote_image_fetch, classify_link,
-    collect_remote_image_urls, fetch_remote_image_blocking, find_anchor_block, format_inline_math,
-    lookup_remote_image, parse_mermaid, plan_image,
+    AlertKind, ImageDisplay, ImageNotice, LinkTarget, MarkdownDoc, MathNode, MdBlock, MdListItem,
+    MdSpan, MermaidDiagram, ResolvedImage, TableAlign, classify_link, collect_remote_image_urls,
+    enqueue_remote_image_fetch, find_anchor_block, format_inline_math,
+    lookup_remote_image_in_memory, parse_math, parse_mermaid, plan_image,
+    resolve_or_fetch_remote_image_blocking,
 };
 use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
 use crate::ui::document::math_view::{MathRenderProps, render_math_block};
@@ -51,6 +54,8 @@ use render::render_block;
 
 type ScrollBlockCallback = Box<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type CodeHighlightCache = Rc<RefCell<HashMap<(usize, bool), Arc<Vec<LineSpan>>>>>;
+type MermaidParseCache = Rc<RefCell<HashMap<usize, Option<Arc<MermaidDiagram>>>>>;
+type MathParseCache = Rc<RefCell<HashMap<usize, Arc<Vec<MathNode>>>>>;
 
 /// Events emitted by [`MarkdownView`] to parent [`super::tab_session::TabSession`].
 #[derive(Debug, Clone)]
@@ -120,6 +125,8 @@ pub struct MarkdownView {
     mermaid_source_blocks: HashSet<usize>,
     viewport_width: Rc<Cell<f32>>,
     code_highlight_cache: CodeHighlightCache,
+    mermaid_cache: MermaidParseCache,
+    math_cache: MathParseCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
     selected_text_id: Option<String>,
     selected_range: Option<Range<usize>>,
@@ -163,6 +170,8 @@ impl MarkdownView {
             mermaid_source_blocks: HashSet::new(),
             viewport_width: Rc::new(Cell::new(0.0)),
             code_highlight_cache: Rc::new(RefCell::new(HashMap::new())),
+            mermaid_cache: Rc::new(RefCell::new(HashMap::new())),
+            math_cache: Rc::new(RefCell::new(HashMap::new())),
             rendered_texts: Rc::new(RefCell::new(Vec::new())),
             selected_text_id: None,
             selected_range: None,
@@ -192,6 +201,8 @@ impl MarkdownView {
         self.copied_block = None;
         self.mermaid_source_blocks.clear();
         self.code_highlight_cache.borrow_mut().clear();
+        self.mermaid_cache.borrow_mut().clear();
+        self.math_cache.borrow_mut().clear();
         self.rendered_texts.borrow_mut().clear();
         self.selected_text_id = None;
         self.selected_range = None;
@@ -230,28 +241,46 @@ impl MarkdownView {
         self.search_regex = if self.search_query.is_empty() || !use_regex {
             None
         } else {
-            regex::RegexBuilder::new(&self.search_query)
-                .case_insensitive(!case_sensitive)
-                .build()
-                .ok()
+            SearchOptions {
+                query: self.search_query.clone(),
+                case_sensitive,
+                use_regex: true,
+            }
+            .compile_line_regex()
+            .ok()
+            .flatten()
         };
         cx.notify();
     }
 
     fn trigger_remote_image_fetches(&self, cx: &mut Context<Self>) {
-        for url in collect_remote_image_urls(&self.doc) {
-            if begin_remote_image_fetch(&url) {
-                cx.spawn(async move |this, cx| {
+        let pending: VecDeque<String> = collect_remote_image_urls(&self.doc)
+            .into_iter()
+            .filter(|url| enqueue_remote_image_fetch(url))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let workers = pending.len().min(4);
+        let queue = Arc::new(parking_lot::Mutex::new(pending));
+        for _ in 0..workers {
+            let q = Arc::clone(&queue);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let next_url = q.lock().pop_front();
+                    let Some(url) = next_url else {
+                        break;
+                    };
                     let _ = cx
                         .background_executor()
-                        .spawn(async move { fetch_remote_image_blocking(&url) })
+                        .spawn(async move { resolve_or_fetch_remote_image_blocking(&url) })
                         .await;
-                    let _ = this.update(cx, |_, cx| {
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
     }
 
@@ -390,6 +419,8 @@ impl Render for MarkdownView {
         };
         let available_diagram_width = (col_w - 16.0).max(220.0);
         let code_cache = Rc::clone(&self.code_highlight_cache);
+        let mermaid_cache = Rc::clone(&self.mermaid_cache);
+        let math_cache = Rc::clone(&self.math_cache);
         let rendered_texts = Rc::clone(&self.rendered_texts);
         let selected_text_id = self.selected_text_id.clone();
         let selected_range = self.selected_range.clone();
@@ -476,6 +507,8 @@ impl Render for MarkdownView {
                         available_diagram_width,
                         view_entity: view_entity.clone(),
                         code_cache: Rc::clone(&code_cache),
+                        mermaid_cache: Rc::clone(&mermaid_cache),
+                        math_cache: Rc::clone(&math_cache),
                         rendered_texts: Rc::clone(&rendered_texts),
                         selected_text_id: selected_text_id.clone(),
                         selected_range: selected_range.clone(),
@@ -527,6 +560,8 @@ struct MdRenderCtx {
     available_diagram_width: f32,
     view_entity: gpui::Entity<MarkdownView>,
     code_cache: CodeHighlightCache,
+    mermaid_cache: MermaidParseCache,
+    math_cache: MathParseCache,
     rendered_texts: Rc<RefCell<Vec<RenderedMdText>>>,
     selected_text_id: Option<String>,
     selected_range: Option<Range<usize>>,

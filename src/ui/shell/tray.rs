@@ -12,7 +12,9 @@ pub enum TrayCommand {
 #[cfg(target_os = "windows")]
 mod win_impl {
     use std::collections::VecDeque;
+    use std::future::poll_fn;
     use std::sync::Arc;
+    use std::task::{Poll, Waker};
 
     use anyhow::Context as _;
     use parking_lot::Mutex;
@@ -30,9 +32,71 @@ mod win_impl {
     use super::TrayCommand;
     use crate::i18n::{Locale, strings};
 
+    struct WakeQueue<T> {
+        items: VecDeque<T>,
+        waker: Option<Waker>,
+        closed: bool,
+    }
+
+    impl<T> WakeQueue<T> {
+        fn new() -> Self {
+            Self {
+                items: VecDeque::new(),
+                waker: None,
+                closed: false,
+            }
+        }
+
+        fn push(&mut self, item: T) {
+            self.items.push_back(item);
+            if let Some(waker) = self.waker.take() {
+                waker.wake();
+            }
+        }
+
+        fn drain(&mut self) -> Vec<T> {
+            self.items.drain(..).collect()
+        }
+
+        fn close(&mut self) {
+            self.closed = true;
+            if let Some(waker) = self.waker.take() {
+                waker.wake();
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct TrayCommandWaiter {
+        queue: Arc<Mutex<WakeQueue<TrayCommand>>>,
+    }
+
+    impl TrayCommandWaiter {
+        pub async fn recv(&self) -> Option<Vec<TrayCommand>> {
+            poll_fn(|cx| {
+                let mut guard = self.queue.lock();
+                if !guard.items.is_empty() {
+                    return Poll::Ready(Some(guard.drain()));
+                }
+                if guard.closed {
+                    return Poll::Ready(None);
+                }
+                guard.waker = Some(cx.waker().clone());
+                Poll::Pending
+            })
+            .await
+        }
+    }
+
     pub struct TrayController {
         _tray: TrayIcon,
-        queue: Arc<Mutex<VecDeque<TrayCommand>>>,
+        queue: Arc<Mutex<WakeQueue<TrayCommand>>>,
+    }
+
+    impl Drop for TrayController {
+        fn drop(&mut self) {
+            self.queue.lock().close();
+        }
     }
 
     impl TrayController {
@@ -52,7 +116,7 @@ mod win_impl {
             menu.append(&PredefinedMenuItem::separator())?;
             menu.append(&item_quit)?;
 
-            let queue: Arc<Mutex<VecDeque<TrayCommand>>> = Arc::new(Mutex::new(VecDeque::new()));
+            let queue: Arc<Mutex<WakeQueue<TrayCommand>>> = Arc::new(Mutex::new(WakeQueue::new()));
             let q_menu = Arc::clone(&queue);
             MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
                 let cmd = if ev.id == show_id {
@@ -65,7 +129,7 @@ mod win_impl {
                     None
                 };
                 if let Some(cmd) = cmd {
-                    q_menu.lock().push_back(cmd);
+                    q_menu.lock().push(cmd);
                 }
             }));
 
@@ -83,7 +147,7 @@ mod win_impl {
                     }
                 );
                 if activate {
-                    q_tray.lock().push_back(TrayCommand::ShowWindow);
+                    q_tray.lock().push(TrayCommand::ShowWindow);
                 }
             }));
 
@@ -97,8 +161,10 @@ mod win_impl {
             Ok(Self { _tray: tray, queue })
         }
 
-        pub fn drain_commands(&self) -> Vec<TrayCommand> {
-            self.queue.lock().drain(..).collect()
+        pub fn waiter(&self) -> TrayCommandWaiter {
+            TrayCommandWaiter {
+                queue: Arc::clone(&self.queue),
+            }
         }
     }
 
@@ -147,6 +213,15 @@ mod win_impl {
     use super::TrayCommand;
     use crate::i18n::Locale;
 
+    #[derive(Clone)]
+    pub struct TrayCommandWaiter;
+
+    impl TrayCommandWaiter {
+        pub async fn recv(&self) -> Option<Vec<TrayCommand>> {
+            None
+        }
+    }
+
     pub struct TrayController;
 
     impl TrayController {
@@ -154,8 +229,8 @@ mod win_impl {
             Ok(Self)
         }
 
-        pub fn drain_commands(&self) -> Vec<TrayCommand> {
-            Vec::new()
+        pub fn waiter(&self) -> TrayCommandWaiter {
+            TrayCommandWaiter
         }
     }
 
