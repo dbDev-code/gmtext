@@ -2,17 +2,51 @@
 
 [中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · Español
 
-**Un visor de solo lectura para texto y Markdown muy grandes: la primera pantalla es rápida, la memoria se mantiene baja, y el desplazamiento y la búsqueda siguen siendo fluidos.**
+**Visor de escritorio de solo lectura construido en Rust y GPUI para texto enorme, registros, datos estructurados, Markdown e imágenes: pinta la primera pantalla al momento y nunca modifica el archivo origen.**
 
-Gmtext es un visor de escritorio hecho con Rust y GPUI. No reescribe tus archivos. El Markdown habitual se abre en vista previa y renderiza Mermaid, LaTeX y bloques de alerta al estilo GitHub. La interfaz está en chino simplificado, English y japonés.
+Gmtext aísla la E/S de archivos, la indexación, la búsqueda, la inicialización de resaltado de sintaxis, el análisis de Markdown/CSV/JSON y la decodificación de imágenes en hilos en segundo plano, dejando el hilo de interfaz dedicado al diseño virtualizado y la interacción. La interfaz está en chino simplificado, English y japonés, con detección automática del idioma del sistema al primer inicio.
 
-## Qué puedes hacer
+| ![Pantalla de bienvenida](assets/screenshots/welcome.png) | ![Tabla CSV](assets/screenshots/csv-table.png) |
+| :---: | :---: |
+| Pantalla de bienvenida y accesos rápidos | Tabla virtualizada CSV/TSV y aviso de truncado |
+| ![JSON formateado](assets/screenshots/json-pretty.png) | ![Vista previa Markdown de Gmtext](assets/screenshots/markdown-preview.png) |
+| Formateo JSON de solo lectura y ajuste por fragmentos | Vista previa Markdown de Gmtext (Frontmatter y LaTeX) |
 
-- **Archivos enormes.** Los archivos pequeños se cargan en memoria; los grandes se asignan en solo lectura. Al abrir, primero se pinta la primera pantalla y el resto del índice se construye en segundo plano. El ajuste de línea está activado de forma predeterminada. Las líneas demasiado largas se parten en límites de carácter para que puedas desplazarte por toda la línea.
-- **Codificación y búsqueda.** La codificación se detecta automáticamente y se puede cambiar desde la barra de estado. La búsqueda se ejecuta en segundo plano, se puede cancelar y admite texto normal y expresiones regulares.
-- **Vista previa de Markdown.** Cambia entre fuente, vista previa y vista dividida. Los bloques de código se pueden copiar y desplazar horizontalmente. Se muestran imágenes locales y remotas; las descargas remotas se pueden desactivar en ajustes.
-- **Pestañas y ventanas.** Abre un archivo o una carpeta, con árbol de archivos, esquema, paleta de comandos y restauración de sesión. En Windows también hay icono de bandeja, asociación de archivos e instancia única.
-- **Tu forma de leer.** Oscuro, claro o seguir el sistema. El ajuste de línea, el tamaño de fuente y el idioma se pueden cambiar desde atajos, la barra de estado o ajustes.
+## Capacidades
+
+- **Texto y registros enormes.** Los archivos de hasta 4 MiB se cargan en memoria y los mayores se mapean en solo lectura con `mmap`; los primeros 4 MiB se indexan síncronamente y el resto avanza en bloques cancelables de 8 MiB. El ajuste de línea está activado de forma predeterminada, las líneas de más de 16 KiB se dividen en límites UTF-8, la codificación se detecta automáticamente y la búsqueda normal o regex en segundo plano puede cancelarse.
+- **Datos estructurados.** Los archivos `.json` de hasta 5 MiB ofrecen alternancia de solo lectura `Raw` / `Pretty` en la barra superior con ajuste de línea fragmentado para líneas largas. Los archivos CSV y TSV de hasta 1 MiB se previsualizan en tabla virtualizada (truncada tras 1,000 filas o 128 columnas) con selección de celdas, rangos o filas, copia TSV con `Ctrl+C` y `Ctrl+A`.
+- **Markdown e imágenes independientes.** El Markdown de hasta 10 MiB admite modos fuente, vista previa y vista dividida con sincronización bidireccional, YAML frontmatter, Mermaid, LaTeX y bloques de alerta estilo GitHub. Las imágenes independientes (raster y SVG) admiten zoom, desplazamiento y alternancia fuente/imagen para `.svg`. Las imágenes remotas `http`/`https` están desactivadas por defecto y se activan en Ajustes -> Markdown.
+- **Espacio de trabajo e integración.** Incluye pestañas múltiples, árbol de archivos, esquema virtualizado, paleta de comandos, marcadores y notas en línea por archivo (`bookmarks.json`), selección por arrastre en los números de línea, restauración de sesión y temas oscuro/claro/sistema. En Windows añade bandeja del sistema, asociación de archivos en `HKCU` e instancia única por tubería con nombre.
+
+## Arquitectura
+
+El motor central (`src/engine/`, `src/markdown/`) no depende de GPUI y se prueba de forma independiente; la capa de interfaz (`src/ui/shell/`, `src/ui/document/`) solo renderiza instantáneas asíncronas. Consulta [Arquitectura](docs/architecture.md) para ver todas las invariantes.
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ GPUI UI Thread (src/ui/)                                             │
+│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
+│   document/ : text_viewport, markdown_view, table_view, image_view   │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ async jobs / cancellable workers
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
+│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### Límites y garantías
+
+| Mecanismo | Límite y salvaguarda |
+| --- | --- |
+| Almacenamiento híbrido | `<= 4 MiB` en memoria `Arc<[u8]>`, `> 4 MiB` con `mmap` en solo lectura; primeros 4 MiB síncronos y bloques de 8 MiB |
+| Índice disperso de líneas | `CHECKPOINT_STRIDE = 64` guarda un desplazamiento cada 64 líneas para saltos aleatorios con memoria mínima |
+| Líneas largas y portapapeles | Las líneas de más de `16 KiB` se segmentan en límites UTF-8; la copia se limita a `32 MiB` para evitar picos |
+| Límites de vista previa | Vista previa Markdown `10 MiB`, formateo JSON `5 MiB`, tabla CSV/TSV `1 MiB` (`1,000` filas / `128` columnas) |
+| Puerta de seguridad de imagen | Decodificación previa a GPUI `img`: máx. `20 MiB`, lado `8192 px`, `16M` px, SVG `512 KiB`; muestra marcador si falla |
+| Protección de análisis y rutas | Anidamiento Markdown/matemático limitado a 32 niveles (pila de 8 MiB en Windows); bloquea UNC, `\\?\` y `file://host/` |
 
 ## Compilación
 
@@ -43,7 +77,7 @@ En macOS, el `Ctrl` de esta lista es `Cmd`. La lista completa está en [Atajos d
 - [Arquitectura](docs/architecture.md)
 - [Atajos de teclado](docs/shortcuts.md)
 - [Contribuir](CONTRIBUTING.md)
-- [Registro de cambios](CHANGELOG.md)
+- [Registro de cambios](CHANGELOG.md) · [Registro en chino](CHANGELOG.zh.md)
 
 ## Licencia
 

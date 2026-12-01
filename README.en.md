@@ -2,17 +2,51 @@
 
 [中文](README.md) · English · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
-**A read-only viewer for very large text and Markdown: first screen is fast, memory stays low, and scrolling and search stay smooth.**
+**A read-only desktop viewer built with Rust and GPUI for very large text, logs, structured data, Markdown, and images: renders the first screen immediately and never mutates source files.**
 
-Gmtext is a desktop reader built with Rust and GPUI. It does not rewrite your files. Normal Markdown opens in preview and renders Mermaid, LaTeX, and GitHub-style alerts. The UI is Simplified Chinese, English, and Japanese.
+Gmtext isolates file I/O, indexing, search, syntax highlighter initialization, Markdown/CSV/JSON parsing, and image decoding on background threads, leaving the UI thread dedicated to virtualized layout and interaction. The interface supports Simplified Chinese, English, and Japanese, matching the OS language on first launch.
 
-## What you get
+| ![Welcome Screen](assets/screenshots/welcome.png) | ![CSV Table](assets/screenshots/csv-table.png) |
+| :---: | :---: |
+| Welcome screen and quick actions | Virtualized CSV/TSV table and truncation notice |
+| ![JSON Pretty](assets/screenshots/json-pretty.png) | ![Gmtext Markdown Preview](assets/screenshots/markdown-preview.png) |
+| Read-only JSON formatting and chunked wrap | Gmtext Markdown preview (Frontmatter and LaTeX) |
 
-- **Huge files.** Small files load into memory; larger files are mapped read-only. The first screen paints first, and the rest of the index is built in the background. Word wrap is on by default. Lines that are too long are split on character boundaries so you can scroll the whole line.
-- **Encoding and search.** Encoding is detected automatically and can be switched from the status bar. Search runs in the background, can be cancelled, and supports plain text and regex.
-- **Markdown preview.** Switch between source, preview, and split. Code blocks can be copied and scrolled horizontally. Local and remote images are shown; remote downloads can be turned off in settings.
-- **Tabs and windows.** Open a file or a folder, with a file tree, outline, command palette, and session restore. On Windows there is also a tray icon, file association, and single-instance opening.
-- **Your reading setup.** Dark, light, or follow system. Wrap, font size, and language can be changed from shortcuts, the status bar, or settings.
+## Capabilities
+
+- **Huge text and logs.** Files up to 4 MiB load into memory and larger files map read-only via `mmap`; the first 4 MiB indexes synchronously for immediate rendering while the rest builds in cancellable 8 MiB background chunks. Word wrap is on by default, lines over 16 KiB split on UTF-8 character boundaries into scrollable virtual lines, encoding is auto-detected, and background plain/regex search can be cancelled anytime.
+- **Structured data viewing.** JSON files up to 5 MiB support a read-only `Raw` / `Pretty` header toggle with chunked wrap layout for multi-KB single lines. CSV and TSV files up to 1 MiB preview in a virtualized table (truncated past 1,000 rows or 128 columns) with spreadsheet-style cell, range, and row selection plus `Ctrl+C` (TSV) and `Ctrl+A`.
+- **Markdown and standalone images.** Markdown up to 10 MiB supports Source, Preview, and Split modes with bidirectional scroll sync, YAML frontmatter, Mermaid, LaTeX, and GitHub-style alerts. Standalone images (raster formats and SVG) open in a zoomable, pannable viewer with `Source` / `Image` switching for `.svg`. Remote `http`/`https` images are off by default and enabled in Settings -> Markdown.
+- **Workspace and platform integration.** Includes multiple tabs, a file tree, virtualized outline, command palette, per-file line bookmarks and notes (`bookmarks.json`), gutter drag-selection, session restore, and Dark/Light/System themes. Windows adds a system tray, `HKCU` file associations, and single-instance named-pipe coordination.
+
+## Architecture
+
+The core engine (`src/engine/`, `src/markdown/`) has zero GPUI dependencies and unit-tests headless; the UI layer (`src/ui/shell/`, `src/ui/document/`) renders asynchronous snapshots on demand. See [Architecture](docs/architecture.md) for all invariants.
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ GPUI UI Thread (src/ui/)                                             │
+│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
+│   document/ : text_viewport, markdown_view, table_view, image_view   │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ async jobs / cancellable workers
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
+│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### Engineering Boundaries
+
+| Mechanism | Threshold & Guardrail |
+| --- | --- |
+| Hybrid store & first screen | `<= 4 MiB` in-memory `Arc<[u8]>`, `> 4 MiB` read-only `mmap`; 4 MiB sync first screen + 8 MiB background chunks |
+| Sparse line index | `CHECKPOINT_STRIDE = 64` stores one offset every 64 lines for fast random access with low memory overhead |
+| Long lines & clipboard | Lines over `16 KiB` segment on UTF-8 boundaries; copies cap at `32 MiB` to prevent memory spikes |
+| Preview & format caps | Markdown preview `10 MiB`, JSON pretty-print `5 MiB`, CSV/TSV table `1 MiB` (`1,000` rows / `128` columns) |
+| Image safety gate | Decoded and validated before GPUI `img`: max `20 MiB`, `8192 px` edge, `16M` pixels, `512 KiB` SVG; shows placeholder otherwise |
+| Parser & path guards | Markdown/math nesting capped at 32 levels (8 MiB main stack on Windows); blocks UNC, `\\?\`, and `file://host/` paths |
 
 ## Build
 
@@ -43,7 +77,7 @@ On macOS, `Ctrl` in this list is `Cmd`. The full list is in [Keyboard shortcuts]
 - [Architecture](docs/architecture.md)
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+- [Changelog](CHANGELOG.md) · [中文日志](CHANGELOG.zh.md)
 
 ## License
 
