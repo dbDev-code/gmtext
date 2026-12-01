@@ -103,6 +103,11 @@ impl SearchJob {
         (g.total_count, g.truncated, g.is_running, g.error.clone())
     }
 
+    /// Returns scan progress in `0.0..=1.0` without cloning the match list.
+    pub fn progress(&self) -> f32 {
+        self.snapshot.read().progress
+    }
+
     /// Returns `match_idx`-th hit if stored.
     pub fn get_match(&self, idx: usize) -> Option<SearchMatch> {
         self.snapshot.read().matches.get(idx).cloned()

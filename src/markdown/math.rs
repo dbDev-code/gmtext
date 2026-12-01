@@ -62,6 +62,10 @@ pub fn parse_math(tex: &str) -> Vec<MathNode> {
     parser.parse_sequence(StopCondition::Eof)
 }
 
+/// Maximum `{`/`\frac` nesting. Deeper input renders as literal text instead of
+/// overflowing the stack: this runs on the UI thread while rendering.
+const MAX_MATH_DEPTH: usize = 32;
+
 /// Formats an inline LaTeX expression into clean Unicode math text for GPUI `StyledText`.
 pub fn format_inline_math(tex: &str) -> String {
     let nodes = parse_math(tex);
@@ -81,11 +85,16 @@ enum StopCondition {
 struct MathParser<'a> {
     src: &'a str,
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> MathParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+        Self {
+            src,
+            pos: 0,
+            depth: 0,
+        }
     }
 
     fn is_eof(&self) -> bool {
@@ -117,6 +126,11 @@ impl<'a> MathParser<'a> {
     }
 
     fn parse_sequence(&mut self, stop: StopCondition) -> Vec<MathNode> {
+        if self.depth >= MAX_MATH_DEPTH {
+            let literal = self.skip_past_stop(stop);
+            return vec![MathNode::Text(literal.to_string())];
+        }
+        self.depth += 1;
         let mut nodes: Vec<MathNode> = Vec::new();
         loop {
             self.skip_ws();
@@ -161,10 +175,40 @@ impl<'a> MathParser<'a> {
                 }
             }
         }
+        self.depth -= 1;
         nodes
     }
 
+    /// Consumes input up to `stop` without recursing, for input past [`MAX_MATH_DEPTH`].
+    fn skip_past_stop(&mut self, stop: StopCondition) -> &'a str {
+        let start = self.pos;
+        let mut braces = 0usize;
+        while let Some(ch) = self.next_char() {
+            match ch {
+                '{' => braces += 1,
+                '}' if braces == 0 && stop == StopCondition::CloseBrace => {
+                    return &self.src[start..self.pos - 1];
+                }
+                '}' => braces = braces.saturating_sub(1),
+                _ => {}
+            }
+        }
+        &self.src[start..self.pos]
+    }
+
     fn parse_arg_nodes(&mut self) -> Vec<MathNode> {
+        // `\frac\frac\frac...` recurses through commands without passing
+        // `parse_sequence`, so both entries carry the depth guard.
+        if self.depth >= MAX_MATH_DEPTH {
+            return Vec::new();
+        }
+        self.depth += 1;
+        let nodes = self.parse_arg_nodes_inner();
+        self.depth -= 1;
+        nodes
+    }
+
+    fn parse_arg_nodes_inner(&mut self) -> Vec<MathNode> {
         self.skip_ws();
         if self.is_eof() {
             return Vec::new();
@@ -955,5 +999,13 @@ mod tests {
     fn formats_inline_math_with_unicode_scripts() {
         assert_eq!(format_inline_math("E = mc^2"), "E = mc²");
         assert_eq!(format_inline_math("x_i + y_0"), "xᵢ + y₀");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let braces = format!("${}$", "{".repeat(100_000));
+        let _ = parse_math(&braces);
+        let fracs = format!("${}$", r"\frac".repeat(100_000));
+        let _ = parse_math(&fracs);
     }
 }

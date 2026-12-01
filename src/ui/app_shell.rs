@@ -938,6 +938,10 @@ impl GmtextApp {
                 }
                 cx.notify();
             }
+            TabSessionEvent::ReloadFailed(err) => {
+                let prefix = strings(self.config.locale).err_open_failed;
+                self.set_toast(format!("{prefix}: {err}"), true, cx);
+            }
             TabSessionEvent::CopyFeedback { chars, capped } => {
                 let s = strings(self.config.locale);
                 let msg = if *capped {

@@ -107,7 +107,71 @@ pub fn fetch_remote_image_blocking(url: &str) -> RemoteImageState {
     state
 }
 
+/// `true` when the URL's host is `localhost` or a literal loopback/private/
+/// link-local address, which a document must not be able to make the viewer probe.
+///
+/// shortcut: only the literal host of the first request is checked. A public DNS
+/// name, a numeric form (`2130706433`, `0x7f.0.0.1`), or a redirect hop can still
+/// land on a private address. `load_remote_images` is off by default for this
+/// reason; add resolution + per-hop re-check before turning it on by default.
+fn is_blocked_host(url: &str) -> bool {
+    let Some((_, after_scheme)) = url.split_once("://") else {
+        return true;
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    // `127.0.0.1.` and `localhost.` are the same host; the trailing dot is an FQDN.
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => !is_public_ip(ip),
+        Err(_) => false,
+    }
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1]))) // 100.64/10 carrier NAT
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let o = v6.octets();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (o[0] & 0xfe) == 0xfc // fc00::/7 unique local
+                || (o[0] == 0xfe && (o[1] & 0xc0) == 0x80)) // fe80::/10 link local
+        }
+    }
+}
+
 fn download_and_cache(url: &str, cache_dir: &Path) -> Result<PathBuf, String> {
+    if is_blocked_host(url) {
+        return Err("Refusing to fetch a loopback, private, or link-local image host".to_string());
+    }
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))
         .max_redirects(5)
@@ -165,6 +229,33 @@ fn download_and_cache(url: &str, cache_dir: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn blocks_loopback_private_and_link_local_hosts() {
+        for blocked in [
+            "http://localhost:8080/a.png",
+            "http://127.0.0.1/a.png",
+            "http://169.254.169.254/latest/meta-data",
+            "http://192.168.1.5/a.png",
+            "http://10.0.0.2/a.png",
+            "http://100.64.0.1/a.png",
+            "http://[::1]/a.png",
+            "http://[fd00::1]/a.png",
+            "http://[::ffff:192.168.0.1]/a.png",
+            "http://user:pass@10.1.2.3/a.png",
+            "http://127.0.0.1./a.png",
+            "http://localhost.:8080/a.png",
+        ] {
+            assert!(is_blocked_host(blocked), "{blocked} should be blocked");
+        }
+        for allowed in [
+            "https://example.com/a.png",
+            "https://8.8.8.8/a.png",
+            "http://img.shields.io/badge/x.svg",
+        ] {
+            assert!(!is_blocked_host(allowed), "{allowed} should be allowed");
+        }
+    }
 
     #[test]
     fn url_cache_key_is_deterministic_and_distinct() {

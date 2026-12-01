@@ -78,6 +78,8 @@ pub enum TabSessionEvent {
         position: Point<Pixels>,
         has_selection: bool,
     },
+    /// Background reopen failed; the caller shows the message.
+    ReloadFailed(String),
 }
 
 impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
@@ -121,6 +123,10 @@ pub struct TabSession {
     last_len: u64,
     pending_anchor: Option<String>,
     tail_follow: TailFollow,
+    /// Bumped per reload so a stale background reopen is discarded.
+    reload_generation: u64,
+    /// A background reopen is in flight; the file watcher must not stack another.
+    reload_pending: bool,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -223,6 +229,8 @@ impl TabSession {
             last_len,
             pending_anchor: None,
             tail_follow: TailFollow::default(),
+            reload_generation: 0,
+            reload_pending: false,
             _subs: vec![search_sub, md_sub],
         };
 
@@ -755,10 +763,13 @@ impl TabSession {
         // A truncated mmap can SIGBUS the process the next time a line is read.
         // Reload before that read, even when tail-follow is off.
         if mapped_file_shrank(self.doc.is_mapped(), self.doc.file_size(), new_len) {
-            return self.reload_from_disk_with_tail(self.auto_reload, cx);
+            // A truncated mmap can SIGBUS on the next line read: this reload must
+            // win over any in-flight reopen, so clear the guard and bump the generation.
+            self.reload_pending = false;
+            return self.reload_from_disk_with_tail(self.auto_reload, false, cx);
         }
         if self.auto_reload {
-            self.reload_from_disk_with_tail(true, cx)?;
+            self.reload_from_disk_with_tail(true, false, cx)?;
         } else if !self.externally_modified {
             self.externally_modified = true;
             cx.emit(TabSessionEvent::TitleOrStatusChanged);
@@ -885,22 +896,74 @@ impl TabSession {
     }
 
     pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        self.reload_from_disk_with_tail(false, cx)
+        self.reload_from_disk_with_tail(false, true, cx)
     }
 
+    /// Reopens the file on the background executor; the result is applied when it lands.
     fn reload_from_disk_with_tail(
         &mut self,
         tail_to_bottom: bool,
+        announce_errors: bool,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let new_doc = Document::open(self.doc.path())?;
-        let (mtime, len) = read_file_stamp(new_doc.path(), new_doc.file_size());
+        if !announce_errors && self.reload_pending {
+            // The in-flight reopen will refresh the stamp; a second one would only cancel it.
+            return Ok(());
+        }
+        self.reload_generation = self.reload_generation.wrapping_add(1);
+        let generation = self.reload_generation;
+        self.reload_pending = true;
+        let path = self.doc.path().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move {
+                    let doc = Document::open(&path)?;
+                    let (mtime, len) = read_file_stamp(doc.path(), doc.file_size());
+                    let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
+                    Ok::<_, anyhow::Error>((doc, highlighter, mtime, len))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reload_generation != generation {
+                    return;
+                }
+                match opened {
+                    Ok((doc, highlighter, mtime, len)) => {
+                        this.apply_reloaded_doc(doc, highlighter, mtime, len, tail_to_bottom, cx);
+                    }
+                    Err(err) => {
+                        // The watcher retries every 1.5 s; only a manual reload explains itself.
+                        this.reload_pending = false;
+                        this.externally_modified = true;
+                        if announce_errors {
+                            cx.emit(TabSessionEvent::ReloadFailed(err.to_string()));
+                        }
+                        cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn apply_reloaded_doc(
+        &mut self,
+        new_doc: Arc<Document>,
+        new_hl: Arc<ViewportHighlighter>,
+        mtime: Option<SystemTime>,
+        len: u64,
+        tail_to_bottom: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_pending = false;
         self.last_mtime = mtime;
         self.last_len = len;
         self.externally_modified = false;
         self.force_open_binary = false;
 
-        let new_hl = Arc::new(ViewportHighlighter::for_document(&new_doc));
         self.doc = new_doc;
         self.highlighter = new_hl;
         self.tail_follow = if tail_to_bottom {
@@ -929,7 +992,6 @@ impl TabSession {
         self.ensure_background_poll(cx);
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
-        Ok(())
     }
 
     pub fn apply_preferences(

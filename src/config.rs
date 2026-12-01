@@ -177,7 +177,8 @@ impl Default for AppConfig {
             sidebar_width: 240.0,
             sync_scroll: true,
             default_md_mode: DefaultMdMode::Preview,
-            load_remote_images: true,
+            // Off by default: opening a document must not contact its author's server.
+            load_remote_images: false,
             restore_session: true,
             close_to_tray: false,
             md_huge_threshold_mb: DEFAULT_MD_THRESHOLD_MB,
@@ -530,7 +531,7 @@ mod tests {
         assert_eq!(cfg.font_size, 16.0);
         assert_eq!(cfg.color_scheme, ColorScheme::Charcoal);
         assert_eq!(cfg.default_md_mode, DefaultMdMode::Preview);
-        assert!(cfg.load_remote_images);
+        assert!(!cfg.load_remote_images);
         assert!(cfg.restore_session);
         assert!(!cfg.close_to_tray);
     }

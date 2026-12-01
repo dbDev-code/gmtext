@@ -274,7 +274,7 @@ impl Render for SearchBar {
         let (total, truncated, running, err) = self.job.summary();
         let query_empty = self.input_state.read(cx).value().is_empty();
 
-        let progress_pct = (self.job.snapshot().progress * 100.0).round() as u32;
+        let progress_pct = (self.job.progress() * 100.0).round() as u32;
         let status_label: SharedString = if let Some(err_msg) = err {
             let _ = err_msg;
             s.search_invalid_regex.into()

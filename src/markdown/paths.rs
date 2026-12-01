@@ -138,8 +138,9 @@ pub fn resolve_markdown_image(url: &str, base_dir: Option<&Path>) -> ResolvedIma
 
 /// Resolves a local file or `file:` URL against `base_dir`.
 ///
-/// Windows drive paths (`C:\...`, `C:/...`) and UNC paths stay absolute on every
-/// host so a Linux test can lock the same spelling Windows will open.
+/// Windows drive paths (`C:\...`, `C:/...`) stay absolute on every host so a
+/// Linux test can lock the same spelling Windows will open. UNC shares, `\\?\`
+/// and `file://host/...` are refused: they would reach the network or a device.
 pub fn resolve_local_path(raw: &str, base_dir: Option<&Path>) -> Option<LocalPath> {
     let trimmed = trim_wrapping(raw.trim());
     if trimmed.is_empty() {
@@ -163,8 +164,16 @@ pub fn resolve_local_path(raw: &str, base_dir: Option<&Path>) -> Option<LocalPat
     }
 
     let path = if let Some(file_path) = file_url_to_path(&decoded) {
+        // `file://host/share/x` resolves to `\\host\share\x`: refuse instead of
+        // dialling SMB, which would leak the user's NTLM hash to the document author.
+        if is_network_or_device_path(&file_path.to_string_lossy()) {
+            return None;
+        }
         file_path
     } else {
+        if is_network_or_device_path(&decoded) {
+            return None;
+        }
         let normalized = normalize_separators(&decoded);
         if is_absolute_local(&normalized) {
             PathBuf::from(&normalized)
@@ -467,6 +476,12 @@ fn is_unc(path: &str) -> bool {
     path.starts_with("\\\\") || path.starts_with("//")
 }
 
+/// UNC shares (`\\host\share`), device namespaces (`\\?\`, `\\.\`) and `//host`
+/// would make Windows reach the network or a device from a document's own text.
+fn is_network_or_device_path(path: &str) -> bool {
+    is_unc(path)
+}
+
 fn normalize_separators(path: &str) -> String {
     if path.starts_with("\\\\") {
         path.to_string()
@@ -542,11 +557,10 @@ mod tests {
         let relative = resolve_local_path(r"images\pic.png", Some(base)).unwrap();
         assert_eq!(relative.path, base.join("images").join("pic.png"));
 
-        let unc = resolve_local_path(r"\\server\share\a.png", Some(base)).unwrap();
-        assert!(!unc.path.starts_with(base));
-        let unc_text = unc.path.to_string_lossy();
-        assert!(unc_text.contains("server"));
-        assert!(unc_text.contains("a.png"));
+        // A document's own text must never make Windows dial SMB or a device path.
+        assert!(resolve_local_path(r"\\server\share\a.png", Some(base)).is_none());
+        assert!(resolve_local_path(r"\\?\C:\x.png", Some(base)).is_none());
+        assert!(resolve_local_path("file://server/share/a.png", Some(base)).is_none());
     }
 
     #[test]
