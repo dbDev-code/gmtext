@@ -1,6 +1,6 @@
 //! Welcome page displayed when no document tabs are open.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,8 +38,6 @@ pub struct RecentFileEntry {
 pub struct WelcomeProps<'a> {
     pub locale: Locale,
     pub recent_files: &'a [RecentFileEntry],
-    pub recent_folder: Option<&'a Path>,
-    pub saved_session_count: usize,
 }
 
 pub type WelcomeAction<V> = Box<dyn Fn(&mut V, &mut Window, &mut Context<V>) + 'static>;
@@ -48,8 +46,6 @@ pub type WelcomePathAction<V> = Rc<dyn Fn(&mut V, PathBuf, &mut Window, &mut Con
 pub struct WelcomeHandlers<V: 'static> {
     pub on_open_file: WelcomeAction<V>,
     pub on_open_folder: WelcomeAction<V>,
-    pub on_open_recent_folder: WelcomePathAction<V>,
-    pub on_restore_session: WelcomeAction<V>,
     pub on_open_recent: WelcomePathAction<V>,
     pub on_remove_recent: WelcomePathAction<V>,
     pub on_clear_recent: WelcomeAction<V>,
@@ -78,20 +74,9 @@ pub fn render_welcome<V: 'static>(
         (format!("{MOD_KEY}+,"), s.shortcut_settings),
     ];
 
-    let recent_folder_info = props.recent_folder.map(|folder| {
-        let name = folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| folder.display().to_string());
-        (folder.to_path_buf(), name)
-    });
-
     let WelcomeHandlers {
         on_open_file,
         on_open_folder,
-        on_open_recent_folder,
-        on_restore_session,
         on_open_recent,
         on_remove_recent,
         on_clear_recent,
@@ -213,50 +198,7 @@ pub fn render_welcome<V: 'static>(
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     on_open_folder(this, window, cx);
                                 })),
-                        )
-                        .when_some(recent_folder_info, |d, (folder_path, folder_name)| {
-                            d.child(
-                                Button::new("welcome-reopen-folder")
-                                    .outline()
-                                    .rounded(px(style.control_radius))
-                                    .when(style.secondary_outline_ink, |b| {
-                                        b.bg(colors.popover)
-                                            .border_color(colors.foreground.opacity(0.75))
-                                    })
-                                    .cursor_pointer()
-                                    .icon(LucideIcon::Folder)
-                                    .label(format!("{}: {}", s.welcome_reopen_folder, folder_name))
-                                    .tooltip(folder_path.display().to_string())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        on_open_recent_folder(
-                                            this,
-                                            folder_path.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                        })
-                        .when(props.saved_session_count > 0, |d| {
-                            d.child(
-                                Button::new("welcome-restore-session")
-                                    .outline()
-                                    .rounded(px(style.control_radius))
-                                    .when(style.secondary_outline_ink, |b| {
-                                        b.bg(colors.popover)
-                                            .border_color(colors.foreground.opacity(0.75))
-                                    })
-                                    .cursor_pointer()
-                                    .icon(LucideIcon::FileClock)
-                                    .label(format!(
-                                        "{} ({})",
-                                        s.welcome_restore_session, props.saved_session_count
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        on_restore_session(this, window, cx);
-                                    })),
-                            )
-                        }),
+                        ),
                 )
                 // Recent files (protagonist) + Shortcuts (compact rail)
                 .child(

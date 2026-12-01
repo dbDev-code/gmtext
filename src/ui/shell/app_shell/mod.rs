@@ -75,6 +75,7 @@ pub struct GmtextApp {
     config: AppConfig,
     tabs: Vec<TabEntry>,
     active_tab: Option<usize>,
+    last_active_tab: Option<usize>,
     sidebar: Entity<Sidebar>,
     goto_modal: Entity<GotoLineModal>,
     settings_modal: Entity<SettingsModal>,
@@ -86,6 +87,7 @@ pub struct GmtextApp {
     tab_context_menu: Option<(usize, Point<Pixels>)>,
     viewport_context_menu: Option<(Point<Pixels>, bool)>,
     header_menu_open: bool,
+    dragging_tab: Option<gpui::EntityId>,
     bookmarks: SharedBookmarks,
     lightbox: Option<(PathBuf, String, Option<String>)>,
     mermaid_lightbox: Option<MermaidLightboxState>,
@@ -179,6 +181,7 @@ impl GmtextApp {
             config,
             tabs: Vec::new(),
             active_tab: None,
+            last_active_tab: None,
             sidebar,
             goto_modal,
             settings_modal,
@@ -190,6 +193,7 @@ impl GmtextApp {
             tab_context_menu: None,
             viewport_context_menu: None,
             header_menu_open: false,
+            dragging_tab: None,
             bookmarks: BookmarkStore::for_config_dir().share(),
             lightbox: None,
             mermaid_lightbox: None,
@@ -266,8 +270,7 @@ impl GmtextApp {
         app
     }
 
-    fn persist_window_and_session(&mut self, geom: WindowGeometry, cx: &App) {
-        self.config.window_state = Some(geom);
+    pub(super) fn persist_session_tabs(&mut self, cx: &App) {
         self.config.session_tabs = self
             .tabs
             .iter()
@@ -291,6 +294,29 @@ impl GmtextApp {
             .collect();
         self.config.session_active_tab = self.active_tab;
         self.save_config();
+    }
+
+    fn persist_window_and_session(&mut self, geom: WindowGeometry, cx: &App) {
+        self.config.window_state = Some(geom);
+        self.persist_session_tabs(cx);
+    }
+
+    pub(super) fn toggle_home_view(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab.is_some() {
+            self.last_active_tab = self.active_tab;
+            self.active_tab = None;
+        } else if !self.tabs.is_empty() {
+            self.active_tab = self
+                .last_active_tab
+                .filter(|&ix| ix < self.tabs.len())
+                .or(Some(0));
+        }
+        self.encoding_picker_open = false;
+        self.language_picker_open = false;
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        self.sync_sidebar_toc(cx);
+        cx.notify();
     }
 
     fn start_tray_poller(&self, window: &mut Window, cx: &mut Context<Self>) {

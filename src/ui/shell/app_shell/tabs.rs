@@ -132,6 +132,18 @@ impl GmtextApp {
         cx.notify();
     }
 
+    pub(super) fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let entry = self.tabs.remove(from);
+        self.tabs.insert(to, entry);
+        self.active_tab = reorder_tab_index(self.active_tab, from, to);
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        cx.notify();
+    }
+
     pub(super) fn close_tab_at(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx >= self.tabs.len() {
             return;
@@ -626,5 +638,74 @@ impl GmtextApp {
                 self.open_file_path(p, window, cx);
             }
         }
+    }
+}
+
+pub(super) fn reorder_tab_index(active: Option<usize>, from: usize, to: usize) -> Option<usize> {
+    let cur = active?;
+    if from == to {
+        return Some(cur);
+    }
+    Some(if cur == from {
+        to
+    } else if from < to && cur > from && cur <= to {
+        cur - 1
+    } else if from > to && cur >= to && cur < from {
+        cur + 1
+    } else {
+        cur
+    })
+}
+
+pub(super) fn should_reorder_tab(
+    from_ix: usize,
+    target_ix: usize,
+    cursor_x: f32,
+    target_left: f32,
+    target_width: f32,
+) -> bool {
+    if from_ix == target_ix || target_width <= 0.0 {
+        return false;
+    }
+    let ratio = (cursor_x - target_left) / target_width;
+    if target_ix == from_ix + 1 {
+        ratio >= 0.55
+    } else if from_ix == target_ix + 1 {
+        ratio <= 0.45
+    } else {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reorder_tab_index, should_reorder_tab};
+
+    #[test]
+    fn reorder_tab_index_tracks_active_tab_in_all_directions() {
+        assert_eq!(reorder_tab_index(None, 0, 2), None);
+        assert_eq!(reorder_tab_index(Some(1), 1, 1), Some(1));
+        assert_eq!(reorder_tab_index(Some(1), 1, 3), Some(3));
+        assert_eq!(reorder_tab_index(Some(2), 0, 3), Some(1));
+        assert_eq!(reorder_tab_index(Some(3), 0, 3), Some(2));
+        assert_eq!(reorder_tab_index(Some(0), 1, 3), Some(0));
+        assert_eq!(reorder_tab_index(Some(1), 3, 1), Some(2));
+        assert_eq!(reorder_tab_index(Some(2), 3, 0), Some(3));
+        assert_eq!(reorder_tab_index(Some(3), 3, 0), Some(0));
+    }
+
+    #[test]
+    fn should_reorder_tab_applies_midpoint_hysteresis() {
+        // Adjacent right neighbor: must cross 55% of target width.
+        assert!(!should_reorder_tab(0, 1, 150.0, 100.0, 100.0));
+        assert!(should_reorder_tab(0, 1, 156.0, 100.0, 100.0));
+
+        // Adjacent left neighbor: must cross below 45% of target width.
+        assert!(!should_reorder_tab(2, 1, 150.0, 100.0, 100.0));
+        assert!(should_reorder_tab(2, 1, 144.0, 100.0, 100.0));
+
+        // Non-adjacent fast drag triggers immediately.
+        assert!(should_reorder_tab(0, 2, 205.0, 200.0, 100.0));
+        assert!(!should_reorder_tab(1, 1, 150.0, 100.0, 100.0));
     }
 }

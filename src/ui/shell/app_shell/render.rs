@@ -34,19 +34,11 @@ impl Render for GmtextApp {
                 WelcomeProps {
                     locale: self.config.locale,
                     recent_files: &self.recent_entries,
-                    recent_folder: self.config.recent_folder.as_deref(),
-                    saved_session_count: self.config.session_tabs.len(),
                 },
                 WelcomeHandlers::<Self> {
                     on_open_file: Box::new(|this, window, cx| this.open_file_dialog(window, cx)),
                     on_open_folder: Box::new(|this, window, cx| {
                         this.open_folder_dialog(window, cx)
-                    }),
-                    on_open_recent_folder: Rc::new(|this, folder, _, cx| {
-                        this.open_folder_path(folder, cx);
-                    }),
-                    on_restore_session: Box::new(|this, window, cx| {
-                        this.restore_saved_session(window, cx);
                     }),
                     on_open_recent: Rc::new(|this, path, window, cx| {
                         this.open_file_path(&path, window, cx)

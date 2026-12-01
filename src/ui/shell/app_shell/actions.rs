@@ -57,31 +57,45 @@ impl GmtextApp {
     }
 
     pub(super) fn act_next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.len() > 1
-            && let Some(ix) = self.active_tab
-        {
-            self.active_tab = Some((ix + 1) % self.tabs.len());
-            self.encoding_picker_open = false;
-            self.language_picker_open = false;
-            self.tab_context_menu = None;
-            self.viewport_context_menu = None;
-            self.sync_sidebar_toc(cx);
-            cx.notify();
+        if self.tabs.is_empty() {
+            return;
         }
+        let next = match self.active_tab {
+            Some(ix) if self.tabs.len() > 1 => (ix + 1) % self.tabs.len(),
+            Some(_) => return,
+            None => 0,
+        };
+        self.active_tab = Some(next);
+        self.encoding_picker_open = false;
+        self.language_picker_open = false;
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        self.sync_sidebar_toc(cx);
+        cx.notify();
     }
 
     pub(super) fn act_prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.len() > 1
-            && let Some(ix) = self.active_tab
-        {
-            self.active_tab = Some(if ix == 0 { self.tabs.len() - 1 } else { ix - 1 });
-            self.encoding_picker_open = false;
-            self.language_picker_open = false;
-            self.tab_context_menu = None;
-            self.viewport_context_menu = None;
-            self.sync_sidebar_toc(cx);
-            cx.notify();
+        if self.tabs.is_empty() {
+            return;
         }
+        let prev = match self.active_tab {
+            Some(ix) if self.tabs.len() > 1 => {
+                if ix == 0 {
+                    self.tabs.len() - 1
+                } else {
+                    ix - 1
+                }
+            }
+            Some(_) => return,
+            None => self.tabs.len() - 1,
+        };
+        self.active_tab = Some(prev);
+        self.encoding_picker_open = false;
+        self.language_picker_open = false;
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        self.sync_sidebar_toc(cx);
+        cx.notify();
     }
 
     pub(super) fn act_toggle_search(

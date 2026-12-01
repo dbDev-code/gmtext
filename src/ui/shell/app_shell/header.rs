@@ -2,7 +2,6 @@
 
 use super::status_bar::ActiveTabMeta;
 use super::*;
-use crate::ui::styles::TabIndicatorKind;
 
 const MOD_KEY: &str = if cfg!(target_os = "macos") {
     "Cmd"
@@ -13,6 +12,119 @@ const MOD_KEY: &str = if cfg!(target_os = "macos") {
 const HEADER_BTN_SIZE: f32 = 28.0;
 const HEADER_UTIL_ICON_SIZE: f32 = 15.0;
 const HEADER_WIN_ICON_SIZE: f32 = 14.0;
+const CHROME_TAB_HEIGHT: f32 = 33.0;
+const CHROME_TAB_TOP_RADIUS: f32 = 10.0;
+const CHROME_TAB_FLARE: f32 = 9.0;
+
+#[derive(Clone)]
+struct DraggedTab {
+    entity_id: gpui::EntityId,
+    title: SharedString,
+    icon: LucideIcon,
+    icon_color: gpui::Hsla,
+}
+
+struct DraggedTabGhost {
+    title: SharedString,
+    icon: LucideIcon,
+    icon_color: gpui::Hsla,
+}
+
+impl gpui::Render for DraggedTabGhost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
+        div()
+            .h(px(30.0))
+            .max_w(px(200.0))
+            .px_3()
+            .rounded(px(CHROME_TAB_TOP_RADIUS))
+            .bg(colors.popover)
+            .border_1()
+            .border_color(colors.border)
+            .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(self.icon_color)
+                    .child(Icon::new(self.icon).xsmall()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(colors.foreground)
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+    }
+}
+
+/// Paints a Chrome-style tab silhouette with rounded top corners and smooth outward
+/// concave bottom skirts that fuse seamlessly with the document canvas below.
+fn paint_chrome_tab_shape(
+    bounds: Bounds<Pixels>,
+    fill_color: gpui::Hsla,
+    top_r: f32,
+    flare_r: f32,
+    window: &mut Window,
+) {
+    const K: f32 = 0.552_284_8;
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 8.0 || h <= 8.0 {
+        return;
+    }
+
+    let x1 = x0 + w;
+    let y1 = y0 + h;
+    let fr = flare_r.min((w / 4.0).max(1.0)).min((h / 2.2).max(1.0));
+    let tr = top_r
+        .min(((w - 2.0 * fr) / 2.0).max(1.0))
+        .min((h - fr).max(1.0));
+    let lx = x0 + fr;
+    let rx = x1 - fr;
+    let y1_fill = y1 + 1.0;
+
+    let mut fill = gpui::PathBuilder::fill();
+    fill.move_to(point(px(x0), px(y1_fill)));
+    fill.line_to(point(px(x0), px(y1)));
+    fill.cubic_bezier_to(
+        point(px(lx), px(y1 - fr)),
+        point(px(x0 + fr * K), px(y1)),
+        point(px(lx), px(y1 - fr + fr * K)),
+    );
+    fill.line_to(point(px(lx), px(y0 + tr)));
+    fill.cubic_bezier_to(
+        point(px(lx + tr), px(y0)),
+        point(px(lx), px(y0 + tr - tr * K)),
+        point(px(lx + tr - tr * K), px(y0)),
+    );
+    fill.line_to(point(px(rx - tr), px(y0)));
+    fill.cubic_bezier_to(
+        point(px(rx), px(y0 + tr)),
+        point(px(rx - tr + tr * K), px(y0)),
+        point(px(rx), px(y0 + tr - tr * K)),
+    );
+    fill.line_to(point(px(rx), px(y1 - fr)));
+    fill.cubic_bezier_to(
+        point(px(x1), px(y1)),
+        point(px(rx), px(y1 - fr + fr * K)),
+        point(px(x1 - fr * K), px(y1)),
+    );
+    fill.line_to(point(px(x1), px(y1_fill)));
+    fill.line_to(point(px(x0), px(y1_fill)));
+    if let Ok(path) = fill.build() {
+        window.paint_path(path, fill_color);
+    }
+}
 
 impl GmtextApp {
     /// Unified 38px header bar hosting brand/tabs, view mode switcher, utility actions,
@@ -28,12 +140,7 @@ impl GmtextApp {
         let is_dark = cx.theme().is_dark();
         let style = active_style_spec(cx);
         let header_btn_radius = style.control_radius.clamp(4.0, 8.0);
-        let tab_radius = match style.tab_indicator {
-            TabIndicatorKind::Bar => style.control_radius,
-            TabIndicatorKind::Hairline
-            | TabIndicatorKind::BottomUnderline
-            | TabIndicatorKind::Minimal => 0.0,
-        };
+        let active_drag_id = self.dragging_tab.filter(|_| cx.has_active_drag());
         let mode_track_radius = if style.pill_sidebar_tabs {
             9999.0
         } else {
@@ -64,7 +171,10 @@ impl GmtextApp {
         let is_maximized = window.is_maximized();
         let has_tabs = !self.tabs.is_empty();
         let app_entity = cx.entity().clone();
-        let active_ix = self.active_tab.unwrap_or(0);
+        let active_ix = self.active_tab;
+        let strip_hover = colors.foreground.opacity(if is_dark { 0.11 } else { 0.08 });
+        let strip_active = colors.foreground.opacity(if is_dark { 0.16 } else { 0.13 });
+        let divider_color = colors.foreground.opacity(if is_dark { 0.16 } else { 0.14 });
 
         let active_mode = active_meta.map(|m| (m.mode, m.is_md));
         let table_mode = active_meta.map(|m| (m.is_table, m.table_available, m.table_visible));
@@ -100,18 +210,38 @@ impl GmtextApp {
             d
         };
 
+        let tab_count = self.tabs.len();
+        let last_tab_active = has_tabs && active_ix == Some(tab_count - 1);
+
         div()
             .id("gmtext-header-bar")
+            .relative()
             .h(px(HEADER_HEIGHT))
             .w_full()
             .flex_shrink_0()
             .pl_2p5()
-            .bg(colors.title_bar)
-            .border_b_1()
-            .border_color(colors.title_bar_border)
+            .bg(if has_tabs {
+                colors.secondary
+            } else {
+                colors.title_bar
+            })
+            .on_drop::<DraggedTab>(cx.listener(|this, _: &DraggedTab, _, cx| {
+                this.dragging_tab = None;
+                this.persist_session_tabs(cx);
+                cx.notify();
+            }))
             .flex()
             .items_center()
             .gap_1p5()
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .bg(colors.title_bar_border.opacity(0.6)),
+            )
             // 1. Left Controls (outside Drag area)
             .child(
                 div()
@@ -142,12 +272,29 @@ impl GmtextApp {
                                 ),
                         )
                     })
+                    .when(has_tabs, |d| {
+                        d.child(render_header_icon_btn(
+                            "tb-home",
+                            LucideIcon::House,
+                            s.back_to_home,
+                            active_ix.is_none(),
+                            header_btn_radius,
+                            strip_hover,
+                            strip_active,
+                            &colors,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_home_view(cx);
+                            }),
+                        ))
+                    })
                     .child(render_header_icon_btn(
                         "tb-sidebar",
                         LucideIcon::PanelLeft,
                         s.toggle_sidebar,
                         self.config.sidebar_open,
                         header_btn_radius,
+                        strip_hover,
+                        strip_active,
                         &colors,
                         cx.listener(|this, _, _, cx| {
                             this.config.sidebar_open = !this.config.sidebar_open;
@@ -162,6 +309,8 @@ impl GmtextApp {
                             format!("{} ({MOD_KEY}+O)", s.open_file),
                             false,
                             header_btn_radius,
+                            strip_hover,
+                            strip_active,
                             &colors,
                             cx.listener(|this, _, window, cx| {
                                 this.open_file_dialog(window, cx);
@@ -173,12 +322,14 @@ impl GmtextApp {
                             format!("{} ({MOD_KEY}+Shift+O)", s.open_folder),
                             false,
                             header_btn_radius,
+                            strip_hover,
+                            strip_active,
                             &colors,
                             cx.listener(|this, _, window, cx| {
                                 this.open_folder_dialog(window, cx);
                             }),
                         ))
-                        .child(div().mx_0p5().w(px(1.0)).h(px(14.0)).bg(colors.border))
+                        .child(div().mx_0p5().w(px(1.0)).h(px(14.0)).bg(divider_color))
                     }),
             )
             // 2. Integrated Tab Strip + Drag Spacer
@@ -196,12 +347,18 @@ impl GmtextApp {
                                 .id("header-tab-strip")
                                 .min_w_0()
                                 .h_full()
+                                .px_0p5()
                                 .overflow_x_scroll()
                                 .flex()
                                 .items_end()
-                                .gap_0p5()
+                                .gap_0()
                                 .children(self.tabs.iter().enumerate().map(|(ix, tab_entry)| {
-                                    let is_active = ix == active_ix;
+                                    let is_active = active_ix == Some(ix);
+                                    let tab_entity_id = tab_entry.session.entity_id();
+                                    let is_dragged = active_drag_id == Some(tab_entity_id);
+                                    let show_right_divider = !is_active
+                                        && ix + 1 < tab_count
+                                        && active_ix != Some(ix + 1);
                                     let sess = tab_entry.session.read(cx);
                                     let ext_mod = sess.is_externally_modified();
                                     let doc = sess.document();
@@ -212,104 +369,35 @@ impl GmtextApp {
                                     let e_close = app_entity.clone();
                                     let e_mid = app_entity.clone();
                                     let e_right = app_entity.clone();
+                                    let drag_payload = DraggedTab {
+                                        entity_id: tab_entity_id,
+                                        title: name.clone(),
+                                        icon: ic,
+                                        icon_color: ic_color,
+                                    };
 
-                                    div()
-                                        .id(("hdr-tab", ix))
+                                    let tab_content = div()
                                         .relative()
-                                        .overflow_hidden()
-                                        .h(px(32.0))
-                                        .min_w(px(88.0))
-                                        .max_w(px(200.0))
-                                        .px_2p5()
-                                        .rounded_t(px(tab_radius))
-                                        .cursor_pointer()
-                                        .bg(if is_active {
-                                            colors.background
-                                        } else {
-                                            gpui::transparent_black()
-                                        })
-                                        .when(is_active, |tab_d| {
-                                            let tab_d = match style.tab_indicator {
-                                                TabIndicatorKind::Bar => tab_d
-                                                    .border_t_1()
-                                                    .border_x_1()
-                                                    .border_color(colors.border),
-                                                TabIndicatorKind::Hairline => {
-                                                    tab_d.border_t_1().border_color(colors.border)
-                                                }
-                                                TabIndicatorKind::BottomUnderline => tab_d,
-                                                TabIndicatorKind::Minimal => {
-                                                    tab_d.border_t_1().border_color(colors.border)
-                                                }
-                                            };
-                                            let indicator = match style.tab_indicator {
-                                                TabIndicatorKind::Bar => div()
-                                                    .absolute()
-                                                    .top_0()
-                                                    .left(px(6.0))
-                                                    .right(px(6.0))
-                                                    .h(px(2.0))
-                                                    .rounded_b_full()
-                                                    .bg(colors.primary),
-                                                TabIndicatorKind::Hairline => div()
-                                                    .absolute()
-                                                    .top_0()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .h(px(1.0))
-                                                    .bg(colors.primary),
-                                                TabIndicatorKind::BottomUnderline => div()
-                                                    .absolute()
-                                                    .bottom_0()
-                                                    .left(px(6.0))
-                                                    .right(px(6.0))
-                                                    .h(px(2.0))
-                                                    .rounded_t_full()
-                                                    .bg(colors.foreground),
-                                                TabIndicatorKind::Minimal => div()
-                                                    .absolute()
-                                                    .top_0()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .h(px(1.0))
-                                                    .bg(colors.foreground),
-                                            };
-                                            tab_d.child(indicator)
-                                        })
-                                        .when(!is_active, |tab_d| {
-                                            tab_d.hover(|st| st.bg(colors.tab_active.opacity(0.55)))
-                                        })
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(full_path_tip.clone()).build(window, cx)
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.active_tab = Some(ix);
-                                            this.encoding_picker_open = false;
-                                            this.language_picker_open = false;
-                                            this.tab_context_menu = None;
-                                            this.viewport_context_menu = None;
-                                            this.sync_sidebar_toc(cx);
-                                            cx.notify();
-                                        }))
-                                        .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            e_mid.update(cx, |this, cx| {
-                                                this.close_tab_at(ix, cx);
-                                            });
-                                        })
-                                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-                                            cx.stop_propagation();
-                                            let pos = ev.position;
-                                            e_right.update(cx, |this, cx| {
-                                                this.tab_context_menu = Some((ix, pos));
-                                                this.viewport_context_menu = None;
-                                                this.focus_handle.focus(window, cx);
-                                                cx.notify();
-                                            });
-                                        })
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
+                                        .when(is_active, |d| {
+                                            d.h_full()
+                                                .mx(px(CHROME_TAB_FLARE))
+                                                .pl(px(10.0))
+                                                .pr(px(6.0))
+                                        })
+                                        .when(!is_active, |d| {
+                                            d.h(px(28.0))
+                                                .mb(px(2.5))
+                                                .mx(px(4.0))
+                                                .pl(px(10.0))
+                                                .pr(px(6.0))
+                                                .rounded(px(8.0))
+                                                .hover(move |st| st.bg(strip_hover))
+                                        })
                                         .child(
                                             div()
                                                 .flex_shrink_0()
@@ -322,13 +410,7 @@ impl GmtextApp {
                                                 .min_w_0()
                                                 .text_size(px(12.0))
                                                 .font_weight(if is_active {
-                                                    if style.tab_indicator
-                                                        == TabIndicatorKind::BottomUnderline
-                                                    {
-                                                        gpui::FontWeight::SEMIBOLD
-                                                    } else {
-                                                        gpui::FontWeight::MEDIUM
-                                                    }
+                                                    gpui::FontWeight::MEDIUM
                                                 } else {
                                                     gpui::FontWeight::NORMAL
                                                 })
@@ -351,19 +433,153 @@ impl GmtextApp {
                                             )
                                         })
                                         .child(
-                                            Button::new(("close-tab", ix))
-                                                .xsmall()
-                                                .ghost()
-                                                .rounded(px((style.control_radius - 2.0).max(2.0)))
+                                            div()
+                                                .id(("close-tab", tab_entity_id.as_u64()))
+                                                .w(px(18.0))
+                                                .h(px(18.0))
+                                                .flex_shrink_0()
+                                                .rounded_full()
                                                 .cursor_pointer()
-                                                .icon(LucideIcon::Close)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(if is_active {
+                                                    colors.foreground.opacity(0.75)
+                                                } else {
+                                                    colors.muted_foreground
+                                                })
+                                                .hover(move |st| {
+                                                    st.bg(strip_hover).text_color(colors.foreground)
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
                                                 .on_click(move |_, _, cx| {
                                                     cx.stop_propagation();
                                                     e_close.update(cx, |this, cx| {
                                                         this.close_tab_at(ix, cx);
                                                     });
-                                                }),
+                                                })
+                                                .child(Icon::new(LucideIcon::Close).size(px(11.0))),
+                                        );
+
+                                    div()
+                                        .id(("hdr-tab", tab_entity_id.as_u64()))
+                                        .relative()
+                                        .h(px(CHROME_TAB_HEIGHT))
+                                        .min_w(px(128.0))
+                                        .max_w(px(220.0))
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_end()
+                                        .when(is_dragged, |d| d.opacity(0.42))
+                                        .when(is_active, |tab_d| {
+                                            let fill = colors.background;
+                                            tab_d.child(
+                                                gpui::canvas(
+                                                    |_, _, _| {},
+                                                    move |bounds, _, window, _| {
+                                                        paint_chrome_tab_shape(
+                                                            bounds,
+                                                            fill,
+                                                            CHROME_TAB_TOP_RADIUS,
+                                                            CHROME_TAB_FLARE,
+                                                            window,
+                                                        );
+                                                    },
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            )
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(full_path_tip.clone()).build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.active_tab = Some(ix);
+                                                this.encoding_picker_open = false;
+                                                this.language_picker_open = false;
+                                                this.tab_context_menu = None;
+                                                this.viewport_context_menu = None;
+                                                this.sync_sidebar_toc(cx);
+                                                cx.notify();
+                                            }),
                                         )
+                                        .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            e_mid.update(cx, |this, cx| {
+                                                this.close_tab_at(ix, cx);
+                                            });
+                                        })
+                                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                                            cx.stop_propagation();
+                                            let pos = ev.position;
+                                            e_right.update(cx, |this, cx| {
+                                                this.tab_context_menu = Some((ix, pos));
+                                                this.viewport_context_menu = None;
+                                                this.focus_handle.focus(window, cx);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .on_drag(drag_payload, |drag, _, _, cx| {
+                                            cx.new(|_| DraggedTabGhost {
+                                                title: drag.title.clone(),
+                                                icon: drag.icon,
+                                                icon_color: drag.icon_color,
+                                            })
+                                        })
+                                        .on_drag_move::<DraggedTab>(cx.listener(
+                                            move |this,
+                                                  ev: &gpui::DragMoveEvent<DraggedTab>,
+                                                  _,
+                                                  cx| {
+                                                let dragged = ev.drag(cx);
+                                                let dragged_id = dragged.entity_id;
+                                                let cursor = ev.event.position;
+                                                let b = ev.bounds;
+                                                if cursor.x < b.origin.x
+                                                    || cursor.x > b.origin.x + b.size.width
+                                                    || cursor.y
+                                                        > b.origin.y + b.size.height + px(48.0)
+                                                {
+                                                    return;
+                                                }
+                                                if this.dragging_tab != Some(dragged_id) {
+                                                    this.dragging_tab = Some(dragged_id);
+                                                }
+                                                let Some(from_ix) =
+                                                    this.tabs.iter().position(|t| {
+                                                        t.session.entity_id() == dragged_id
+                                                    })
+                                                else {
+                                                    return;
+                                                };
+                                                if super::tabs::should_reorder_tab(
+                                                    from_ix,
+                                                    ix,
+                                                    f32::from(cursor.x),
+                                                    f32::from(b.origin.x),
+                                                    f32::from(b.size.width),
+                                                ) {
+                                                    this.move_tab(from_ix, ix, cx);
+                                                }
+                                            },
+                                        ))
+                                        .child(tab_content)
+                                        .when(show_right_divider, |d| {
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .right_0()
+                                                    .top(px(8.0))
+                                                    .w(px(1.0))
+                                                    .h(px(16.0))
+                                                    .bg(divider_color),
+                                            )
+                                        })
                                 })),
                         )
                         .child(
@@ -371,12 +587,18 @@ impl GmtextApp {
                                 .h_full()
                                 .flex()
                                 .items_center()
+                                .when(!last_tab_active, |d| {
+                                    d.child(div().mr_1p5().w(px(1.0)).h(px(16.0)).bg(divider_color))
+                                })
+                                .when(last_tab_active, |d| d.pl_1())
                                 .child(render_header_icon_btn(
                                     "tabbar-new-open",
                                     LucideIcon::Plus,
                                     format!("{} ({MOD_KEY}+O)", s.open_file),
                                     false,
                                     header_btn_radius,
+                                    strip_hover,
+                                    strip_active,
                                     &colors,
                                     cx.listener(|this, _, window, cx| {
                                         this.open_file_dialog(window, cx);
@@ -575,13 +797,15 @@ impl GmtextApp {
                             )
                         },
                     )
-                    .when(has_tabs && !hide_search, |d| {
+                    .when(active_ix.is_some() && !hide_search, |d| {
                         d.child(render_header_icon_btn(
                             "tb-search",
                             LucideIcon::Search,
                             format!("{MOD_KEY}+F"),
                             false,
                             header_btn_radius,
+                            strip_hover,
+                            strip_active,
                             &colors,
                             cx.listener(|this, _, window, cx| {
                                 if let Some(tab) = this.active_session().cloned() {
@@ -596,6 +820,8 @@ impl GmtextApp {
                         s.more_actions,
                         self.header_menu_open,
                         header_btn_radius,
+                        strip_hover,
+                        strip_active,
                         &colors,
                         cx.listener(|this, _, window, cx| {
                             this.header_menu_open = !this.header_menu_open;
@@ -611,6 +837,8 @@ impl GmtextApp {
                         s.open_settings,
                         self.settings_modal.read(cx).is_visible(),
                         header_btn_radius,
+                        strip_hover,
+                        strip_active,
                         &colors,
                         cx.listener(|this, _, window, cx| {
                             this.open_settings(window, cx);
@@ -622,7 +850,7 @@ impl GmtextApp {
                             .w(px(1.0))
                             .h(px(14.0))
                             .flex_shrink_0()
-                            .bg(colors.border),
+                            .bg(divider_color),
                     )
                     .child(render_win_ctrl(
                         "win-min",
@@ -631,6 +859,8 @@ impl GmtextApp {
                         false,
                         is_windows,
                         header_btn_radius,
+                        strip_hover,
+                        strip_active,
                         &colors,
                         |_, window, _| window.minimize_window(),
                     ))
@@ -645,6 +875,8 @@ impl GmtextApp {
                         false,
                         is_windows,
                         header_btn_radius,
+                        strip_hover,
+                        strip_active,
                         &colors,
                         |_, window, _| window.zoom_window(),
                     ))
@@ -655,6 +887,8 @@ impl GmtextApp {
                         true,
                         is_windows,
                         header_btn_radius,
+                        strip_hover,
+                        strip_active,
                         &colors,
                         |_, window, _| window.remove_window(),
                     )),
@@ -670,12 +904,12 @@ fn render_header_icon_btn(
     tooltip: impl Into<SharedString>,
     active: bool,
     radius: f32,
+    hover_bg: gpui::Hsla,
+    active_bg: gpui::Hsla,
     colors: &gpui_component::ThemeColor,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let tip: SharedString = tooltip.into();
-    let hover_bg = colors.list_hover;
-    let active_bg = colors.secondary_active;
     let fg = colors.foreground;
 
     div()
@@ -689,7 +923,7 @@ fn render_header_icon_btn(
         .items_center()
         .justify_center()
         .when(active, |d| {
-            d.bg(colors.list_hover)
+            d.bg(colors.background)
                 .border_1()
                 .border_color(colors.border)
                 .text_color(colors.foreground)
@@ -710,18 +944,20 @@ fn render_win_ctrl(
     is_close: bool,
     is_windows: bool,
     radius: f32,
+    neutral_hover: gpui::Hsla,
+    neutral_active: gpui::Hsla,
     colors: &gpui_component::ThemeColor,
     on_click_non_win: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let hover_bg = if is_close {
         colors.danger
     } else {
-        colors.list_hover
+        neutral_hover
     };
     let active_bg = if is_close {
         colors.danger_active
     } else {
-        colors.secondary_active
+        neutral_active
     };
     let hover_fg = if is_close {
         colors.danger_foreground
