@@ -100,7 +100,13 @@ impl Global for ActiveUiStyle {}
 /// applies a style or in tests without a global theme.
 pub fn active_style_spec(cx: &App) -> UiStyleSpec {
     if let Some(active) = cx.try_global::<ActiveUiStyle>() {
-        return active.0;
+        let mut spec = active.0;
+        // `ThemeMode::System` can flip the theme without re-applying the style.
+        // Keep the dark flag aligned with the actual palette every frame.
+        if let Some(theme) = cx.try_global::<Theme>() {
+            spec.is_dark = theme.is_dark();
+        }
+        return spec;
     }
     let is_dark = cx
         .try_global::<Theme>()
@@ -768,9 +774,9 @@ fn diff_semantic_fg_hex(is_dark: bool) -> (u32, u32) {
 pub fn diff_colors(spec: &UiStyleSpec, colors: &ThemeColor) -> DiffColors {
     let (delete_fg_hex, insert_fg_hex) = diff_semantic_fg_hex(spec.is_dark);
     let (del_tint, ins_tint, row_alpha, inline_alpha) = if spec.is_dark {
-        (0xef4444u32, 0x22c55eu32, 0.13, 0.32)
+        (0xef4444u32, 0x22c55eu32, 0.30, 0.55)
     } else {
-        (0xdc2626u32, 0x16a34au32, 0.09, 0.22)
+        (0xdc2626u32, 0x16a34au32, 0.13, 0.30)
     };
     let active_hunk_border = if spec.style == UiStyle::Airbnb || spec.style == UiStyle::Notion {
         colors.foreground.opacity(0.45)
@@ -785,8 +791,8 @@ pub fn diff_colors(spec: &UiStyleSpec, colors: &ThemeColor) -> DiffColors {
         insert_inline_bg: rgba(ins_tint, inline_alpha),
         delete_fg: hex(delete_fg_hex),
         insert_fg: hex(insert_fg_hex),
-        padding_bg: colors.muted.opacity(if spec.is_dark { 0.28 } else { 0.36 }),
-        zebra_bg: colors.muted.opacity(if spec.is_dark { 0.06 } else { 0.08 }),
+        padding_bg: colors.muted.opacity(if spec.is_dark { 0.34 } else { 0.36 }),
+        zebra_bg: colors.muted.opacity(if spec.is_dark { 0.09 } else { 0.08 }),
         active_hunk_border,
     }
 }
@@ -949,6 +955,17 @@ mod tests {
                     (0.30..=0.46).contains(&dc.insert_row_bg.h),
                     "{style:?} dark={is_dark} insert_row_bg hue {} is not green",
                     dc.insert_row_bg.h
+                );
+                let min_row_alpha = if is_dark { 0.25 } else { 0.10 };
+                assert!(
+                    dc.insert_row_bg.a >= min_row_alpha && dc.delete_row_bg.a >= min_row_alpha,
+                    "{style:?} dark={is_dark} diff row tint alpha is too low"
+                );
+                let min_inline_alpha = if is_dark { 0.45 } else { 0.22 };
+                assert!(
+                    dc.insert_inline_bg.a >= min_inline_alpha
+                        && dc.delete_inline_bg.a >= min_inline_alpha,
+                    "{style:?} dark={is_dark} diff inline tint alpha is too low"
                 );
             }
         }

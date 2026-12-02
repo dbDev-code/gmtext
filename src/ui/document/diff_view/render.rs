@@ -827,6 +827,12 @@ fn render_unified_row(
         .items_center()
         .font_family(mono_font.clone())
         .bg(background)
+        .when(row.kind == DiffLineKind::Delete, |d| {
+            d.border_l_2().border_color(diff_c.delete_fg.opacity(0.75))
+        })
+        .when(row.kind == DiffLineKind::Insert, |d| {
+            d.border_l_2().border_color(diff_c.insert_fg.opacity(0.75))
+        })
         .when(active_hunk, |d| {
             d.border_l_2().border_color(diff_c.active_hunk_border)
         })
@@ -945,6 +951,12 @@ fn render_cell(
         .flex()
         .items_start()
         .bg(background)
+        .when(line.kind == DiffLineKind::Delete, |d| {
+            d.border_l_2().border_color(diff_c.delete_fg.opacity(0.75))
+        })
+        .when(line.kind == DiffLineKind::Insert, |d| {
+            d.border_l_2().border_color(diff_c.insert_fg.opacity(0.75))
+        })
         .when(right, |d| {
             d.border_r_1().border_color(colors.border.opacity(0.5))
         })
