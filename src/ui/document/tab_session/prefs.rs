@@ -18,6 +18,9 @@ pub struct ViewerPrefs {
     pub auto_close_brackets: bool,
     pub tab_size: u8,
     pub insert_spaces: bool,
+    pub default_line_ending: DefaultLineEnding,
+    pub trim_trailing_whitespace: bool,
+    pub ensure_final_newline: bool,
     pub locale: Locale,
 }
 
@@ -38,6 +41,9 @@ impl ViewerPrefs {
             auto_close_brackets: config.auto_close_brackets,
             tab_size: config.tab_size,
             insert_spaces: config.insert_spaces,
+            default_line_ending: config.default_line_ending,
+            trim_trailing_whitespace: config.trim_trailing_whitespace,
+            ensure_final_newline: config.ensure_final_newline,
             locale: config.locale,
         }
     }

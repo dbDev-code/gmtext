@@ -6,6 +6,8 @@
 use std::fs;
 use std::path::Path;
 
+const LANGUAGE_SWITCHER_LINE: usize = 10;
+
 const READMES: [&str; 5] = [
     "README.md",
     "README.en.md",
@@ -107,9 +109,9 @@ fn readmes_stay_line_aligned() {
                 );
             }
 
-            // Line 3 is the language switcher: each file links to the other
-            // four, so the target set intentionally differs per file.
-            if line != 3 {
+            // The language switcher line links to the other four translations,
+            // so the target set intentionally differs per file.
+            if line != LANGUAGE_SWITCHER_LINE {
                 assert_eq!(
                     link_targets(source),
                     link_targets(target),
@@ -120,7 +122,7 @@ fn readmes_stay_line_aligned() {
     }
 
     for (name, lines) in &docs {
-        let targets = link_targets(&lines[2]);
+        let targets = link_targets(&lines[LANGUAGE_SWITCHER_LINE - 1]);
         assert_eq!(
             targets.len(),
             4,

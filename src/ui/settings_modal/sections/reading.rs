@@ -9,7 +9,9 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
-use crate::config::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::config::{
+    DEFAULT_FONT_SIZE, DefaultDiffLayout, DefaultLineEnding, MAX_FONT_SIZE, MIN_FONT_SIZE,
+};
 use crate::i18n::Strings;
 use crate::ui::styles::active_style_spec;
 
@@ -193,7 +195,7 @@ pub(super) fn render(
                     true,
                     vec![(
                         comment_color,
-                        "    // Open multi-GB files read-only · Zero-copy UTF-8 & CJK",
+                        "    // Fast native editing, diff, and zero-copy GB-scale viewing",
                     )],
                 ))
                 .child(code_row(
@@ -409,6 +411,61 @@ pub(super) fn render(
         }),
     );
 
+    let line_endings = [
+        (DefaultLineEnding::Auto, s.settings_eol_auto),
+        (DefaultLineEnding::Lf, "LF"),
+        (DefaultLineEnding::CrLf, "CRLF"),
+    ];
+    let line_ending_control = segmented_track(
+        &colors,
+        &spec,
+        line_endings
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (eol, lbl))| {
+                let active = state.config.default_line_ending == eol;
+                segment_item(
+                    ("seg-default-eol", ix),
+                    lbl,
+                    None,
+                    active,
+                    is_dark,
+                    &colors,
+                    &spec,
+                    cx.listener(move |this, _, _, cx| {
+                        this.commit(cx, |cfg| cfg.default_line_ending = eol);
+                    }),
+                )
+            }),
+    );
+
+    let diff_layouts = [
+        (DefaultDiffLayout::SideBySide, s.editor_diff_side_by_side),
+        (DefaultDiffLayout::Unified, s.editor_diff_unified),
+    ];
+    let diff_layout_control = segmented_track(
+        &colors,
+        &spec,
+        diff_layouts
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (layout, lbl))| {
+                let active = state.config.default_diff_layout == layout;
+                segment_item(
+                    ("seg-diff-layout", ix),
+                    lbl,
+                    None,
+                    active,
+                    is_dark,
+                    &colors,
+                    &spec,
+                    cx.listener(move |this, _, _, cx| {
+                        this.commit(cx, |cfg| cfg.default_diff_layout = layout);
+                    }),
+                )
+            }),
+    );
+
     div()
         .flex()
         .flex_col()
@@ -474,6 +531,13 @@ pub(super) fn render(
                         this.commit(cx, |cfg| cfg.show_line_numbers = *checked);
                     }),
                 ),
+            ],
+        ))
+        .child(settings_card(
+            Some(s.settings_grp_editing_saving),
+            &colors,
+            &spec,
+            vec![
                 card_switch_row(
                     "set-auto-close",
                     Some(LucideIcon::Code),
@@ -506,7 +570,52 @@ pub(super) fn render(
                     &spec,
                     tab_size_control,
                 ),
+                card_inline_row(
+                    Some(LucideIcon::FileCog),
+                    s.settings_default_line_ending,
+                    s.settings_default_line_ending_desc,
+                    &colors,
+                    &spec,
+                    line_ending_control,
+                ),
+                card_switch_row(
+                    "set-trim-trailing-ws",
+                    Some(LucideIcon::Scissors),
+                    s.settings_trim_trailing_ws,
+                    s.settings_trim_trailing_ws_desc,
+                    state.config.trim_trailing_whitespace,
+                    &colors,
+                    &spec,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.commit(cx, |cfg| cfg.trim_trailing_whitespace = *checked);
+                    }),
+                ),
+                card_switch_row(
+                    "set-ensure-final-nl",
+                    Some(LucideIcon::Check),
+                    s.settings_ensure_final_nl,
+                    s.settings_ensure_final_nl_desc,
+                    state.config.ensure_final_newline,
+                    &colors,
+                    &spec,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.commit(cx, |cfg| cfg.ensure_final_newline = *checked);
+                    }),
+                ),
             ],
+        ))
+        .child(settings_card(
+            Some(s.settings_grp_diff),
+            &colors,
+            &spec,
+            vec![card_inline_row(
+                Some(LucideIcon::GitCompareArrows),
+                s.settings_default_diff_layout,
+                s.settings_default_diff_layout_desc,
+                &colors,
+                &spec,
+                diff_layout_control,
+            )],
         ))
         .into_any_element()
 }

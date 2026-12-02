@@ -36,7 +36,7 @@ impl GmtextApp {
             self.open_save_as_dialog(tab, window, cx);
         } else {
             tab.update(cx, |session, cx| {
-                session.save(cx);
+                session.save(window, cx);
             });
         }
     }

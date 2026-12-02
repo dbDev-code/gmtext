@@ -780,10 +780,10 @@ impl GmtextApp {
         let rx = cx.prompt_for_new_path(&directory, suggested.as_deref());
         cx.spawn_in(window, async move |this, cx| match rx.await {
             Ok(Ok(Some(path))) => {
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     let path = gmtext::pathnorm::normalize_user_path(&path);
                     session.update(cx, |session, cx| {
-                        session.save_to_path(path.clone(), cx);
+                        session.save_to_path(path.clone(), window, cx);
                     });
                     this.config.push_recent_file(path);
                     this.refresh_recent_entries(cx);

@@ -13,6 +13,9 @@ impl TabSession {
         cx: &mut Context<Self>,
     ) -> Self {
         let doc = Document::new_untitled(title, initial_text);
+        if initial_text.is_empty() {
+            doc.set_line_ending(prefs.default_line_ending.resolve());
+        }
         let highlighter = Arc::new(ViewportHighlighter::for_document(&doc));
         let stamp = (None, doc.file_size());
         let mut session = Self::new(doc, highlighter, stamp, prefs, bookmarks, window, cx);
@@ -460,7 +463,7 @@ impl TabSession {
         cx.notify();
     }
 
-    pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editor.is_none() {
             return false;
         }
@@ -472,28 +475,50 @@ impl TabSession {
             cx.emit(TabSessionEvent::SaveConflict);
             return false;
         }
-        self.start_save(self.doc.path().to_path_buf(), false, cx);
+        self.start_save(self.doc.path().to_path_buf(), false, window, cx);
         true
     }
 
-    pub fn save_overwriting_disk(&mut self, cx: &mut Context<Self>) {
+    pub fn save_overwriting_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_none() || self.doc.path().as_os_str().is_empty() {
             return;
         }
-        self.start_save(self.doc.path().to_path_buf(), true, cx);
+        self.start_save(self.doc.path().to_path_buf(), true, window, cx);
     }
 
-    pub fn save_to_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn save_to_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_none() {
             return;
         }
-        self.start_save(path, true, cx);
+        self.start_save(path, true, window, cx);
     }
 
-    fn start_save(&mut self, path: PathBuf, replace_existing: bool, cx: &mut Context<Self>) {
-        let Some(text) = self.editor_text(cx) else {
+    fn start_save(
+        &mut self,
+        path: PathBuf,
+        replace_existing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(raw_text) = self.editor_text(cx) else {
             return;
         };
+        let text = apply_save_hygiene(
+            &raw_text,
+            self.trim_trailing_whitespace,
+            self.ensure_final_newline,
+        );
+        if text != raw_text {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| {
+                    editor.set_text_silent_preserving_cursor(&text, window, cx);
+                });
+            }
+            self.refresh_stats(cx);
+            if self.doc.is_markdown() && self.view_mode != MarkdownViewMode::Source {
+                self.schedule_markdown_live(cx);
+            }
+        }
         let encoding = self.doc.encoding();
         let line_ending = self.doc.line_ending();
         self.save_generation = self.save_generation.wrapping_add(1);

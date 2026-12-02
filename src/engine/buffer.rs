@@ -120,6 +120,39 @@ pub fn normalize_to_lf(text: &str) -> String {
     out
 }
 
+/// Applies optional save hygiene transforms (`trim_trailing_whitespace`,
+/// `ensure_final_newline`) on normalized LF text.
+pub fn apply_save_hygiene(
+    lf_text: &str,
+    trim_trailing_whitespace: bool,
+    ensure_final_newline: bool,
+) -> String {
+    let normalized = normalize_to_lf(lf_text);
+    if !trim_trailing_whitespace && !ensure_final_newline {
+        return normalized;
+    }
+
+    let mut out = if trim_trailing_whitespace {
+        let mut trimmed = String::with_capacity(normalized.len());
+        let mut lines = normalized.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            trimmed.push_str(line.trim_end_matches([' ', '\t']));
+            if lines.peek().is_some() {
+                trimmed.push('\n');
+            }
+        }
+        trimmed
+    } else {
+        normalized
+    };
+
+    if ensure_final_newline && !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+
+    out
+}
+
 /// Encodes `lf_text` with the requested encoding and line ending.
 ///
 /// Returns `(bytes, had_unmappable_chars)`. Unmappable characters become
@@ -470,5 +503,29 @@ mod tests {
             leftovers.is_empty(),
             "temporary files remain: {leftovers:?}"
         );
+    }
+
+    #[test]
+    fn save_hygiene_trims_trailing_whitespace_and_ensures_final_newline() {
+        let sample = "  hello \t \nworld\t\n  keep inner  spaces  ";
+        assert_eq!(apply_save_hygiene(sample, false, false), sample);
+
+        assert_eq!(
+            apply_save_hygiene(sample, true, false),
+            "  hello\nworld\n  keep inner  spaces"
+        );
+
+        assert_eq!(
+            apply_save_hygiene(sample, false, true),
+            "  hello \t \nworld\t\n  keep inner  spaces  \n"
+        );
+
+        assert_eq!(
+            apply_save_hygiene(sample, true, true),
+            "  hello\nworld\n  keep inner  spaces\n"
+        );
+
+        assert_eq!(apply_save_hygiene("already\n", true, true), "already\n");
+        assert_eq!(apply_save_hygiene("", true, true), "");
     }
 }

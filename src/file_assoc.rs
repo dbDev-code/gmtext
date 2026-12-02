@@ -345,7 +345,7 @@ mod platform {
         set_value(
             capabilities,
             Some("ApplicationDescription"),
-            "Gmtext text and Markdown viewer",
+            "Gmtext text editor & Markdown viewer",
         )?;
         for ext in ASSOCIATED_EXTENSIONS {
             set_value(

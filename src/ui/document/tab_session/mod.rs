@@ -13,9 +13,10 @@ use gpui::{
 };
 
 use crate::bookmarks::SharedBookmarks;
-use crate::config::{AppConfig, DefaultMdMode};
+use crate::config::{AppConfig, DefaultLineEnding, DefaultMdMode};
 use crate::engine::buffer::{
-    LineEnding, TextStats, atomic_write_file, compute_text_stats, encode_for_save, normalize_to_lf,
+    LineEnding, TextStats, apply_save_hygiene, atomic_write_file, compute_text_stats,
+    encode_for_save, normalize_to_lf,
 };
 use crate::engine::delimited::{MAX_TABLE_BYTES, TableData, delimiter_for_path, parse_delimited};
 use crate::engine::{
@@ -156,6 +157,8 @@ pub struct TabSession {
     disk_conflict: Option<DiskConflictStatus>,
     conflict_check_pending: bool,
     edit_max_bytes: u64,
+    trim_trailing_whitespace: bool,
+    ensure_final_newline: bool,
     stats: TextStats,
     stats_generation: u64,
     draft_task: Option<Task<()>>,
@@ -336,6 +339,8 @@ impl TabSession {
             disk_conflict: None,
             conflict_check_pending: false,
             edit_max_bytes,
+            trim_trailing_whitespace: prefs.trim_trailing_whitespace,
+            ensure_final_newline: prefs.ensure_final_newline,
             stats: TextStats::default(),
             stats_generation: 0,
             draft_task: None,
@@ -1020,6 +1025,8 @@ impl TabSession {
         self.locale = prefs.locale;
         self.sync_scroll_enabled = prefs.sync_scroll_enabled;
         self.md_huge_threshold_bytes = prefs.md_huge_threshold_mb.saturating_mul(1024 * 1024);
+        self.trim_trailing_whitespace = prefs.trim_trailing_whitespace;
+        self.ensure_final_newline = prefs.ensure_final_newline;
 
         self.text_viewport.update(cx, |tv, cx| {
             tv.set_preferences(prefs.text_prefs(), cx);
@@ -1124,6 +1131,9 @@ mod tests {
             load_remote_images: true,
             md_max_width: 900,
             md_huge_threshold_mb: 7,
+            default_line_ending: super::DefaultLineEnding::Lf,
+            trim_trailing_whitespace: true,
+            ensure_final_newline: true,
             ..AppConfig::default()
         };
         let prefs = ViewerPrefs::from_config(&config);
@@ -1133,6 +1143,9 @@ mod tests {
         assert!(prefs.load_remote_images);
         assert_eq!(prefs.md_max_width, 900);
         assert_eq!(prefs.md_huge_threshold_mb, 7);
+        assert_eq!(prefs.default_line_ending, super::DefaultLineEnding::Lf);
+        assert!(prefs.trim_trailing_whitespace);
+        assert!(prefs.ensure_final_newline);
         assert_eq!(prefs.text_prefs().line_height_ratio, config.line_height);
         assert_eq!(prefs.markdown_prefs().max_width, 900);
     }

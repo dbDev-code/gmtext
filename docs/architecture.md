@@ -1,6 +1,41 @@
 # Gmtext 架构设计
 
-## 1. 分层结构
+## 1. 线程与分层结构
+
+核心引擎（`src/engine/`、`src/markdown/`、`src/session.rs`）零 GPUI 依赖，可脱离窗口独立单测；界面层（`src/ui/`）只通过异步任务消费引擎快照。
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ GPUI UI Thread (src/ui/)                                                     │
+│   shell/          : GmtextApp, header, tabs, sidebar, palette, tray, hot_exit│
+│   document/       : editor_view, diff_view, text_viewport, markdown_view,    │
+│                     table_view, image_view                                   │
+│   settings_modal/ : 6-section settings dialog with live search               │
+│   styles/         : Notion, Vercel, Airbnb, SpaceX (light & dark)            │
+└───────────────────────────────────────┬──────────────────────────────────────┘
+                                        │ async jobs / cancellable workers
+┌───────────────────────────────────────▼──────────────────────────────────────┐
+│ Pure-Rust Core (no GPUI dependency, unit-tested headless)                    │
+│   src/engine/   : mmap/in-mem, index, search, highlight, buffer, diff,       │
+│                   JSON/CSV                                                   │
+│   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate          │
+│   src/session.rs: Hot Exit manifest, atomic drafts, disk conflict probe      │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 关键边界与保护阈值
+
+| 机制 | 设计阈值与约束 |
+| --- | --- |
+| 混合存储与首屏索引 | `<= 4 MiB` 读入内存、`> 4 MiB` 只读 `mmap`；首屏 4 MiB 同步索引，后续 8 MiB 后台可取消分块 |
+| 稀疏行索引 | `CHECKPOINT_STRIDE = 64`，每 64 行记录一次偏移，兼顾百万行级随机跳转与低内存占用 |
+| 超长单行与剪贴板 | 单行超过 `16 KiB` 按 UTF-8 边界分段；单次复制上限 `32 MiB`，防止全选大文件内存激增 |
+| 双引擎编辑上限 | `edit_max_file_mb`（默认 `10 MiB`，可调 1–64）以内使用原生 Rope 编辑器，超限回退只读 `mmap` |
+| 结构化与预览上限 | Markdown 预览 `10 MiB`、JSON 格式化 `5 MiB`、CSV/TSV 表格 `1 MiB`（`1,000` 行 / `128` 列） |
+| 图片安全校验 | 进入 GPUI 渲染前解码校验：上限 `20 MiB`、`8192 px` 边长、`16M` 像素、SVG `512 KiB`，超限显示占位卡 |
+| 解析与链接防护 | Markdown/数学嵌套上限 32 层（Windows 主线程保留 8 MiB 栈）；拦截 UNC、`\\?\` 与 `file://host/` 路径 |
+
+### 源码目录结构
 
 ```text
 gmtext
@@ -82,4 +117,4 @@ gmtext
 
 - `engine::diff` 用 `similar::TextDiff::from_lines` 生成 Myers 行级 diff，并把成对替换行按拉丁词/CJK 单字切分后做二次行内 diff；结果同时产出 `side_by_side`、`unified` 与 `hunks` 三套视图。
 - 单侧上限 `10 MiB`，超限直接返回 `DiffError::TooLarge`，不分配大数组。`revert_hunk` 只替换目标块，返回 LF 文本并通过编辑器的 undoable 替换写回源标签。
-- `DiffView` 支持并排/行内切换、`F7` / `Shift+F7` 跳转、单块还原、放弃全部修改，以及独立的双文件、剪贴板和双栏自由粘贴 Diff 标签。
+- `DiffView` 支持并排/行内切换、右侧 Overview 标尺（红删/绿增位置指示 + 视口带点击拖拽定位）、可拖拽中线调节左右列宽（`20%..80%`，双击重置）、`F7` / `Shift+F7` 跳转、单块还原、放弃全部修改、会话打开初始基线对比，以及独立的双文件、剪贴板和双栏自由粘贴 Diff 标签。

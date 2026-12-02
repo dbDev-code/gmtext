@@ -62,6 +62,22 @@ pub(super) fn search_settings(query: &str, s: &Strings) -> Vec<SettingSearchHit>
         (
             SettingsSection::General,
             s.settings_sec_general,
+            LucideIcon::FileCog,
+            s.settings_hot_exit,
+            s.settings_hot_exit_desc,
+            "hot exit draft unsaved crash restore 热暂存 草稿 未保存 恢复",
+        ),
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
+            LucideIcon::FileCog,
+            s.settings_edit_max_mb,
+            s.settings_edit_max_mb_desc,
+            "edit max file size mb mmap readonly 可编辑 上限 阈值 只读",
+        ),
+        (
+            SettingsSection::General,
+            s.settings_sec_general,
             LucideIcon::PanelLeft,
             s.settings_sidebar_open,
             s.settings_sidebar_open_desc,
@@ -156,6 +172,62 @@ pub(super) fn search_settings(query: &str, s: &Strings) -> Vec<SettingSearchHit>
             s.settings_line_numbers,
             s.settings_line_numbers_desc,
             "line numbers gutter 行号",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::Code,
+            s.settings_auto_close,
+            s.settings_auto_close_desc,
+            "auto close brackets quotes pairs 括号 引号 自动闭合 补全",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::ListOrdered,
+            s.settings_insert_spaces,
+            s.settings_insert_spaces_desc,
+            "insert spaces indent tabs soft tab 空格 缩进 制表符",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::SlidersHorizontal,
+            s.settings_tab_size,
+            s.settings_tab_size_desc,
+            "tab size width indent spaces 2 4 8 tab 宽度 缩进",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::FileCog,
+            s.settings_default_line_ending,
+            s.settings_default_line_ending_desc,
+            "line ending eol lf crlf auto untitled new 行尾 换行符 默认",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::Scissors,
+            s.settings_trim_trailing_ws,
+            s.settings_trim_trailing_ws_desc,
+            "trim trailing whitespace spaces save clean 清理 行尾 空格 保存",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::Check,
+            s.settings_ensure_final_nl,
+            s.settings_ensure_final_nl_desc,
+            "ensure final newline eof save 末尾 换行 保存",
+        ),
+        (
+            SettingsSection::Reading,
+            s.settings_sec_reading,
+            LucideIcon::GitCompareArrows,
+            s.settings_default_diff_layout,
+            s.settings_default_diff_layout_desc,
+            "diff layout side by side unified compare 默认 对比 并排 行内",
         ),
         (
             SettingsSection::Markdown,
@@ -422,6 +494,21 @@ mod tests {
                 "search query {query} should reach Appearance"
             );
         }
+
+        for query in ["行尾", "diff", "空格"] {
+            assert!(
+                search_settings(query, zh)
+                    .iter()
+                    .any(|h| h.section == SettingsSection::Reading),
+                "search query {query} should reach Reading/Editor section"
+            );
+        }
+        assert!(
+            search_settings("hot exit", zh)
+                .iter()
+                .any(|h| h.section == SettingsSection::General),
+            "hot exit search should reach General section"
+        );
 
         assert!(search_settings("nonexistent_xyz_token", zh).is_empty());
         assert!(search_settings("   ", zh).is_empty());

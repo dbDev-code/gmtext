@@ -188,6 +188,42 @@ pub enum DefaultMdMode {
     Split,
 }
 
+/// Default line ending for newly created untitled documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DefaultLineEnding {
+    #[default]
+    Auto,
+    Lf,
+    CrLf,
+}
+
+impl DefaultLineEnding {
+    /// Resolves `Auto` to the OS convention and explicit values directly.
+    pub const fn resolve(self) -> crate::engine::buffer::LineEnding {
+        match self {
+            DefaultLineEnding::Auto => {
+                if cfg!(windows) {
+                    crate::engine::buffer::LineEnding::CrLf
+                } else {
+                    crate::engine::buffer::LineEnding::Lf
+                }
+            }
+            DefaultLineEnding::Lf => crate::engine::buffer::LineEnding::Lf,
+            DefaultLineEnding::CrLf => crate::engine::buffer::LineEnding::CrLf,
+        }
+    }
+}
+
+/// Default layout for newly opened diff tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DefaultDiffLayout {
+    #[default]
+    SideBySide,
+    Unified,
+}
+
 /// Persisted open tab state for restoring the previous session.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -266,6 +302,14 @@ pub struct AppConfig {
     pub tab_size: u8,
     /// Insert spaces instead of a literal tab character.
     pub insert_spaces: bool,
+    /// Default line ending for newly created untitled documents.
+    pub default_line_ending: DefaultLineEnding,
+    /// Strip trailing spaces and tabs from every line before saving.
+    pub trim_trailing_whitespace: bool,
+    /// Ensure non-empty files end with a trailing newline before saving.
+    pub ensure_final_newline: bool,
+    /// Default presentation mode for newly opened diff tabs.
+    pub default_diff_layout: DefaultDiffLayout,
     pub close_to_tray: bool,
     pub md_huge_threshold_mb: u64,
     pub md_max_width: u32,
@@ -301,6 +345,10 @@ impl Default for AppConfig {
             auto_close_brackets: true,
             tab_size: DEFAULT_TAB_SIZE,
             insert_spaces: true,
+            default_line_ending: DefaultLineEnding::Auto,
+            trim_trailing_whitespace: false,
+            ensure_final_newline: false,
+            default_diff_layout: DefaultDiffLayout::SideBySide,
             close_to_tray: false,
             md_huge_threshold_mb: DEFAULT_MD_THRESHOLD_MB,
             md_max_width: DEFAULT_MD_MAX_WIDTH,
@@ -582,6 +630,10 @@ mod tests {
             auto_close_brackets: false,
             tab_size: 3,
             insert_spaces: false,
+            default_line_ending: DefaultLineEnding::Lf,
+            trim_trailing_whitespace: true,
+            ensure_final_newline: true,
+            default_diff_layout: DefaultDiffLayout::Unified,
             close_to_tray: true,
             md_huge_threshold_mb: 999,
             md_max_width: 100,
@@ -623,6 +675,10 @@ mod tests {
         assert!(!loaded.auto_close_brackets);
         assert_eq!(loaded.tab_size, DEFAULT_TAB_SIZE);
         assert!(!loaded.insert_spaces);
+        assert_eq!(loaded.default_line_ending, DefaultLineEnding::Lf);
+        assert!(loaded.trim_trailing_whitespace);
+        assert!(loaded.ensure_final_newline);
+        assert_eq!(loaded.default_diff_layout, DefaultDiffLayout::Unified);
         assert!(loaded.word_wrap);
         assert!(!loaded.show_line_numbers);
         assert_eq!(
@@ -685,6 +741,10 @@ mod tests {
         assert!(cfg.auto_close_brackets);
         assert_eq!(cfg.tab_size, DEFAULT_TAB_SIZE);
         assert!(cfg.insert_spaces);
+        assert_eq!(cfg.default_line_ending, DefaultLineEnding::Auto);
+        assert!(!cfg.trim_trailing_whitespace);
+        assert!(!cfg.ensure_final_newline);
+        assert_eq!(cfg.default_diff_layout, DefaultDiffLayout::SideBySide);
         assert!(!cfg.close_to_tray);
     }
 

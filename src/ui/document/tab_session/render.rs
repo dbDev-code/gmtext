@@ -222,8 +222,8 @@ impl Render for TabSession {
                                         .text_color(colors.danger)
                                         .cursor_pointer()
                                         .label(s.editor_conflict_overwrite)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_overwriting_disk(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_overwriting_disk(window, cx);
                                         })),
                                 )
                                 .when(show_diff_btn, |row| {

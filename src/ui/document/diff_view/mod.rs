@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, TextareaState};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, DefaultDiffLayout};
 use crate::engine::Document;
 use crate::engine::buffer::normalize_to_lf;
 use crate::engine::diff::{DiffError, DiffResult, MAX_DIFF_BYTES, compute_diff, revert_hunk};
@@ -29,6 +29,7 @@ pub struct DiffPrefs {
     pub font_size: f32,
     pub line_height: f32,
     pub word_wrap: bool,
+    pub default_layout: DiffLayoutMode,
     pub locale: Locale,
 }
 
@@ -38,6 +39,10 @@ impl DiffPrefs {
             font_size: config.font_size,
             line_height: config.line_height,
             word_wrap: config.word_wrap,
+            default_layout: match config.default_diff_layout {
+                DefaultDiffLayout::SideBySide => DiffLayoutMode::SideBySide,
+                DefaultDiffLayout::Unified => DiffLayoutMode::Unified,
+            },
             locale: config.locale,
         }
     }
@@ -256,7 +261,7 @@ impl DiffView {
             tab_id: crate::session::new_tab_id(),
             source,
             compare_baseline: CompareBaseline::DiskSaved,
-            layout: DiffLayoutMode::SideBySide,
+            layout: prefs.default_layout,
             title,
             left_label: String::new(),
             right_label: String::new(),

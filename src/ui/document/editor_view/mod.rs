@@ -199,6 +199,23 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Replaces the buffer silently (no `ContentChanged` event / undo history)
+    /// while preserving the clamped byte offset of the caret.
+    pub fn set_text_silent_preserving_cursor(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev_cursor = self.state.read(cx).cursor();
+        self.set_text_silent(text, window, cx);
+        self.state.update(cx, |state, cx| {
+            let clamped = prev_cursor.min(state.text().len());
+            state.set_selected_range(clamped..clamped, cx);
+        });
+        self.last_cursor = self.cursor_position(cx);
+    }
+
     /// Replaces the whole buffer as one undoable edit.
     pub fn replace_text_undoable(
         &mut self,

@@ -6,46 +6,29 @@ English | [中文](CHANGELOG.zh.md)
 
 ### New Features
 
-- Preview standalone images (PNG/JPG/WebP/SVG, etc.) with zoom, pan, and SVG source toggle.
-- Add a read-only `Raw` / `Pretty` toggle for JSON files up to 5 MiB, with chunked wrap for long single lines.
-- Preview CSV/TSV files up to 1 MiB as virtualized tables (truncated past 1,000 rows or 128 columns) with in-table `Ctrl+F` search highlighting and jumping.
-- Select cells, ranges, or rows in CSV/TSV tables and copy as TSV (`Ctrl+C`) or select all (`Ctrl+A`).
-- Add per-file line bookmarks (`Ctrl+F2` / `F2`) with a Bookmarks & Notes sidebar for inline notes.
-- Render Markdown YAML frontmatter as a properties panel (nested YAML falls back to a code block).
-- Drag the line-number gutter to select whole lines with edge auto-scroll.
-- Add "Open in Default App" in the header, virtualized Markdown outline, and a disk-change dot on tabs.
-- Detect OS language automatically on first launch across Simplified Chinese, English, and Japanese.
-- Add Chrome-style curved tabs with live horizontal drag-to-reorder and a header Home button to return to the Welcome screen without closing open tabs.
-- Redesign the Settings modal with 6 sections, visual theme/style controls, and live bilingual keyword search.
-- Add four independent UI styles (Notion, Vercel, Airbnb, SpaceX) with tuned light and dark palettes, switchable from the header menu and command palette; legacy `color_scheme` configs migrate to Notion automatically.
-- Add a native GPU Rope editor for text and Markdown files up to 10 MiB (configurable), with IME, undo/redo, block indent, auto-pairs, `Ctrl+H` find/replace, Markdown live split preview, and encoding/CRLF-faithful saves; larger files keep the read-only `mmap` engine.
-- Add Hot Exit drafts and session restore for unsaved files and untitled tabs, a Save / Don't Save / Cancel dialog when closing dirty tabs, and a non-blocking external-change conflict bar.
-- Add Compare with Saved (side-by-side/unified, word-level inline highlights, `F7` / `Shift+F7`, single-hunk revert, discard all) and standalone diff tabs for two files, the clipboard, or two pasted panes.
+- Add a native GPU Rope editor for text and Markdown files up to 10 MiB (configurable 5–50 MiB), supporting IME, undo/redo, auto-pairs, Tab/spaces indentation, `Ctrl+H` find/replace, live Markdown split preview, configurable default line ending for new files, optional trim-trailing-whitespace / ensure-final-newline save hygiene, and encoding/CRLF-faithful atomic saves; larger files continue using the zero-copy `mmap` engine.
+- Add Hot Exit session drafts and crash-safe restore for unsaved files and untitled tabs, a Save / Don't Save / Cancel dialog when closing dirty tabs, and a non-blocking conflict bar when files change on disk.
+- Add built-in Text Diff: Compare with Saved (and session-opened baseline) with side-by-side or unified layouts (configurable default), word-level inline highlights, VS Code–style overview ruler, draggable split divider (double-click to reset), `F7` / `Shift+F7` navigation, per-hunk revert, and standalone diff tabs for two files, clipboard text, or scratch paste panes.
+- Add four independent UI styles (Notion, Vercel, Airbnb, SpaceX) with tuned light & dark palettes, switchable from the header menu and command palette; legacy `color_scheme` configs migrate automatically to Notion.
+- Add Chrome-style curved draggable tabs, a header Home button that keeps tabs open while returning to Welcome, and a redesigned 6-section Settings modal (`Ctrl+,`) with live bilingual keyword search.
+- Add structured and media views: standalone raster/SVG image preview (zoom, pan, SVG source toggle), read-only JSON `Raw` / `Pretty` toggle (<= 5 MiB), virtualized CSV/TSV tables (<= 1 MiB) with selection/search/TSV copy, and Markdown YAML frontmatter property cards.
+- Add per-file line bookmarks & inline notes (`Ctrl+F2` / `F2`), bidirectional gutter drag selection, virtualized Markdown outline highlighting, "Open in Default App", and first-launch OS language detection (Simplified Chinese, English, Japanese).
 
 ### Improvements
 
-- Streamline the Welcome screen to primary Open File and Open Folder actions with a wider Recent Files list and compact shortcuts rail, preserving sidebar recent-folder loading and startup session auto-restore.
-- Refine header utility and window controls to uniform `28x28` rounded squares with a hairline divider, aligned header menu popover, and pointer cursors on interactive controls.
-- Size the line-number gutter dynamically and show hover dots to toggle bookmarks.
-- List Dark, Light, and System themes in the header menu; add bookmark actions to context menu and command palette.
-- Turn remote `http`/`https` images off by default; enable caching in Settings → Markdown.
-- Prefill search (`Ctrl+F` / `Cmd+F`) from a single-line selection and restore the last query on reopen.
-- Move startup metadata, highlighting, and caching off the UI thread; switch tray/IPC to event queues and show OS-native `Cmd`/`Ctrl` tooltips.
+- Update the Welcome screen with quick action buttons (`Open File`, `Open Folder`, `New Document`, `Compare Text`), responsive narrow-window layout, wider Recent Files list, and closed-tab number reuse for untitled/diff tabs.
+- Unify header controls, popover alignment, pointer cursors, and Desktop Comfortable sizing across all four UI styles.
+- Dynamically size the line-number gutter with hover bookmark toggles, and expose Dark/Light/System theme switching in the header menu.
+- Keep remote `http`/`https` Markdown images off by default (opt-in caching in Settings → Markdown); prefill `Ctrl+F` search from single-line selections and restore the previous query.
+- Move startup metadata, highlighting, and caching off the UI thread; switch Windows tray/IPC to event queues and show native `Cmd`/`Ctrl` shortcut hints.
 
 ### Bug Fixes
 
-- Fix stack-overflow crashes on deeply nested Markdown blockquotes, lists, and math.
-- Fix `Escape` not closing modals, lightboxes, or context menus when an input is focused.
-- Fix `Ctrl+F` modal awareness and input interception, search bar click/scroll occlusion, Enter-during-debounce, word-wrap match centering, Markdown search headroom, encoding-change search re-run, and cancelling search jobs on tab close.
-- Fix misleading hover fill on non-clickable Settings rows, reset Settings scroll offset when switching sections, and fix non-Windows `unused_mut` build warnings.
-- Fix scrolling lag on blank or long lines by caching highlights and prefetching wrapped lines.
-- Fix large Markdown images overflowing captions or overlapping adjacent blocks.
-- Block UNC shares, `\\?\` paths, and `file://host/` URLs in Markdown (prevents Windows NTLM leaks).
-- Cap inline math nesting at 32 levels so oversized expressions fall back to plain text.
-- Fix line-number clicks and text selection shifting by one row.
-- Fix reloads blocking the UI, closing tabs leaking indexers, and stale parses overwriting reloads or encoding switches.
-- Fix wrapped backgrounds bleeding into the gutter, active tab top bar clipping, and CSV vertical scrollbar drifting.
-- Fix command palette clipping, doubled search focus rings, off-screen context menus, and Windows bookmark path casing.
+- Harden Markdown and math rendering: cap nested blockquotes/lists/math at 32 levels to prevent stack overflows and block UNC, `\\?\`, and `file://host/` paths against NTLM leaks.
+- Fix search and modal ergonomics: `Escape` closing overlays when inputs are focused, modal-aware `Ctrl+F`, Enter during search debounce, word-wrap match centering, re-searching on encoding change, and cancelling search/indexer jobs on tab close.
+- Fix layout and scrolling bugs: smooth wrapped-line scrolling with highlight caching, prevent large image overflow, fix active-tab clipping, CSV scrollbar drift, and gutter/line-selection row alignment.
+- Fix file lifecycle and platform quirks: non-blocking reloads, stale parse race guards, Windows bookmark path casing, and non-Windows build warnings.
+- Fix Settings navigation and search UX: reset scroll on section switches, remove misleading hover highlights on static rows, and index all editing/hot-exit/diff options.
 
 ## [0.1.2] - 2026-11-30
 
