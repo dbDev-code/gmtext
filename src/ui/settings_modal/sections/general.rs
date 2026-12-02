@@ -79,6 +79,27 @@ pub(super) fn render(
             }),
     );
 
+    let edit_limits = [5u64, 10, 20, 50];
+    let edit_limit_control = segmented_track(
+        &colors,
+        &spec,
+        edit_limits.into_iter().enumerate().map(|(ix, mb)| {
+            let active = state.config.edit_max_file_mb == mb;
+            segment_item(
+                ("seg-edit-limit", ix),
+                format!("{mb} MiB"),
+                None,
+                active,
+                is_dark,
+                &colors,
+                &spec,
+                cx.listener(move |this, _, _, cx| {
+                    this.commit(cx, |cfg| cfg.edit_max_file_mb = mb);
+                }),
+            )
+        }),
+    );
+
     let session_rows = vec![
         card_switch_row(
             "set-restore-session",
@@ -91,6 +112,26 @@ pub(super) fn render(
             cx.listener(|this, checked: &bool, _, cx| {
                 this.commit(cx, |cfg| cfg.restore_session = *checked);
             }),
+        ),
+        card_switch_row(
+            "set-hot-exit",
+            Some(LucideIcon::FileCog),
+            s.settings_hot_exit,
+            s.settings_hot_exit_desc,
+            state.config.hot_exit,
+            &colors,
+            &spec,
+            cx.listener(|this, checked: &bool, _, cx| {
+                this.commit(cx, |cfg| cfg.hot_exit = *checked);
+            }),
+        ),
+        card_inline_row(
+            Some(LucideIcon::FileCog),
+            s.settings_edit_max_mb,
+            s.settings_edit_max_mb_desc,
+            &colors,
+            &spec,
+            edit_limit_control,
         ),
         card_switch_row(
             "set-sidebar-open",

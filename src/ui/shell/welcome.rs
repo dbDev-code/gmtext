@@ -46,6 +46,8 @@ pub type WelcomePathAction<V> = Rc<dyn Fn(&mut V, PathBuf, &mut Window, &mut Con
 pub struct WelcomeHandlers<V: 'static> {
     pub on_open_file: WelcomeAction<V>,
     pub on_open_folder: WelcomeAction<V>,
+    pub on_new_tab: WelcomeAction<V>,
+    pub on_new_diff: WelcomeAction<V>,
     pub on_open_recent: WelcomePathAction<V>,
     pub on_remove_recent: WelcomePathAction<V>,
     pub on_clear_recent: WelcomeAction<V>,
@@ -61,22 +63,26 @@ pub fn render_welcome<V: 'static>(
     let is_dark = cx.theme().is_dark();
     let style = active_style_spec(cx);
 
-    let shortcuts: [(String, &'static str); 10] = [
+    let shortcuts: [(String, &'static str); 12] = [
         (format!("{MOD_KEY}+O"), s.shortcut_open_file),
+        (format!("{MOD_KEY}+N"), s.shortcut_new_tab),
+        (format!("{MOD_KEY}+S"), s.shortcut_save),
         (format!("{MOD_KEY}+P"), s.shortcut_quick_open),
         (format!("{MOD_KEY}+Shift+P"), s.shortcut_command_palette),
         (format!("{MOD_KEY}+F"), s.shortcut_search),
+        (format!("{MOD_KEY}+H"), s.shortcut_replace),
+        ("Alt+D".to_string(), s.shortcut_compare_saved),
+        (format!("{MOD_KEY}+Shift+D"), s.shortcut_new_diff),
         (format!("{MOD_KEY}+G"), s.shortcut_goto_line),
-        (format!("F2 / {MOD_KEY}+F2"), s.shortcut_bookmark),
         (format!("{MOD_KEY}+1 / 2 / 3"), s.shortcut_modes),
-        ("Alt+Z".to_string(), s.shortcut_wrap),
-        (format!("{MOD_KEY}+B"), s.shortcut_sidebar),
         (format!("{MOD_KEY}+,"), s.shortcut_settings),
     ];
 
     let WelcomeHandlers {
         on_open_file,
         on_open_folder,
+        on_new_tab,
+        on_new_diff,
         on_open_recent,
         on_remove_recent,
         on_clear_recent,
@@ -198,6 +204,36 @@ pub fn render_welcome<V: 'static>(
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     on_open_folder(this, window, cx);
                                 })),
+                        )
+                        .child(
+                            Button::new("welcome-new-note")
+                                .outline()
+                                .rounded(px(style.control_radius))
+                                .when(style.secondary_outline_ink, |b| {
+                                    b.bg(colors.popover)
+                                        .border_color(colors.foreground.opacity(0.75))
+                                })
+                                .cursor_pointer()
+                                .icon(LucideIcon::FilePlus)
+                                .label(s.welcome_new_note)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_new_tab(this, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("welcome-new-diff")
+                                .outline()
+                                .rounded(px(style.control_radius))
+                                .when(style.secondary_outline_ink, |b| {
+                                    b.bg(colors.popover)
+                                        .border_color(colors.foreground.opacity(0.75))
+                                })
+                                .cursor_pointer()
+                                .icon(LucideIcon::FileDiff)
+                                .label(s.welcome_new_diff)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_new_diff(this, window, cx);
+                                })),
                         ),
                 )
                 // Recent files (protagonist) + Shortcuts (compact rail)
@@ -205,13 +241,14 @@ pub fn render_welcome<V: 'static>(
                     div()
                         .w_full()
                         .flex()
+                        .flex_wrap()
                         .items_stretch()
                         .gap_5()
                         // Recent files card
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(px(320.0))
                                 .p_4()
                                 .rounded(px(style.card_radius))
                                 .border_1()
@@ -489,8 +526,9 @@ pub fn render_welcome<V: 'static>(
                         // Compact shortcuts rail
                         .child(
                             div()
-                                .w(px(272.0))
-                                .flex_shrink_0()
+                                .flex_1()
+                                .min_w(px(250.0))
+                                .max_w(px(320.0))
                                 .p_4()
                                 .rounded(px(style.card_radius))
                                 .border_1()

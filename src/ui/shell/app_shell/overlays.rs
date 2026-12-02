@@ -201,6 +201,146 @@ impl GmtextApp {
             .into_any_element()
     }
 
+    pub(super) fn render_close_confirm(
+        &self,
+        pending: PendingClose,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let s = strings(self.config.locale);
+        let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
+        let dirty_titles: Vec<String> = pending
+            .tab_ids
+            .iter()
+            .filter_map(|id| {
+                self.tab_by_id(cx, id).and_then(|session| {
+                    let sess = session.read(cx);
+                    sess.is_dirty()
+                        .then(|| sess.document().file_name().to_owned())
+                })
+            })
+            .collect();
+        let file_summary = match dirty_titles.len() {
+            0 => None,
+            1 => Some(dirty_titles[0].clone()),
+            n => {
+                let preview: String = dirty_titles
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let suffix = if n > 3 { "…" } else { "" };
+                Some(format!(
+                    "{} ({n}): {preview}{suffix}",
+                    s.editor_close_confirm_files
+                ))
+            }
+        };
+
+        div()
+            .id("close-confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui::rgba(0x00000059))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(460.0))
+                    .p_5()
+                    .rounded(px(spec.panel_radius))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.popover)
+                    .when(spec.enable_shadow, |d| d.shadow(modal_shadows(&spec)))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(15.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.foreground)
+                            .child(s.editor_close_confirm_title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(colors.muted_foreground)
+                            .child(s.editor_close_confirm_body),
+                    )
+                    .when_some(file_summary, |d, summary| {
+                        d.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(spec.control_radius))
+                                .bg(colors.muted.opacity(0.55))
+                                .border_1()
+                                .border_color(colors.border)
+                                .text_size(px(12.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.foreground)
+                                .truncate()
+                                .child(summary),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt_1()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("close-confirm-cancel")
+                                    .small()
+                                    .ghost()
+                                    .rounded(px(spec.control_radius))
+                                    .cursor_pointer()
+                                    .label(s.editor_close_cancel)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_close_cancel(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-confirm-discard")
+                                    .small()
+                                    .outline()
+                                    .rounded(px(spec.control_radius))
+                                    .border_color(colors.danger.opacity(0.75))
+                                    .text_color(colors.danger)
+                                    .cursor_pointer()
+                                    .label(s.editor_close_discard)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_close_discard(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-confirm-save")
+                                    .small()
+                                    .when(spec.cta_outlined, |b| {
+                                        b.outline()
+                                            .bg(gpui::transparent_black())
+                                            .border_color(colors.foreground)
+                                            .text_color(colors.foreground)
+                                    })
+                                    .when(!spec.cta_outlined, |b| b.primary())
+                                    .rounded(px(spec.cta_radius))
+                                    .cursor_pointer()
+                                    .label(s.editor_close_save)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_close_save(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_toast(&self, toast: String, is_err: bool, cx: &App) -> gpui::AnyElement {
         let colors = cx.theme().colors;
         let spec = active_style_spec(cx);
@@ -554,6 +694,21 @@ impl GmtextApp {
         let spec = active_style_spec(cx);
         let path_str = path.display().to_string();
         let parent_dir = path.parent().map(PathBuf::from);
+        let tab_session = self
+            .tabs
+            .get(tab_ix)
+            .and_then(|entry| entry.session())
+            .cloned();
+        let has_disk_path = tab_session.as_ref().is_some_and(|session| {
+            let sess = session.read(cx);
+            !sess.is_untitled() && !sess.document().path().as_os_str().is_empty()
+        });
+        let compare_pair = tab_session.as_ref().and_then(|left| {
+            self.active_session()
+                .filter(|right| right.entity_id() != left.entity_id())
+                .cloned()
+                .map(|right| (left.clone(), right))
+        });
 
         div()
             .id("tab-context-backdrop")
@@ -583,7 +738,7 @@ impl GmtextApp {
                     .absolute()
                     .left(pos.x)
                     .top(pos.y)
-                    .w(px(196.0))
+                    .w(px(230.0))
                     .p_1()
                     .rounded(px(spec.panel_radius))
                     .border_1()
@@ -623,33 +778,69 @@ impl GmtextApp {
                             this.close_all_tabs(cx);
                         }),
                     ))
-                    .child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                    .when_some(compare_pair, |card, (left, right)| {
+                        card.child(menu_row(
+                            "ctx-tab-compare-tab",
+                            s.editor_diff_compare_tab,
+                            (spec.control_radius - 2.0).max(2.0),
+                            &colors,
+                            cx.listener(move |this, _, window, cx| {
+                                this.tab_context_menu = None;
+                                this.open_compare_two_tabs(left.clone(), right.clone(), window, cx);
+                            }),
+                        ))
+                    })
+                    .when_some(tab_session.filter(|_| has_disk_path), |card, session| {
+                        card.child(menu_row(
+                            "ctx-tab-compare-saved",
+                            s.editor_compare_saved,
+                            (spec.control_radius - 2.0).max(2.0),
+                            &colors,
+                            cx.listener(move |this, _, window, cx| {
+                                this.tab_context_menu = None;
+                                this.open_compare_with_saved(session.clone(), window, cx);
+                            }),
+                        ))
+                    })
                     .child(menu_row(
-                        "ctx-tab-copy-path",
-                        s.tab_copy_path,
+                        "ctx-tab-new-diff",
+                        s.editor_diff_new_tab,
                         (spec.control_radius - 2.0).max(2.0),
                         &colors,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                path_str.clone(),
-                            ));
+                        cx.listener(|this, _, window, cx| {
                             this.tab_context_menu = None;
-                            this.set_toast(strings(this.config.locale).copied, false, cx);
+                            this.open_scratch_diff_tab(window, cx);
                         }),
                     ))
-                    .child(menu_row(
-                        "ctx-tab-reveal",
-                        s.tab_reveal_in_explorer,
-                        (spec.control_radius - 2.0).max(2.0),
-                        &colors,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(dir) = &parent_dir {
-                                let _ = open::that(dir);
-                            }
-                            this.tab_context_menu = None;
-                            cx.notify();
-                        }),
-                    )),
+                    .when(has_disk_path, |card| {
+                        card.child(div().my_0p5().h(px(1.0)).bg(colors.border))
+                            .child(menu_row(
+                                "ctx-tab-copy-path",
+                                s.tab_copy_path,
+                                (spec.control_radius - 2.0).max(2.0),
+                                &colors,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        path_str.clone(),
+                                    ));
+                                    this.tab_context_menu = None;
+                                    this.set_toast(strings(this.config.locale).copied, false, cx);
+                                }),
+                            ))
+                            .child(menu_row(
+                                "ctx-tab-reveal",
+                                s.tab_reveal_in_explorer,
+                                (spec.control_radius - 2.0).max(2.0),
+                                &colors,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(dir) = &parent_dir {
+                                        let _ = open::that(dir);
+                                    }
+                                    this.tab_context_menu = None;
+                                    cx.notify();
+                                }),
+                            ))
+                    }),
             )
             .into_any_element()
     }

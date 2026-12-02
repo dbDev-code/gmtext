@@ -6,6 +6,12 @@ macOS 上表中的 `Ctrl` 对应 `Cmd`（Command）。`F1`、`F2`、`F3`、`F5`�
 |---|---|---|
 | `Ctrl+O` | 打开文件 | Open File |
 | `Ctrl+Shift+O` | 打开文件夹 | Open Folder |
+| `Ctrl+N` | 新建无标题草稿 | New Untitled Draft |
+| `Ctrl+S` / `Ctrl+Shift+S` | 保存 / 另存为 | Save / Save As |
+| `Ctrl+H` | 打开查找与替换 | Find and Replace |
+| `Alt+D` | 与已保存版本对比 | Compare with Saved |
+| `Ctrl+Shift+D` | 新建 Diff 标签 | New Diff Tab |
+| `F7` / `Shift+F7` | 下一处 / 上一处 Diff 变更 | Next / Previous Diff Hunk |
 | `Ctrl+P` | 快速打开文件 | Quick Open File |
 | `Ctrl+Shift+P` / `F1` | 打开命令面板 | Open Command Palette |
 | `Ctrl+W` | 关闭当前标签页 | Close Active Tab |

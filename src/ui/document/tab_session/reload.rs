@@ -12,6 +12,21 @@ impl TabSession {
         if new_mtime == self.last_mtime && new_len == self.last_len {
             return Ok(());
         }
+        if self.is_editable() {
+            if self.is_dirty() {
+                self.check_conflict_in_background(new_mtime, cx);
+                self.externally_modified = true;
+                cx.emit(TabSessionEvent::TitleOrStatusChanged);
+                cx.notify();
+                return Ok(());
+            }
+            // A clean editable buffer still belongs to the user: never replace
+            // it implicitly. Surface the change and let F5 reload explicitly.
+            self.externally_modified = true;
+            cx.emit(TabSessionEvent::TitleOrStatusChanged);
+            cx.notify();
+            return Ok(());
+        }
         // A truncated mmap can SIGBUS the process the next time a line is read.
         // Reload before that read, even when tail-follow is off.
         if mapped_file_shrank(self.doc.is_mapped(), self.doc.file_size(), new_len) {

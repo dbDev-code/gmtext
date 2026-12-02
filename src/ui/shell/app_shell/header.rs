@@ -354,18 +354,26 @@ impl GmtextApp {
                                 .gap_0()
                                 .children(self.tabs.iter().enumerate().map(|(ix, tab_entry)| {
                                     let is_active = active_ix == Some(ix);
-                                    let tab_entity_id = tab_entry.session.entity_id();
+                                    let tab_entity_id = tab_entry.entity_id();
                                     let is_dragged = active_drag_id == Some(tab_entity_id);
                                     let show_right_divider = !is_active
                                         && ix + 1 < tab_count
                                         && active_ix != Some(ix + 1);
-                                    let sess = tab_entry.session.read(cx);
-                                    let ext_mod = sess.is_externally_modified();
-                                    let doc = sess.document();
-                                    let name: SharedString = doc.file_name().to_string().into();
-                                    let full_path_tip: SharedString =
-                                        doc.path().display().to_string().into();
-                                    let (ic, ic_color) = file_icon_and_color(doc.path(), is_dark);
+                                    let sess = tab_entry.session().map(|session| session.read(cx));
+                                    let ext_mod =
+                                        sess.is_some_and(|sess| sess.is_externally_modified());
+                                    let dirty = tab_entry.is_dirty(cx);
+                                    let name: SharedString = tab_entry.title(cx).into();
+                                    let full_path_tip: SharedString = sess
+                                        .map(|sess| sess.document().path().display().to_string())
+                                        .unwrap_or_else(|| name.to_string())
+                                        .into();
+                                    let (ic, ic_color) = match sess {
+                                        Some(sess) => {
+                                            file_icon_and_color(sess.document().path(), is_dark)
+                                        }
+                                        None => (LucideIcon::FileDiff, colors.primary),
+                                    };
                                     let e_close = app_entity.clone();
                                     let e_mid = app_entity.clone();
                                     let e_right = app_entity.clone();
@@ -422,6 +430,16 @@ impl GmtextApp {
                                                 .truncate()
                                                 .child(name),
                                         )
+                                        .when(dirty, |tab_d| {
+                                            tab_d.child(
+                                                div()
+                                                    .w(px(7.0))
+                                                    .h(px(7.0))
+                                                    .flex_shrink_0()
+                                                    .rounded_full()
+                                                    .bg(colors.primary),
+                                            )
+                                        })
                                         .when(ext_mod, |tab_d| {
                                             tab_d.child(
                                                 div()
@@ -498,12 +516,13 @@ impl GmtextApp {
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
+                                            cx.listener(move |this, _, window, cx| {
                                                 this.active_tab = Some(ix);
                                                 this.encoding_picker_open = false;
                                                 this.language_picker_open = false;
                                                 this.tab_context_menu = None;
                                                 this.viewport_context_menu = None;
+                                                this.focus_active_tab(window, cx);
                                                 this.sync_sidebar_toc(cx);
                                                 cx.notify();
                                             }),
@@ -550,10 +569,10 @@ impl GmtextApp {
                                                 if this.dragging_tab != Some(dragged_id) {
                                                     this.dragging_tab = Some(dragged_id);
                                                 }
-                                                let Some(from_ix) =
-                                                    this.tabs.iter().position(|t| {
-                                                        t.session.entity_id() == dragged_id
-                                                    })
+                                                let Some(from_ix) = this
+                                                    .tabs
+                                                    .iter()
+                                                    .position(|t| t.entity_id() == dragged_id)
                                                 else {
                                                     return;
                                                 };
@@ -592,16 +611,16 @@ impl GmtextApp {
                                 })
                                 .when(last_tab_active, |d| d.pl_1())
                                 .child(render_header_icon_btn(
-                                    "tabbar-new-open",
+                                    "tabbar-new-tab",
                                     LucideIcon::Plus,
-                                    format!("{} ({MOD_KEY}+O)", s.open_file),
+                                    s.editor_new_tab,
                                     false,
                                     header_btn_radius,
                                     strip_hover,
                                     strip_active,
                                     &colors,
                                     cx.listener(|this, _, window, cx| {
-                                        this.open_file_dialog(window, cx);
+                                        this.new_untitled_tab(window, cx);
                                     }),
                                 )),
                         )
@@ -797,7 +816,42 @@ impl GmtextApp {
                             )
                         },
                     )
-                    .when(active_ix.is_some() && !hide_search, |d| {
+                    .when_some(active_meta.filter(|m| m.is_editable && m.dirty), |d, _| {
+                        d.child(render_header_icon_btn(
+                            "tb-save",
+                            LucideIcon::Save,
+                            s.editor_save_tooltip,
+                            true,
+                            header_btn_radius,
+                            strip_hover,
+                            strip_active,
+                            &colors,
+                            cx.listener(|this, _, window, cx| {
+                                this.act_save(&SaveFile, window, cx);
+                            }),
+                        ))
+                    })
+                    .when_some(
+                        active_meta.filter(|m| {
+                            m.is_editable && !m.is_untitled && (m.dirty || m.changed_since_open)
+                        }),
+                        |d, _| {
+                            d.child(render_header_icon_btn(
+                                "tb-compare-saved",
+                                LucideIcon::FileDiff,
+                                s.editor_compare_saved_tooltip,
+                                false,
+                                header_btn_radius,
+                                strip_hover,
+                                strip_active,
+                                &colors,
+                                cx.listener(|this, _, window, cx| {
+                                    this.act_compare_with_saved(&CompareWithSaved, window, cx);
+                                }),
+                            ))
+                        },
+                    )
+                    .when(active_meta.is_some() && !hide_search, |d| {
                         d.child(render_header_icon_btn(
                             "tb-search",
                             LucideIcon::Search,

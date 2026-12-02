@@ -2112,6 +2112,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "similar",
  "syntect",
  "sys-locale",
  "tempfile",

@@ -1,6 +1,8 @@
 //! High-performance huge-file text engine.
 
+pub mod buffer;
 pub mod delimited;
+pub mod diff;
 pub mod document;
 pub mod encoding;
 pub mod highlighter;
@@ -9,6 +11,7 @@ pub mod line_index;
 pub mod search;
 pub mod selection;
 
+pub use buffer::{LineEnding, TextStats, compute_text_stats, content_fingerprint};
 pub use delimited::{
     MAX_TABLE_BYTES, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, TableData, delimiter_for_path,
     parse_delimited,

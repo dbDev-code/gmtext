@@ -14,6 +14,10 @@ pub struct ViewerPrefs {
     pub load_remote_images: bool,
     pub md_huge_threshold_mb: u64,
     pub md_max_width: u32,
+    pub edit_max_file_mb: u64,
+    pub auto_close_brackets: bool,
+    pub tab_size: u8,
+    pub insert_spaces: bool,
     pub locale: Locale,
 }
 
@@ -30,7 +34,23 @@ impl ViewerPrefs {
             load_remote_images: config.load_remote_images,
             md_huge_threshold_mb: config.md_huge_threshold_mb,
             md_max_width: config.md_max_width,
+            edit_max_file_mb: config.edit_max_file_mb,
+            auto_close_brackets: config.auto_close_brackets,
+            tab_size: config.tab_size,
+            insert_spaces: config.insert_spaces,
             locale: config.locale,
+        }
+    }
+
+    pub(super) fn editor_prefs(self) -> crate::ui::document::editor_view::EditorPrefs {
+        crate::ui::document::editor_view::EditorPrefs {
+            font_size: self.font_size,
+            line_height: self.line_height,
+            word_wrap: self.word_wrap,
+            show_line_numbers: self.show_line_numbers,
+            auto_close_brackets: self.auto_close_brackets,
+            tab_size: self.tab_size,
+            insert_spaces: self.insert_spaces,
         }
     }
 

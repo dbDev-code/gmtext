@@ -15,20 +15,19 @@ impl GmtextApp {
         cx: &mut Context<Self>,
     ) {
         let path = gmtext::pathnorm::normalize_user_path(path);
-        if let Some(existing_ix) = self
-            .tabs
-            .iter()
-            .position(|t| t.session.read(cx).document().path() == path)
-        {
+        if let Some(existing_ix) = self.tabs.iter().position(|t| {
+            t.session()
+                .is_some_and(|session| session.read(cx).document().path() == path)
+        }) {
             self.active_tab = Some(existing_ix);
             self.encoding_picker_open = false;
             self.language_picker_open = false;
             self.tab_context_menu = None;
             self.viewport_context_menu = None;
-            if let Some(fragment) = fragment.clone() {
-                self.tabs[existing_ix]
-                    .session
-                    .update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
+            if let (Some(fragment), Some(session)) =
+                (fragment.clone(), self.tabs[existing_ix].session())
+            {
+                session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
             }
             self.sync_sidebar_toc(cx);
             cx.notify();
@@ -59,18 +58,19 @@ impl GmtextApp {
                 if this.loading_path.as_ref() == Some(&target) {
                     this.loading_path = None;
                 }
-                if let Some(existing_ix) = this
-                    .tabs
-                    .iter()
-                    .position(|t| t.session.read(cx).document().path() == target)
-                {
+                if let Some(existing_ix) = this.tabs.iter().position(|t| {
+                    t.session()
+                        .is_some_and(|session| session.read(cx).document().path() == target)
+                }) {
                     this.active_tab = Some(existing_ix);
                     this.encoding_picker_open = false;
                     this.language_picker_open = false;
                     this.tab_context_menu = None;
                     this.viewport_context_menu = None;
-                    if let Some(fragment) = fragment_bg.clone() {
-                        this.tabs[existing_ix].session.update(cx, |sess, cx| {
+                    if let (Some(fragment), Some(session)) =
+                        (fragment_bg.clone(), this.tabs[existing_ix].session())
+                    {
+                        session.update(cx, |sess, cx| {
                             sess.reveal_anchor(&fragment, cx);
                         });
                     }
@@ -96,8 +96,9 @@ impl GmtextApp {
                         if let Some(fragment) = fragment_bg.clone() {
                             session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
                         }
+                        session.update(cx, |session, cx| session.focus_editor(window, cx));
                         let sub = cx.subscribe_in(&session, window, Self::on_tab_event);
-                        this.tabs.push(TabEntry { session, _sub: sub });
+                        this.tabs.push(TabEntry::document(session, sub));
                         this.active_tab = Some(this.tabs.len() - 1);
                         this.encoding_picker_open = false;
                         this.language_picker_open = false;
@@ -107,6 +108,9 @@ impl GmtextApp {
                         this.config.push_recent_file(target);
                         this.refresh_recent_entries(cx);
                         this.save_config();
+                        if this.config.hot_exit {
+                            this.persist_hot_exit_async(cx);
+                        }
                         this.sync_sidebar_toc(cx);
                         cx.notify();
                     }
@@ -145,62 +149,59 @@ impl GmtextApp {
     }
 
     pub(super) fn close_tab_at(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.tabs.len() {
+        let Some(entry) = self.tabs.get(idx) else {
             return;
-        }
-        // Dropping `TabEntry` automatically drops its subscription (`_sub`), preventing leaks.
-        self.tabs.remove(idx);
+        };
+        let tab_id = entry.tab_id(cx);
         self.encoding_picker_open = false;
         self.language_picker_open = false;
         self.tab_context_menu = None;
         self.viewport_context_menu = None;
-        if self.tabs.is_empty() {
-            self.active_tab = None;
-        } else if let Some(active) = self.active_tab {
-            if active >= self.tabs.len() {
-                self.active_tab = Some(self.tabs.len() - 1);
-            } else if idx < active {
-                self.active_tab = Some(active - 1);
-            }
-        }
-        self.sync_sidebar_toc(cx);
-        cx.notify();
+        self.request_close_ids(vec![tab_id], false, cx);
     }
 
     pub(super) fn close_other_tabs(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
         if keep_idx >= self.tabs.len() {
             return;
         }
-        let kept = self.tabs.swap_remove(keep_idx);
-        self.tabs.clear();
-        self.tabs.push(kept);
-        self.active_tab = Some(0);
+        let keep_id = self.tabs[keep_idx].tab_id(cx);
+        let ids = self
+            .tabs
+            .iter()
+            .map(|entry| entry.tab_id(cx))
+            .filter(|id| id != &keep_id)
+            .collect();
         self.encoding_picker_open = false;
         self.language_picker_open = false;
         self.tab_context_menu = None;
         self.viewport_context_menu = None;
-        self.sync_sidebar_toc(cx);
-        cx.notify();
+        self.request_close_ids(ids, false, cx);
     }
 
     pub(super) fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
-        self.tabs.clear();
-        self.active_tab = None;
+        let ids = self.all_tab_ids(cx);
         self.encoding_picker_open = false;
         self.language_picker_open = false;
         self.tab_context_menu = None;
         self.viewport_context_menu = None;
-        self.sync_sidebar_toc(cx);
-        cx.notify();
+        self.request_close_ids(ids, false, cx);
     }
 
     pub(super) fn apply_preferences_to_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = ViewerPrefs::from_config(&self.config);
 
+        let diff_prefs = DiffPrefs::from_config(&self.config);
         for tab in &self.tabs {
-            tab.session.update(cx, |sess, cx| {
-                sess.apply_preferences(prefs, window, cx);
-            });
+            match &tab.content {
+                TabContent::Document(session) => {
+                    session.update(cx, |sess, cx| {
+                        sess.apply_preferences(prefs, window, cx);
+                    });
+                }
+                TabContent::Diff(view) => {
+                    view.update(cx, |view, cx| view.set_preferences(diff_prefs, window, cx));
+                }
+            }
         }
         self.sidebar
             .update(cx, |sb, cx| sb.set_locale(prefs.locale, window, cx));
@@ -286,7 +287,8 @@ impl GmtextApp {
         let open_tabs: Vec<PathBuf> = self
             .tabs
             .iter()
-            .map(|t| t.session.read(cx).document().path().to_path_buf())
+            .filter_map(|t| t.session())
+            .map(|session| session.read(cx).document().path().to_path_buf())
             .collect();
         let recent = self.config.recent_files.clone();
         let folder = self.config.recent_folder.clone();
@@ -521,6 +523,46 @@ impl GmtextApp {
                 self.focus_handle.focus(window, cx);
                 cx.notify();
             }
+            TabSessionEvent::SaveAsRequested => {
+                self.open_save_as_dialog(tab.clone(), window, cx);
+            }
+            TabSessionEvent::SaveCompleted { path, unmappable } => {
+                let s = strings(self.config.locale);
+                self.config.push_recent_file(path.clone());
+                self.refresh_recent_entries(cx);
+                self.save_config();
+                for entry in &self.tabs {
+                    if let Some(view) = entry.diff_view()
+                        && view.read(cx).targets_session(tab)
+                    {
+                        view.update(cx, |view, cx| view.refresh_compare(cx));
+                    }
+                }
+                if *unmappable {
+                    self.set_toast(s.editor_save_unmappable, true, cx);
+                } else {
+                    self.set_toast(format!("{}: {}", s.editor_saved, path.display()), false, cx);
+                }
+                self.finish_close_after_save(cx);
+                cx.notify();
+            }
+            TabSessionEvent::SaveFailed(err) => {
+                let s = strings(self.config.locale);
+                self.close_after_save = None;
+                self.set_toast(format!("{}: {err}", s.editor_save_failed), true, cx);
+            }
+            TabSessionEvent::SaveConflict => {
+                let s = strings(self.config.locale);
+                self.close_after_save = None;
+                self.set_toast(s.editor_conflict_body, true, cx);
+            }
+            TabSessionEvent::SessionDirty => {
+                self.schedule_hot_exit(cx);
+                cx.notify();
+            }
+            TabSessionEvent::CompareWithSavedRequested => {
+                self.open_compare_with_saved(tab.clone(), window, cx);
+            }
         }
     }
 
@@ -580,6 +622,18 @@ impl GmtextApp {
                 PaletteCommand::ZoomReset => self.act_zoom_reset(&ZoomReset, window, cx),
                 PaletteCommand::CloseTab => self.act_close_tab(&CloseTab, window, cx),
                 PaletteCommand::CloseAllTabs => self.close_all_tabs(cx),
+                PaletteCommand::NewTab => self.new_untitled_tab(window, cx),
+                PaletteCommand::SaveFile => self.act_save(&SaveFile, window, cx),
+                PaletteCommand::SaveFileAs => self.act_save_as(&SaveFileAs, window, cx),
+                PaletteCommand::ToggleReplace => {
+                    self.act_toggle_replace(&ToggleReplace, window, cx)
+                }
+                PaletteCommand::CompareWithSaved => {
+                    self.act_compare_with_saved(&CompareWithSaved, window, cx)
+                }
+                PaletteCommand::NewDiffTab => self.open_scratch_diff_tab(window, cx),
+                PaletteCommand::CompareClipboard => self.open_clipboard_diff(window, cx),
+                PaletteCommand::CompareTwoFiles => self.open_two_file_diff_dialog(window, cx),
             },
             PaletteEvent::Closed => {
                 self.focus_handle.focus(window, cx);

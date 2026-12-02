@@ -18,6 +18,9 @@ English | [中文](CHANGELOG.zh.md)
 - Add Chrome-style curved tabs with live horizontal drag-to-reorder and a header Home button to return to the Welcome screen without closing open tabs.
 - Redesign the Settings modal with 6 sections, visual theme/style controls, and live bilingual keyword search.
 - Add four independent UI styles (Notion, Vercel, Airbnb, SpaceX) with tuned light and dark palettes, switchable from the header menu and command palette; legacy `color_scheme` configs migrate to Notion automatically.
+- Add a native GPU Rope editor for text and Markdown files up to 10 MiB (configurable), with IME, undo/redo, block indent, auto-pairs, `Ctrl+H` find/replace, Markdown live split preview, and encoding/CRLF-faithful saves; larger files keep the read-only `mmap` engine.
+- Add Hot Exit drafts and session restore for unsaved files and untitled tabs, a Save / Don't Save / Cancel dialog when closing dirty tabs, and a non-blocking external-change conflict bar.
+- Add Compare with Saved (side-by-side/unified, word-level inline highlights, `F7` / `Shift+F7`, single-hunk revert, discard all) and standalone diff tabs for two files, the clipboard, or two pasted panes.
 
 ### Improvements
 

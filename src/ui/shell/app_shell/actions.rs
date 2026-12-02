@@ -23,6 +23,69 @@ impl GmtextApp {
         self.open_folder_dialog(window, cx);
     }
 
+    pub(super) fn act_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_untitled_tab(window, cx);
+    }
+
+    pub(super) fn act_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_session().cloned() else {
+            return;
+        };
+        let untitled = tab.read(cx).is_untitled();
+        if untitled {
+            self.open_save_as_dialog(tab, window, cx);
+        } else {
+            tab.update(cx, |session, cx| {
+                session.save(cx);
+            });
+        }
+    }
+
+    pub(super) fn act_save_as(
+        &mut self,
+        _: &SaveFileAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            self.open_save_as_dialog(tab, window, cx);
+        }
+    }
+
+    pub(super) fn act_toggle_replace(
+        &mut self,
+        _: &ToggleReplace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_modal.read(cx).is_visible() || self.has_blocking_search_overlay(cx) {
+            return;
+        }
+        if let Some(tab) = self.active_session().cloned() {
+            tab.update(cx, |session, cx| session.open_replace(window, cx));
+        }
+    }
+
+    pub(super) fn act_compare_with_saved(
+        &mut self,
+        _: &CompareWithSaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.active_session().cloned() {
+            self.open_compare_with_saved(tab, window, cx);
+        }
+    }
+
+    pub(super) fn act_new_diff_tab(
+        &mut self,
+        _: &NewDiffTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_scratch_diff_tab(window, cx);
+    }
+
     pub(super) fn act_open_settings(
         &mut self,
         _: &OpenSettings,
@@ -56,7 +119,12 @@ impl GmtextApp {
         }
     }
 
-    pub(super) fn act_next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn act_next_tab(
+        &mut self,
+        _: &NextTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.is_empty() {
             return;
         }
@@ -70,11 +138,17 @@ impl GmtextApp {
         self.language_picker_open = false;
         self.tab_context_menu = None;
         self.viewport_context_menu = None;
+        self.focus_active_tab(window, cx);
         self.sync_sidebar_toc(cx);
         cx.notify();
     }
 
-    pub(super) fn act_prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn act_prev_tab(
+        &mut self,
+        _: &PrevTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.is_empty() {
             return;
         }
@@ -94,6 +168,7 @@ impl GmtextApp {
         self.language_picker_open = false;
         self.tab_context_menu = None;
         self.viewport_context_menu = None;
+        self.focus_active_tab(window, cx);
         self.sync_sidebar_toc(cx);
         cx.notify();
     }
@@ -148,6 +223,11 @@ impl GmtextApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_close.is_some() {
+            self.confirm_close_cancel(cx);
+            self.focus_handle.focus(window, cx);
+            return;
+        }
         if self.mermaid_lightbox.take().is_some() {
             self.focus_handle.focus(window, cx);
             cx.notify();
@@ -201,10 +281,11 @@ impl GmtextApp {
             self.focus_handle.focus(window, cx);
             return;
         }
-        if let Some(tab) = self.active_session().cloned()
-            && tab.update(cx, |sess, cx| sess.close_search(cx))
-        {
-            self.focus_handle.focus(window, cx);
+        if let Some(tab) = self.active_session().cloned() {
+            let editor_search = tab.read(cx).editor_search_visible(cx);
+            if tab.update(cx, |sess, cx| sess.close_search(window, cx)) && !editor_search {
+                self.focus_handle.focus(window, cx);
+            }
         }
     }
 
@@ -237,7 +318,7 @@ impl GmtextApp {
             if sess.image_preview_visible() || (sess.is_table() && sess.table_visible()) {
                 return;
             }
-            let total = sess.displayed_total_lines();
+            let total = sess.displayed_total_lines(cx);
             self.goto_modal
                 .update(cx, |gm, cx| gm.open(total, window, cx));
         }
@@ -398,9 +479,14 @@ impl GmtextApp {
         }
     }
 
-    pub(super) fn act_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn act_select_all(
+        &mut self,
+        _: &SelectAll,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.active_session().cloned() {
-            tab.update(cx, |sess, cx| sess.select_all(cx));
+            tab.update(cx, |sess, cx| sess.select_all(window, cx));
         }
     }
 
@@ -484,8 +570,18 @@ impl GmtextApp {
         self.apply_preferences_to_all(window, cx);
     }
 
-    pub(super) fn act_reload(&mut self, _: &ReloadFile, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn act_reload(
+        &mut self,
+        _: &ReloadFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.active_session().cloned() {
+            let editable = tab.read(cx).is_editable();
+            if editable {
+                tab.update(cx, |sess, cx| sess.discard_and_reload(window, cx));
+                return;
+            }
             let res = tab.update(cx, |sess, cx| sess.reload_from_disk(cx));
             if let Err(err) = res {
                 let prefix = strings(self.config.locale).err_open_failed;

@@ -36,6 +36,12 @@ pub const DEFAULT_MD_THRESHOLD_MB: u64 = 10;
 /// Default Markdown preview maximum reading width in logical pixels.
 pub const DEFAULT_MD_MAX_WIDTH: u32 = 860;
 
+/// Default maximum file size (MiB) that opens in the editable engine.
+pub const DEFAULT_EDIT_MAX_MB: u64 = 10;
+
+/// Default visual tab width used by the raw editor.
+pub const DEFAULT_TAB_SIZE: u8 = 4;
+
 /// User-selected theme mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -250,6 +256,16 @@ pub struct AppConfig {
     pub default_md_mode: DefaultMdMode,
     pub load_remote_images: bool,
     pub restore_session: bool,
+    /// Silently persist unsaved buffers and restore them on the next launch.
+    pub hot_exit: bool,
+    /// Files up to this size open in the editable Rope engine; larger ones stay read-only.
+    pub edit_max_file_mb: u64,
+    /// Automatically close brackets and quotes while editing.
+    pub auto_close_brackets: bool,
+    /// Visual tab width (2, 4 or 8).
+    pub tab_size: u8,
+    /// Insert spaces instead of a literal tab character.
+    pub insert_spaces: bool,
     pub close_to_tray: bool,
     pub md_huge_threshold_mb: u64,
     pub md_max_width: u32,
@@ -280,6 +296,11 @@ impl Default for AppConfig {
             // Off by default: opening a document must not contact its author's server.
             load_remote_images: false,
             restore_session: true,
+            hot_exit: true,
+            edit_max_file_mb: DEFAULT_EDIT_MAX_MB,
+            auto_close_brackets: true,
+            tab_size: DEFAULT_TAB_SIZE,
+            insert_spaces: true,
             close_to_tray: false,
             md_huge_threshold_mb: DEFAULT_MD_THRESHOLD_MB,
             md_max_width: DEFAULT_MD_MAX_WIDTH,
@@ -314,6 +335,11 @@ impl AppConfig {
         self.md_huge_threshold_mb = self.md_huge_threshold_mb.clamp(1, 128);
         if self.md_max_width != 0 {
             self.md_max_width = self.md_max_width.clamp(600, 2400);
+        }
+
+        self.edit_max_file_mb = self.edit_max_file_mb.clamp(1, 64);
+        if !matches!(self.tab_size, 2 | 4 | 8) {
+            self.tab_size = DEFAULT_TAB_SIZE;
         }
 
         if let Some(mono) = &mut self.mono_font_family
@@ -551,6 +577,11 @@ mod tests {
             default_md_mode: DefaultMdMode::Preview,
             load_remote_images: false,
             restore_session: false,
+            hot_exit: false,
+            edit_max_file_mb: 100,
+            auto_close_brackets: false,
+            tab_size: 3,
+            insert_spaces: false,
             close_to_tray: true,
             md_huge_threshold_mb: 999,
             md_max_width: 100,
@@ -587,6 +618,11 @@ mod tests {
         assert_eq!(loaded.default_md_mode, DefaultMdMode::Preview);
         assert_eq!(loaded.md_huge_threshold_mb, 128);
         assert_eq!(loaded.md_max_width, 600);
+        assert!(!loaded.hot_exit);
+        assert_eq!(loaded.edit_max_file_mb, 64);
+        assert!(!loaded.auto_close_brackets);
+        assert_eq!(loaded.tab_size, DEFAULT_TAB_SIZE);
+        assert!(!loaded.insert_spaces);
         assert!(loaded.word_wrap);
         assert!(!loaded.show_line_numbers);
         assert_eq!(
@@ -644,7 +680,30 @@ mod tests {
         assert_eq!(cfg.default_md_mode, DefaultMdMode::Preview);
         assert!(!cfg.load_remote_images);
         assert!(cfg.restore_session);
+        assert!(cfg.hot_exit);
+        assert_eq!(cfg.edit_max_file_mb, DEFAULT_EDIT_MAX_MB);
+        assert!(cfg.auto_close_brackets);
+        assert_eq!(cfg.tab_size, DEFAULT_TAB_SIZE);
+        assert!(cfg.insert_spaces);
         assert!(!cfg.close_to_tray);
+    }
+
+    #[test]
+    fn edit_preferences_are_sanitized() {
+        let mut cfg = AppConfig {
+            edit_max_file_mb: 0,
+            tab_size: 7,
+            ..AppConfig::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.edit_max_file_mb, 1);
+        assert_eq!(cfg.tab_size, DEFAULT_TAB_SIZE);
+
+        cfg.edit_max_file_mb = 999;
+        cfg.tab_size = 8;
+        cfg.sanitize();
+        assert_eq!(cfg.edit_max_file_mb, 64);
+        assert_eq!(cfg.tab_size, 8);
     }
 
     #[test]

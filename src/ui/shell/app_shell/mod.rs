@@ -11,11 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
-    WindowBounds, WindowControlArea, div, img, point, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, Entity,
+    ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Task, Window, WindowBounds, WindowControlArea, div, img, point, prelude::FluentBuilder as _,
+    px, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
@@ -33,10 +34,14 @@ use crate::config::{
     AppConfig, ConfigStore, DEFAULT_FONT_SIZE, DefaultMdMode, MAX_FONT_SIZE, MIN_FONT_SIZE,
     SessionTabState, ThemePreference, UiStyle, WindowGeometry,
 };
-use crate::engine::{Document, TextEncoding, ViewportHighlighter};
+use crate::engine::{Document, LineEnding, TextEncoding, TextStats, ViewportHighlighter};
 use crate::i18n::strings;
 use crate::markdown::{MarkdownViewMode, MermaidDiagram};
+use crate::session::{
+    DiskConflictStatus, PersistedTab, PersistedTabKind, SessionManifest, SessionStore,
+};
 use crate::ui::common::file_icons::file_icon_and_color;
+use crate::ui::document::diff_view::{CompareBaseline, DiffPrefs, DiffView};
 use crate::ui::document::mermaid_view::render_mermaid_canvas;
 use crate::ui::document::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
 use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
@@ -52,9 +57,97 @@ use gmtext::single_instance::SingleInstanceServer;
 
 const HEADER_HEIGHT: f32 = 38.0;
 
+enum TabContent {
+    Document(Entity<TabSession>),
+    Diff(Entity<DiffView>),
+}
+
 struct TabEntry {
-    session: Entity<TabSession>,
-    _sub: gpui::Subscription,
+    content: TabContent,
+    _sub: Option<gpui::Subscription>,
+}
+
+impl TabEntry {
+    fn document(session: Entity<TabSession>, sub: gpui::Subscription) -> Self {
+        Self {
+            content: TabContent::Document(session),
+            _sub: Some(sub),
+        }
+    }
+
+    fn diff(view: Entity<DiffView>) -> Self {
+        Self {
+            content: TabContent::Diff(view),
+            _sub: None,
+        }
+    }
+
+    fn session(&self) -> Option<&Entity<TabSession>> {
+        match &self.content {
+            TabContent::Document(session) => Some(session),
+            TabContent::Diff(_) => None,
+        }
+    }
+
+    fn diff_view(&self) -> Option<&Entity<DiffView>> {
+        match &self.content {
+            TabContent::Document(_) => None,
+            TabContent::Diff(view) => Some(view),
+        }
+    }
+
+    fn entity_id(&self) -> gpui::EntityId {
+        match &self.content {
+            TabContent::Document(session) => session.entity_id(),
+            TabContent::Diff(view) => view.entity_id(),
+        }
+    }
+
+    fn tab_id(&self, cx: &App) -> String {
+        match &self.content {
+            TabContent::Document(session) => session.read(cx).tab_id().to_owned(),
+            TabContent::Diff(view) => view.read(cx).tab_id().to_owned(),
+        }
+    }
+
+    fn title(&self, cx: &App) -> String {
+        match &self.content {
+            TabContent::Document(session) => session.read(cx).document().file_name().to_owned(),
+            TabContent::Diff(view) => view.read(cx).title().to_owned(),
+        }
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        match &self.content {
+            TabContent::Document(session) => session.read(cx).is_dirty(),
+            TabContent::Diff(_) => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingClose {
+    tab_ids: Vec<String>,
+    quit_after: bool,
+    saving_id: Option<String>,
+}
+
+enum RestoredTab {
+    Document {
+        doc: Arc<Document>,
+        highlighter: Arc<ViewportHighlighter>,
+        stamp: (Option<SystemTime>, u64),
+        persisted: PersistedTab,
+        draft: Option<String>,
+        conflict: Option<DiskConflictStatus>,
+    },
+    Diff {
+        persisted: PersistedTab,
+        left_label: String,
+        right_label: String,
+        left_text: String,
+        right_text: String,
+    },
 }
 
 #[derive(Clone)]
@@ -84,6 +177,7 @@ pub struct GmtextApp {
     language_picker_open: bool,
     language_filter_input: Entity<InputState>,
     loading_path: Option<PathBuf>,
+    next_untitled_seq: usize,
     tab_context_menu: Option<(usize, Point<Pixels>)>,
     viewport_context_menu: Option<(Point<Pixels>, bool)>,
     header_menu_open: bool,
@@ -95,6 +189,10 @@ pub struct GmtextApp {
     focus_handle: FocusHandle,
     toast_message: Option<(String, bool, Instant)>,
     toast_generation: u64,
+    session_store: SessionStore,
+    hot_exit_task: Option<Task<()>>,
+    pending_close: Option<PendingClose>,
+    close_after_save: Option<PendingClose>,
     recent_entries: Vec<RecentFileEntry>,
     recent_generation: u64,
     tray: Option<TrayController>,
@@ -130,6 +228,8 @@ impl GmtextApp {
             config.sidebar_open = false;
         }
 
+        let session_store = SessionStore::new_default();
+        let next_untitled_seq = session_store.load_manifest().next_untitled_seq.max(1);
         let locale = config.locale;
         let s_init = strings(locale);
         let sidebar = cx.new(|cx| Sidebar::new(locale, initial_folder.clone(), window, cx));
@@ -190,6 +290,7 @@ impl GmtextApp {
             language_picker_open: false,
             language_filter_input,
             loading_path: None,
+            next_untitled_seq,
             tab_context_menu: None,
             viewport_context_menu: None,
             header_menu_open: false,
@@ -201,6 +302,10 @@ impl GmtextApp {
             focus_handle: cx.focus_handle(),
             toast_message: None,
             toast_generation: 0,
+            session_store,
+            hot_exit_task: None,
+            pending_close: None,
+            close_after_save: None,
             recent_entries,
             recent_generation: 0,
             tray,
@@ -234,15 +339,34 @@ impl GmtextApp {
                 height: f32::from(bounds.size.height),
                 maximized: window.is_maximized(),
             };
-            let hide_to_tray = app_entity.update(cx, |this, cx| {
-                this.persist_window_and_session(geom, cx);
-                if cfg!(target_os = "windows") && this.config.close_to_tray && !this.quitting {
-                    true
+            let (hide_to_tray, blocked) = app_entity.update(cx, |this, cx| {
+                this.config.window_state = Some(geom);
+                if this.config.hot_exit {
+                    this.persist_hot_exit_sync(cx);
+                    this.persist_session_tabs(cx);
                 } else {
-                    this.tray = None;
-                    false
+                    this.persist_session_tabs(cx);
+                    if this.any_dirty(cx) {
+                        let tab_ids = this.all_tab_ids(cx);
+                        this.pending_close = Some(PendingClose {
+                            tab_ids,
+                            quit_after: true,
+                            saving_id: None,
+                        });
+                        cx.notify();
+                        return (false, true);
+                    }
                 }
+                let hide =
+                    cfg!(target_os = "windows") && this.config.close_to_tray && !this.quitting;
+                if !hide {
+                    this.tray = None;
+                }
+                (hide, false)
             });
+            if blocked {
+                return false;
+            }
             if hide_to_tray {
                 hide_window(window);
                 return false;
@@ -263,7 +387,12 @@ impl GmtextApp {
             }
         }
 
-        if !has_initial_files && app.config.restore_session && !app.config.session_tabs.is_empty() {
+        let has_hot_exit =
+            app.config.hot_exit && !app.session_store.load_manifest().tabs.is_empty();
+        if !has_initial_files
+            && app.config.restore_session
+            && (has_hot_exit || !app.config.session_tabs.is_empty())
+        {
             app.restore_saved_session(window, cx);
         }
 
@@ -274,8 +403,9 @@ impl GmtextApp {
         self.config.session_tabs = self
             .tabs
             .iter()
-            .map(|entry| {
-                let sess = entry.session.read(cx);
+            .filter_map(|entry| entry.session())
+            .map(|session| {
+                let sess = session.read(cx);
                 let view_mode = if sess.document().is_markdown() {
                     Some(match sess.view_mode() {
                         MarkdownViewMode::Source => DefaultMdMode::Source,
@@ -343,6 +473,16 @@ impl GmtextApp {
                                     this.open_file_dialog(window, cx);
                                 }
                                 TrayCommand::Quit => {
+                                    if !this.config.hot_exit && this.any_dirty(cx) {
+                                        let tab_ids = this.all_tab_ids(cx);
+                                        this.pending_close = Some(PendingClose {
+                                            tab_ids,
+                                            quit_after: true,
+                                            saving_id: None,
+                                        });
+                                        cx.notify();
+                                        return true;
+                                    }
                                     let bounds = match window.window_bounds() {
                                         WindowBounds::Windowed(b)
                                         | WindowBounds::Maximized(b)
@@ -355,6 +495,9 @@ impl GmtextApp {
                                         height: f32::from(bounds.size.height),
                                         maximized: window.is_maximized(),
                                     };
+                                    if this.config.hot_exit {
+                                        this.persist_hot_exit_sync(cx);
+                                    }
                                     this.persist_window_and_session(geom, cx);
                                     this.quitting = true;
                                     this.tray = None;
@@ -514,7 +657,30 @@ impl GmtextApp {
     fn active_session(&self) -> Option<&Entity<TabSession>> {
         self.active_tab
             .and_then(|ix| self.tabs.get(ix))
-            .map(|entry| &entry.session)
+            .and_then(|entry| entry.session())
+    }
+
+    fn active_diff(&self) -> Option<&Entity<DiffView>> {
+        self.active_tab
+            .and_then(|ix| self.tabs.get(ix))
+            .and_then(|entry| entry.diff_view())
+    }
+
+    fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.active_session().cloned() {
+            session.update(cx, |s, cx| s.focus_editor(window, cx));
+        } else if let Some(diff) = self.active_diff().cloned() {
+            diff.update(cx, |d, cx| d.focus(window, cx));
+        }
+    }
+
+    fn active_content(&self) -> Option<AnyElement> {
+        self.active_tab
+            .and_then(|ix| self.tabs.get(ix))
+            .map(|entry| match &entry.content {
+                TabContent::Document(session) => session.clone().into_any_element(),
+                TabContent::Diff(view) => view.clone().into_any_element(),
+            })
     }
 
     fn sync_sidebar_toc(&self, cx: &mut Context<Self>) {
@@ -523,7 +689,12 @@ impl GmtextApp {
             let doc = sess.document();
             let is_md = doc.is_markdown();
             let toc = sess.toc_items();
-            let physical_line = doc.physical_line(sess.active_line(cx));
+            let active_line = sess.active_line(cx);
+            let physical_line = if sess.is_editable() && !sess.json_pretty_visible() {
+                active_line
+            } else {
+                doc.physical_line(active_line)
+            };
             let active_path = Some(doc.path().to_path_buf());
             let bookmark_items: Vec<SidebarBookmarkItem> = {
                 let entries = self.bookmarks.borrow().entries(doc.path());
@@ -558,7 +729,360 @@ impl GmtextApp {
         }
     }
 
+    fn next_available_seq(&self, prefix: &str, cx: &App) -> usize {
+        let titles: Vec<String> = self.tabs.iter().map(|entry| entry.title(cx)).collect();
+        next_available_seq_from_titles(titles.iter().map(String::as_str), prefix)
+    }
+
+    pub(super) fn new_untitled_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = strings(self.config.locale);
+        let sequence = self.next_available_seq(s.editor_untitled, cx);
+        let title = format!("{} {}", s.editor_untitled, sequence);
+        let prefs = ViewerPrefs::from_config(&self.config);
+        let bookmarks = self.bookmarks.clone();
+        let session =
+            cx.new(|cx| TabSession::new_untitled(title, "", prefs, bookmarks, window, cx));
+        session.update(cx, |session, cx| session.focus_editor(window, cx));
+        let sub = cx.subscribe_in(&session, window, Self::on_tab_event);
+        self.tabs.push(TabEntry::document(session, sub));
+        self.active_tab = Some(self.tabs.len() - 1);
+        if self.config.hot_exit {
+            self.persist_hot_exit_async(cx);
+        }
+        self.encoding_picker_open = false;
+        self.language_picker_open = false;
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        self.sync_sidebar_toc(cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_save_as_dialog(
+        &mut self,
+        session: Entity<TabSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (is_untitled, file_name) = {
+            let tab = session.read(cx);
+            (tab.is_untitled(), tab.document().file_name().to_owned())
+        };
+        let directory = session
+            .read(cx)
+            .document()
+            .path()
+            .parent()
+            .map(PathBuf::from)
+            .or_else(|| self.config.recent_folder.clone())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let suggested = (!is_untitled).then_some(file_name);
+        let rx = cx.prompt_for_new_path(&directory, suggested.as_deref());
+        cx.spawn_in(window, async move |this, cx| match rx.await {
+            Ok(Ok(Some(path))) => {
+                let _ = this.update(cx, |this, cx| {
+                    let path = gmtext::pathnorm::normalize_user_path(&path);
+                    session.update(cx, |session, cx| {
+                        session.save_to_path(path.clone(), cx);
+                    });
+                    this.config.push_recent_file(path);
+                    this.refresh_recent_entries(cx);
+                    this.save_config();
+                    cx.notify();
+                });
+            }
+            _ => {
+                let _ = this.update(cx, |this, cx| {
+                    this.close_after_save = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_compare_with_saved(
+        &mut self,
+        session: Entity<TabSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = strings(self.config.locale);
+        let (is_dirty, opened_text, current_text, path, file_name) = {
+            let sess = session.read(cx);
+            let Some(current_text) = sess.editor_text(cx) else {
+                self.set_toast(s.editor_diff_error, true, cx);
+                return;
+            };
+            (
+                sess.is_dirty(),
+                sess.opened_text(),
+                current_text,
+                sess.document().path().to_path_buf(),
+                sess.document().file_name().to_owned(),
+            )
+        };
+        let title = format!("{} - {}", s.editor_compare_saved, file_name);
+        let prefs = DiffPrefs::from_config(&self.config);
+        let target = session.downgrade();
+
+        if !is_dirty
+            && let Some(opened) = opened_text
+            && opened.as_ref() != current_text
+        {
+            let view = cx.new(|cx| {
+                DiffView::new_compare_with_baseline(
+                    target,
+                    title,
+                    s.editor_opened_version.to_owned(),
+                    s.editor_saved.to_owned(),
+                    opened.as_ref().to_owned(),
+                    current_text,
+                    CompareBaseline::SessionOpened,
+                    prefs,
+                    cx,
+                )
+            });
+            view.update(cx, |v, cx| v.focus(window, cx));
+            self.tabs.push(TabEntry::diff(view));
+            self.active_tab = Some(self.tabs.len() - 1);
+            self.encoding_picker_open = false;
+            self.language_picker_open = false;
+            self.tab_context_menu = None;
+            self.viewport_context_menu = None;
+            if self.config.hot_exit {
+                self.persist_hot_exit_async(cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = if path.as_os_str().is_empty() {
+                Some(String::new())
+            } else {
+                cx.background_executor()
+                    .spawn(async move {
+                        Document::open(&path).ok().and_then(|doc| {
+                            doc.full_text_if_within(crate::engine::diff::MAX_DIFF_BYTES)
+                        })
+                    })
+                    .await
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(saved) = saved else {
+                    this.set_toast(strings(prefs.locale).editor_diff_error, true, cx);
+                    return;
+                };
+                let view = cx
+                    .new(|cx| DiffView::new_compare(target, title, saved, current_text, prefs, cx));
+                view.update(cx, |v, cx| v.focus(window, cx));
+                this.tabs.push(TabEntry::diff(view));
+                this.active_tab = Some(this.tabs.len() - 1);
+                this.encoding_picker_open = false;
+                this.language_picker_open = false;
+                this.tab_context_menu = None;
+                this.viewport_context_menu = None;
+                if this.config.hot_exit {
+                    this.persist_hot_exit_async(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_scratch_diff_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = strings(self.config.locale);
+        let sequence = self.next_available_seq(s.editor_diff_new_tab, cx);
+        let title = format!("{} {}", s.editor_diff_new_tab, sequence);
+        let prefs = DiffPrefs::from_config(&self.config);
+        let view = cx.new(|cx| DiffView::new_scratch(title, prefs, window, cx));
+        view.update(cx, |v, cx| v.focus(window, cx));
+        self.tabs.push(TabEntry::diff(view));
+        self.active_tab = Some(self.tabs.len() - 1);
+        self.encoding_picker_open = false;
+        self.language_picker_open = false;
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        if self.config.hot_exit {
+            self.persist_hot_exit_async(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_compare_two_tabs(
+        &mut self,
+        left: Entity<TabSession>,
+        right: Entity<TabSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let left_text = left.read(cx).editor_text(cx);
+        let right_text = right.read(cx).editor_text(cx);
+        let (Some(left_text), Some(right_text)) = (left_text, right_text) else {
+            let s = strings(self.config.locale);
+            self.set_toast(s.editor_diff_error, true, cx);
+            return;
+        };
+        let left_label = left.read(cx).document().file_name().to_owned();
+        let right_label = right.read(cx).document().file_name().to_owned();
+        let title = format!(
+            "{}: {} <> {}",
+            strings(self.config.locale).editor_diff_two_files,
+            left_label,
+            right_label
+        );
+        self.open_two_sources_diff(
+            title,
+            left_label,
+            right_label,
+            left_text,
+            right_text,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_clipboard_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            let s = strings(self.config.locale);
+            self.set_toast(s.editor_diff_error, true, cx);
+            return;
+        };
+        let Some(session) = self.active_session().cloned() else {
+            let title = strings(self.config.locale)
+                .editor_diff_compare_clipboard
+                .to_owned();
+            self.open_two_sources_diff(
+                title,
+                "Clipboard".to_owned(),
+                "Current".to_owned(),
+                text,
+                String::new(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let current = session.read(cx).editor_text(cx).unwrap_or_default();
+        let title = format!(
+            "{} - {}",
+            strings(self.config.locale).editor_diff_compare_clipboard,
+            session.read(cx).document().file_name()
+        );
+        self.open_two_sources_diff(
+            title,
+            "Clipboard".to_owned(),
+            strings(self.config.locale)
+                .editor_status_editable
+                .to_owned(),
+            text,
+            current,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_two_file_diff_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(strings(self.config.locale).editor_diff_two_files.into()),
+        });
+        let locale = self.config.locale;
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            if paths.len() < 2 {
+                return;
+            }
+            let left_path = paths[0].clone();
+            let right_path = paths[1].clone();
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let left = Document::open(&left_path).ok().and_then(|doc| {
+                        doc.full_text_if_within(crate::engine::diff::MAX_DIFF_BYTES)
+                    });
+                    let right = Document::open(&right_path).ok().and_then(|doc| {
+                        doc.full_text_if_within(crate::engine::diff::MAX_DIFF_BYTES)
+                    });
+                    (left, right)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (Some(left), Some(right)) = loaded else {
+                    this.set_toast(strings(locale).editor_diff_error, true, cx);
+                    return;
+                };
+                let title = strings(locale).editor_diff_two_files.to_owned();
+                this.open_two_sources_diff(
+                    title,
+                    paths[0].display().to_string(),
+                    paths[1].display().to_string(),
+                    left,
+                    right,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_two_sources_diff(
+        &mut self,
+        title: String,
+        left_label: String,
+        right_label: String,
+        left_text: String,
+        right_text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prefs = DiffPrefs::from_config(&self.config);
+        let view = cx.new(|cx| {
+            DiffView::new_two_sources(
+                title,
+                left_label,
+                right_label,
+                left_text,
+                right_text,
+                prefs,
+                cx,
+            )
+        });
+        view.update(cx, |v, cx| v.focus(window, cx));
+        self.tabs.push(TabEntry::diff(view));
+        self.active_tab = Some(self.tabs.len() - 1);
+        self.encoding_picker_open = false;
+        self.language_picker_open = false;
+        self.tab_context_menu = None;
+        self.viewport_context_menu = None;
+        if self.config.hot_exit {
+            self.persist_hot_exit_async(cx);
+        }
+        cx.notify();
+    }
+
     fn restore_saved_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let manifest = self.session_store.load_manifest();
+        if !manifest.tabs.is_empty() {
+            self.restore_hot_exit_session(manifest, window, cx);
+            return;
+        }
+        self.restore_legacy_session(window, cx);
+    }
+
+    fn restore_legacy_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self.config.session_tabs.clone();
         if saved.is_empty() {
             return;
@@ -611,7 +1135,7 @@ impl GmtextApp {
                         sess.restore_position(item.active_line, mode, window, cx);
                     });
                     let sub = cx.subscribe_in(&session, window, Self::on_tab_event);
-                    this.tabs.push(TabEntry { session, _sub: sub });
+                    this.tabs.push(TabEntry::document(session, sub));
                 }
                 if !this.tabs.is_empty() {
                     let ix = target_active
@@ -687,8 +1211,55 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn next_available_seq_from_titles<'a>(
+    titles: impl IntoIterator<Item = &'a str>,
+    prefix: &str,
+) -> usize {
+    let mut used = std::collections::HashSet::new();
+    for title in titles {
+        if let Some(rest) = title.strip_prefix(prefix)
+            && let Some(num_str) = rest.strip_prefix(' ')
+            && let Ok(n) = num_str.trim().parse::<usize>()
+            && n >= 1
+        {
+            used.insert(n);
+        }
+    }
+    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+}
+
+#[cfg(test)]
+mod seq_tests {
+    use super::next_available_seq_from_titles;
+
+    #[test]
+    fn next_available_seq_reuses_closed_numbers() {
+        assert_eq!(next_available_seq_from_titles([], "新建 Diff 标签"), 1);
+        assert_eq!(
+            next_available_seq_from_titles(["新建 Diff 标签 1", "foo.txt"], "新建 Diff 标签"),
+            2
+        );
+        // Closing tab 1 lets the next tab reuse 1 instead of climbing monotonically.
+        assert_eq!(
+            next_available_seq_from_titles(
+                ["新建 Diff 标签 2", "新建 Diff 标签 3"],
+                "新建 Diff 标签"
+            ),
+            1
+        );
+        assert_eq!(
+            next_available_seq_from_titles(
+                ["新建 Diff 标签 1", "新建 Diff 标签 3"],
+                "新建 Diff 标签"
+            ),
+            2
+        );
+    }
+}
+
 mod actions;
 mod header;
+mod hot_exit;
 mod lightbox;
 mod overlays;
 mod render;

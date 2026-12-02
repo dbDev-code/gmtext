@@ -41,6 +41,14 @@ actions!(
         OpenSettings,
         OpenQuickOpen,
         OpenCommandPalette,
+        NewTab,
+        SaveFile,
+        SaveFileAs,
+        ToggleReplace,
+        CompareWithSaved,
+        NewDiffTab,
+        NextDiffHunk,
+        PrevDiffHunk,
     ]
 );
 
@@ -86,6 +94,14 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-p", OpenQuickOpen, None),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         KeyBinding::new("f1", OpenCommandPalette, None),
+        KeyBinding::new("ctrl-n", NewTab, None),
+        KeyBinding::new("ctrl-s", SaveFile, None),
+        KeyBinding::new("ctrl-shift-s", SaveFileAs, None),
+        KeyBinding::new("ctrl-h", ToggleReplace, None),
+        KeyBinding::new("alt-d", CompareWithSaved, None),
+        KeyBinding::new("ctrl-shift-d", NewDiffTab, None),
+        KeyBinding::new("f7", NextDiffHunk, Some("DiffView")),
+        KeyBinding::new("shift-f7", PrevDiffHunk, Some("DiffView")),
     ]);
 
     // macOS uses Command for the shortcuts that are Ctrl on Windows and Linux.
@@ -115,5 +131,10 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, Some("TextViewport")),
         KeyBinding::new("cmd-a", SelectAll, Some("MarkdownView")),
         KeyBinding::new("cmd-a", SelectAll, Some("TableView")),
+        KeyBinding::new("cmd-n", NewTab, None),
+        KeyBinding::new("cmd-s", SaveFile, None),
+        KeyBinding::new("cmd-shift-s", SaveFileAs, None),
+        KeyBinding::new("cmd-h", ToggleReplace, None),
+        KeyBinding::new("cmd-shift-d", NewDiffTab, None),
     ]);
 }

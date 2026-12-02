@@ -56,6 +56,14 @@ pub enum PaletteCommand {
     ZoomReset,
     CloseTab,
     CloseAllTabs,
+    NewTab,
+    SaveFile,
+    SaveFileAs,
+    ToggleReplace,
+    CompareWithSaved,
+    NewDiffTab,
+    CompareClipboard,
+    CompareTwoFiles,
 }
 
 /// Events emitted by [`CommandPaletteModal`] to [`super::app_shell::GmtextApp`].
@@ -719,6 +727,18 @@ fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
             shortcut: "Ctrl+,",
             icon: LucideIcon::Settings,
         },
+        PaletteEntry::Command {
+            cmd: PaletteCommand::NewTab,
+            label: s.editor_new_tab.to_string(),
+            shortcut: "Ctrl+N",
+            icon: LucideIcon::FilePlus,
+        },
+        PaletteEntry::Command {
+            cmd: PaletteCommand::NewDiffTab,
+            label: s.editor_diff_new_tab.to_string(),
+            shortcut: "Ctrl+Shift+D",
+            icon: LucideIcon::FileDiff,
+        },
     ];
 
     for &ui_style in UiStyle::all() {
@@ -827,6 +847,42 @@ fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
                 label: s.cmd_close_all_tabs.to_string(),
                 shortcut: "",
                 icon: LucideIcon::Trash,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::SaveFile,
+                label: s.editor_save.to_string(),
+                shortcut: "Ctrl+S",
+                icon: LucideIcon::FileText,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::SaveFileAs,
+                label: s.editor_save_as.to_string(),
+                shortcut: "Ctrl+Shift+S",
+                icon: LucideIcon::FileText,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::ToggleReplace,
+                label: s.editor_replace_toggle.to_string(),
+                shortcut: "Ctrl+H",
+                icon: LucideIcon::Replace,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::CompareWithSaved,
+                label: s.editor_compare_saved.to_string(),
+                shortcut: "Alt+D",
+                icon: LucideIcon::FileDiff,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::CompareClipboard,
+                label: s.editor_diff_compare_clipboard.to_string(),
+                shortcut: "",
+                icon: LucideIcon::FileText,
+            },
+            PaletteEntry::Command {
+                cmd: PaletteCommand::CompareTwoFiles,
+                label: s.editor_diff_two_files.to_string(),
+                shortcut: "",
+                icon: LucideIcon::FileDiff,
             },
         ]);
     }

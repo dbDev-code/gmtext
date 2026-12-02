@@ -7,10 +7,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui::{App, AppContext as _, Context, Entity, Pixels, Point, ScrollStrategy, Window};
+use gpui::{
+    App, AppContext as _, ClipboardItem, Context, Entity, Pixels, Point, ScrollStrategy, Task,
+    Window,
+};
 
 use crate::bookmarks::SharedBookmarks;
 use crate::config::{AppConfig, DefaultMdMode};
+use crate::engine::buffer::{
+    LineEnding, TextStats, atomic_write_file, compute_text_stats, encode_for_save, normalize_to_lf,
+};
 use crate::engine::delimited::{MAX_TABLE_BYTES, TableData, delimiter_for_path, parse_delimited};
 use crate::engine::{
     Document, MAX_JSON_PRETTY_BYTES, SearchJob, TextEncoding, ViewportHighlighter, is_json_path,
@@ -22,12 +28,19 @@ use crate::markdown::{
     inspect_standalone_image, is_standalone_image_path, is_svg_path, parse_markdown,
     source_line_to_block,
 };
+use crate::session::{
+    DiskBaseline, DiskConflictStatus, PersistedTab, PersistedTabKind, SessionStore, new_tab_id,
+};
+use crate::ui::document::editor_view::{
+    EditorSearchBar, EditorSearchEvent, EditorView, EditorViewEvent, language_for_path,
+};
 use crate::ui::document::image_view::{ImagePreviewView, ImageViewEvent};
 use crate::ui::document::markdown_view::{MarkdownPrefs, MarkdownView, MarkdownViewEvent};
 use crate::ui::document::search_bar::{SearchBar, SearchBarEvent};
 use crate::ui::document::table_view::{TableView, TableViewEvent};
 use crate::ui::document::text_viewport::{TextViewport, TextViewportPrefs};
 
+mod edit;
 mod loaders;
 mod prefs;
 mod reload;
@@ -94,6 +107,20 @@ pub enum TabSessionEvent {
     },
     /// Background reopen failed; the caller shows the message.
     ReloadFailed(String),
+    /// The tab needs a native Save As dialog before it can write.
+    SaveAsRequested,
+    /// A save finished; the shell updates recents and the manifest.
+    SaveCompleted {
+        path: PathBuf,
+        unmappable: bool,
+    },
+    SaveFailed(String),
+    /// Saving was blocked because the file changed on disk.
+    SaveConflict,
+    /// Draft or dirty state changed; the shell debounces a manifest flush.
+    SessionDirty,
+    /// The user asked to compare this tab with its saved disk version.
+    CompareWithSavedRequested,
 }
 
 impl gpui::EventEmitter<TabSessionEvent> for TabSession {}
@@ -118,6 +145,23 @@ pub struct TabSession {
     json_pretty_visible: bool,
     json_generation: u64,
     search_bar: Entity<SearchBar>,
+    editor: Option<Entity<EditorView>>,
+    editor_search: Option<Entity<EditorSearchBar>>,
+    session_store: SessionStore,
+    tab_id: String,
+    is_untitled: bool,
+    dirty: bool,
+    baseline: Option<DiskBaseline>,
+    opened_text: Option<Arc<str>>,
+    disk_conflict: Option<DiskConflictStatus>,
+    conflict_check_pending: bool,
+    edit_max_bytes: u64,
+    stats: TextStats,
+    stats_generation: u64,
+    draft_task: Option<Task<()>>,
+    stats_task: Option<Task<()>>,
+    md_live_task: Option<Task<()>>,
+    save_generation: u64,
     sync_guard: ScrollSyncGuard,
     sync_scroll_enabled: bool,
     md_huge_threshold_bytes: u64,
@@ -219,10 +263,49 @@ impl TabSession {
             (default_mode, MarkdownLoadState::Loading)
         };
 
+        let edit_max_bytes = prefs.edit_max_file_mb.saturating_mul(1024 * 1024);
+        let is_untitled = doc.is_untitled();
+        let editable = is_untitled
+            || (!doc.is_binary() && !is_image_file && doc.file_size() <= edit_max_bytes);
+
+        let (editor, editor_search, opened_text) = if editable {
+            let text = doc
+                .full_text_if_within(edit_max_bytes as usize)
+                .map(|text| normalize_to_lf(&text))
+                .unwrap_or_default();
+            let opened_text = (!is_untitled && text.len() <= crate::engine::diff::MAX_DIFF_BYTES)
+                .then(|| Arc::from(text.as_str()));
+            let language = if is_untitled {
+                "plaintext"
+            } else {
+                language_for_path(doc.path())
+            };
+            let editor =
+                cx.new(|cx| EditorView::new(&text, language, prefs.editor_prefs(), window, cx));
+            let state = editor.read(cx).state().clone();
+            let editor_search = cx.new(|cx| EditorSearchBar::new(state, prefs.locale, window, cx));
+            (Some(editor), Some(editor_search), opened_text)
+        } else {
+            (None, None, None)
+        };
+
+        let baseline = if editable && !is_untitled {
+            Some(DiskBaseline::from_bytes(doc.raw_bytes(), last_mtime))
+        } else {
+            None
+        };
+
         let search_sub = cx.subscribe_in(&search_bar, window, Self::on_search_event);
         let md_sub = cx.subscribe_in(&markdown_view, window, Self::on_markdown_event);
         let table_sub = cx.subscribe_in(&table_view, window, Self::on_table_event);
         let img_sub = cx.subscribe_in(&image_view, window, Self::on_image_event);
+        let mut subs = vec![search_sub, md_sub, table_sub, img_sub];
+        if let Some(editor) = &editor {
+            subs.push(cx.subscribe_in(editor, window, Self::on_editor_event));
+        }
+        if let Some(editor_search) = &editor_search {
+            subs.push(cx.subscribe_in(editor_search, window, Self::on_editor_search_event));
+        }
         let mut session = Self {
             doc,
             highlighter,
@@ -242,6 +325,23 @@ impl TabSession {
             json_pretty_visible: false,
             json_generation: 0,
             search_bar,
+            editor,
+            editor_search,
+            session_store: SessionStore::new_default(),
+            tab_id: new_tab_id(),
+            is_untitled,
+            dirty: false,
+            baseline,
+            opened_text,
+            disk_conflict: None,
+            conflict_check_pending: false,
+            edit_max_bytes,
+            stats: TextStats::default(),
+            stats_generation: 0,
+            draft_task: None,
+            stats_task: None,
+            md_live_task: None,
+            save_generation: 0,
             sync_guard: ScrollSyncGuard::default(),
             sync_scroll_enabled: prefs.sync_scroll_enabled,
             md_huge_threshold_bytes: threshold_bytes,
@@ -258,7 +358,7 @@ impl TabSession {
             reload_pending: false,
             md_generation: 0,
             table_generation: 0,
-            _subs: vec![search_sub, md_sub, table_sub, img_sub],
+            _subs: subs,
         };
 
         session.wire_callbacks(cx);
@@ -357,10 +457,16 @@ impl TabSession {
                 return;
             }
             let target_line = block_to_source_line(&md_doc.blocks, top_block);
-            let virtual_line = self.doc.first_virtual_line(target_line);
-            self.text_viewport.update(cx, |tv, cx| {
-                tv.scroll_to_line(virtual_line, ScrollStrategy::Top, false, Some(window), cx);
-            });
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| {
+                    editor.jump_to_line(target_line, window, cx);
+                });
+            } else {
+                let virtual_line = self.doc.first_virtual_line(target_line);
+                self.text_viewport.update(cx, |tv, cx| {
+                    tv.scroll_to_line(virtual_line, ScrollStrategy::Top, false, Some(window), cx);
+                });
+            }
         }
     }
 
@@ -641,6 +747,9 @@ impl TabSession {
         self.text_viewport.update(cx, |tv, cx| {
             tv.set_highlighter(new_hl, cx);
         });
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.set_language(lang_name, cx));
+        }
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
     }
@@ -711,10 +820,16 @@ impl TabSession {
     }
 
     pub fn jump_to_toc(&mut self, item: &TocItem, window: &mut Window, cx: &mut Context<Self>) {
-        let virtual_line = self.doc.first_virtual_line(item.source_line);
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(virtual_line, ScrollStrategy::Top, true, Some(window), cx);
-        });
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| {
+                editor.jump_to_line(item.source_line, window, cx);
+            });
+        } else {
+            let virtual_line = self.doc.first_virtual_line(item.source_line);
+            self.text_viewport.update(cx, |tv, cx| {
+                tv.scroll_to_line(virtual_line, ScrollStrategy::Top, true, Some(window), cx);
+            });
+        }
         self.markdown_view.update(cx, |mv, cx| {
             mv.scroll_to_block(item.block_idx, cx);
         });
@@ -726,15 +841,23 @@ impl TabSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(
-                zero_based_line,
-                ScrollStrategy::Center,
-                true,
-                Some(window),
-                cx,
-            );
-        });
+        if !self.json_pretty_visible
+            && let Some(editor) = &self.editor
+        {
+            editor.update(cx, |editor, cx| {
+                editor.jump_to_line(zero_based_line, window, cx);
+            });
+        } else {
+            self.text_viewport.update(cx, |tv, cx| {
+                tv.scroll_to_line(
+                    zero_based_line,
+                    ScrollStrategy::Center,
+                    true,
+                    Some(window),
+                    cx,
+                );
+            });
+        }
         if let MarkdownLoadState::Ready(md) = &self.md_state {
             let block_idx = source_line_to_block(&md.blocks, zero_based_line);
             self.markdown_view.update(cx, |mv, cx| {
@@ -746,6 +869,13 @@ impl TabSession {
 
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_image_file && self.image_preview_visible {
+            return;
+        }
+        let prefer_editor = self.editor.is_some()
+            && self.view_mode != MarkdownViewMode::Preview
+            && !self.json_pretty_visible
+            && !(self.is_table() && self.table_visible);
+        if prefer_editor && self.open_editor_search(false, window, cx) {
             return;
         }
         let initial_query = if self.view_mode != MarkdownViewMode::Preview
@@ -760,7 +890,24 @@ impl TabSession {
         cx.notify();
     }
 
-    pub fn close_search(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_image_file && self.image_preview_visible {
+            return;
+        }
+        let prefer_editor = self.editor.is_some()
+            && self.view_mode != MarkdownViewMode::Preview
+            && !self.json_pretty_visible
+            && !(self.is_table() && self.table_visible);
+        if prefer_editor && self.open_editor_search(true, window, cx) {
+            return;
+        }
+        self.open_search(window, cx);
+    }
+
+    pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_editor_search(window, cx) {
+            return true;
+        }
         if self.search_bar.read(cx).is_visible() {
             self.search_bar.update(cx, |sb, cx| sb.close(cx));
             return true;
@@ -769,15 +916,27 @@ impl TabSession {
     }
 
     pub fn next_match(&mut self, cx: &mut Context<Self>) {
-        self.search_bar.update(cx, |sb, cx| sb.next_match(cx));
+        if self.editor_search_visible(cx) {
+            self.next_editor_match(cx);
+        } else {
+            self.search_bar.update(cx, |sb, cx| sb.next_match(cx));
+        }
     }
 
     pub fn prev_match(&mut self, cx: &mut Context<Self>) {
-        self.search_bar.update(cx, |sb, cx| sb.prev_match(cx));
+        if self.editor_search_visible(cx) {
+            self.prev_editor_match(cx);
+        } else {
+            self.search_bar.update(cx, |sb, cx| sb.prev_match(cx));
+        }
     }
 
     pub fn copy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_image_file && self.image_preview_visible {
+            return;
+        }
+        if !self.json_pretty_visible && self.editor.is_some() {
+            self.copy_editor_selection(cx);
             return;
         }
         if self.is_table() && self.table_visible {
@@ -795,8 +954,12 @@ impl TabSession {
         }
     }
 
-    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_image_file && self.image_preview_visible {
+            return;
+        }
+        if !self.json_pretty_visible && self.editor.is_some() {
+            self.select_all_editor(window, cx);
             return;
         }
         if self.is_table() && self.table_visible {
@@ -840,6 +1003,9 @@ impl TabSession {
             self.start_table_parse(cx);
         }
         self.search_bar.update(cx, |sb, cx| sb.rerun_if_visible(cx));
+        if self.editor.is_some() {
+            self.mark_dirty(cx);
+        }
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
     }
@@ -875,18 +1041,34 @@ impl TabSession {
                 tv.set_locale(prefs.locale, cx);
             }
         });
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| {
+                editor.set_preferences(prefs.editor_prefs(), window, cx);
+            });
+        }
+        if locale_changed && let Some(search) = &self.editor_search {
+            search.update(cx, |search, cx| search.set_locale(prefs.locale, window, cx));
+        }
         cx.notify();
     }
 
     pub fn active_line(&self, cx: &App) -> usize {
+        if !self.json_pretty_visible
+            && let Some(editor) = &self.editor
+        {
+            return editor.read(cx).cursor_position(cx).0;
+        }
         self.text_viewport.read(cx).active_line()
     }
 
-    pub fn displayed_total_lines(&self) -> usize {
+    pub fn displayed_total_lines(&self, cx: &App) -> usize {
         if self.json_pretty_visible
             && let JsonPrettyState::Pretty(pretty) = &self.json_state
         {
             return pretty.total_lines();
+        }
+        if let Some(editor) = &self.editor {
+            return editor.read(cx).line_count(cx);
         }
         self.doc.total_lines()
     }

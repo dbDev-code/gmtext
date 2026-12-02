@@ -95,11 +95,12 @@ impl TabSession {
         self.md_state = MarkdownLoadState::Loading;
         let doc = Arc::clone(&self.doc);
         let base_dir = doc.path().parent().map(PathBuf::from);
+        let buffer_text = self.editor_text(cx);
         cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_executor()
                 .spawn(async move {
-                    let text = doc.full_text_if_within(128 * 1024 * 1024);
+                    let text = buffer_text.or_else(|| doc.full_text_if_within(128 * 1024 * 1024));
                     match text {
                         Some(raw) => {
                             let parent = doc.path().parent().map(std::path::PathBuf::from);
@@ -185,9 +186,15 @@ impl TabSession {
             return;
         };
         self.pending_anchor = None;
-        self.text_viewport.update(cx, |tv, cx| {
-            tv.scroll_to_line(item.source_line, ScrollStrategy::Top, true, None, cx);
-        });
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| {
+                editor.move_to_line(item.source_line, cx);
+            });
+        } else {
+            self.text_viewport.update(cx, |tv, cx| {
+                tv.scroll_to_line(item.source_line, ScrollStrategy::Top, true, None, cx);
+            });
+        }
         self.markdown_view.update(cx, |mv, cx| {
             mv.scroll_to_block(item.block_idx, cx);
         });

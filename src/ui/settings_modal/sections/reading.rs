@@ -388,6 +388,27 @@ pub(super) fn render(
                     .child(label.to_string())
             }));
 
+    let tab_sizes = [2u8, 4, 8];
+    let tab_size_control = segmented_track(
+        &colors,
+        &spec,
+        tab_sizes.into_iter().enumerate().map(|(ix, size)| {
+            let active = state.config.tab_size == size;
+            segment_item(
+                ("seg-tab-size", ix),
+                size.to_string(),
+                None,
+                active,
+                is_dark,
+                &colors,
+                &spec,
+                cx.listener(move |this, _, _, cx| {
+                    this.commit(cx, |cfg| cfg.tab_size = size);
+                }),
+            )
+        }),
+    );
+
     div()
         .flex()
         .flex_col()
@@ -452,6 +473,38 @@ pub(super) fn render(
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.commit(cx, |cfg| cfg.show_line_numbers = *checked);
                     }),
+                ),
+                card_switch_row(
+                    "set-auto-close",
+                    Some(LucideIcon::Code),
+                    s.settings_auto_close,
+                    s.settings_auto_close_desc,
+                    state.config.auto_close_brackets,
+                    &colors,
+                    &spec,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.commit(cx, |cfg| cfg.auto_close_brackets = *checked);
+                    }),
+                ),
+                card_switch_row(
+                    "set-insert-spaces",
+                    Some(LucideIcon::ListOrdered),
+                    s.settings_insert_spaces,
+                    s.settings_insert_spaces_desc,
+                    state.config.insert_spaces,
+                    &colors,
+                    &spec,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.commit(cx, |cfg| cfg.insert_spaces = *checked);
+                    }),
+                ),
+                card_inline_row(
+                    Some(LucideIcon::SlidersHorizontal),
+                    s.settings_tab_size,
+                    s.settings_tab_size_desc,
+                    &colors,
+                    &spec,
+                    tab_size_control,
                 ),
             ],
         ))

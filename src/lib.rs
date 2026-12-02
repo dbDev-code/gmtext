@@ -10,4 +10,5 @@ pub mod file_assoc;
 pub mod i18n;
 pub mod markdown;
 pub mod pathnorm;
+pub mod session;
 pub mod single_instance;

@@ -6,8 +6,10 @@
 gmtext
 ├── src/engine/        # 纯 Rust 超大文本核心引擎（无 UI 依赖，可独立单测）
 │   ├── encoding.rs    # BOM + UTF-8 快速路径 + chardetng 检测 + encoding_rs 解码
+│   ├── buffer.rs      # 行尾探测、多编码保存、原子写盘、字数统计与内容指纹
+│   ├── diff.rs        # Myers 行级 Diff + CJK/拉丁词级行内高亮 + 单块还原
 │   ├── line_index.rs  # 稀疏行索引 (CHECKPOINT_STRIDE=64) + 渐进式后台 memchr 索引
-│   ├── document.rs    # InMemory/Mmap 混合存储 + 超长单行分段 + 选区范围提取
+│   ├── document.rs    # InMemory/Mmap 混合存储 + 超长单行分段 + 选区范围提取 + 无标题文档
 │   ├── search.rs      # 可取消后台流式搜索 (memmem / regex::bytes) + 视口即时高亮
 │   ├── highlighter.rs # two-face + syntect (regex-fancy) 视口按需 LRU 高亮
 │   ├── selection.rs   # 跨虚拟行选区状态与词边界计算
@@ -24,6 +26,7 @@ gmtext
 │   └── sync.rs        # 源码行 <-> 预览块二分映射与双向滚动防抖守卫
 ├── src/i18n.rs        # 简体中文 / English / 日本語 静态强类型词条表
 ├── src/config.rs      # JSON 偏好配置原子持久化 (%APPDATA%\gmtext\Gmtext\config\config.json)
+├── src/session.rs     # Hot Exit 会话清单、原子草稿写入与磁盘冲突检测（零 GPUI 依赖）
 ├── src/bookmarks.rs   # 按文件规范化键保存的行内书签与便签（bookmarks.json）
 ├── src/pathnorm.rs    # Windows/POSIX 路径规范化与比较
 ├── src/file_assoc.rs  # Windows HKCU 文件关联读写（非 Windows 为空桩实现）
@@ -31,7 +34,7 @@ gmtext
 ├── src/actions.rs     # GPUI 全局 Actions 与快捷键绑定
 ├── src/ui/            # GPUI + gpui-component 桌面界面层
 │   ├── shell/         # 主窗口骨架：app_shell（Chrome 曲线拖拽标签、首页切换）、welcome、sidebar、command_palette、goto_line、tray
-│   ├── document/      # 标签页视图：tab_session、text_viewport、markdown_view、table_view、image_view、search_bar、split_view、math_view、mermaid_view
+│   ├── document/      # 标签页视图：tab_session、editor_view、diff_view、text_viewport、markdown_view、table_view、image_view、search_bar、split_view、math_view、mermaid_view
 │   ├── settings_modal/# 六分区设置弹窗：实时搜索、分组表单与默认打开方式
 │   ├── styles/        # 零耦合界面风格：Notion / Vercel / Airbnb / SpaceX（深浅双色板与 WCAG 校验）
 │   └── common/        # 公共组件：file_icons 与虚拟滚动条
@@ -60,3 +63,23 @@ gmtext
 - **JSON 格式化**：`<= 5 MiB` 的 `.json` 支持在顶栏切换只读「原文 / 格式化」，并在后台完成解析与长单行分段。
 - **CSV / TSV 虚拟化表格**：`<= 1 MiB` 自动识别分隔符预览（截断上限 `1,000` 行 / `128` 列），支持表内 `Ctrl+F` 搜索高亮与跳转、单元格/区域/整行选区，以及 `Ctrl+C`（TSV 复制）和 `Ctrl+A` 全选。
 - **独立图片预览**：直接打开常见光栅图片或 `.svg` 时渲染可缩放、平移的独立画布，`.svg` 可切换查看源码；解码前同样受 `20 MiB` / `8192 px` / `16M` 像素 / SVG `512 KiB` 安全门保护。
+
+## 5. 双引擎编辑
+
+- `edit_max_file_mb`（默认 10 MiB，可调 1–64）以内的非二进制文本进入 `editor_view`，其底层是 `gpui-component` 的 Rope `EditorState`；草稿、撤销、IME、自动配对与块缩进由组件维护，`EditorView` 只负责光标轮询、查找替换和偏好同步。
+- 超过阈值的文件继续使用现有只读 `TextViewport`（`mmap` + `SparseLineIndex`），顶部显示只读提示条。`huge_file_bench` 路径不经过 Rope，因此不触发整块加载或索引退化。
+- 保存流程为 `normalize_to_lf` → `encode_for_save`（保留原编码、BOM 与 CRLF/LF）→ 同目录临时文件 `sync_all` → 原子 rename；失败不会破坏原文件。保存完成后后台重开 `Document` 刷新索引。
+- Markdown 在 `Preview` / `Split` 下收到编辑变更后，200 ms 防抖把缓冲区文本送到后台线程重新解析，使用 `md_generation` 丢弃过期结果。
+
+## 6. Hot Exit 与会话
+
+- `SessionStore` 位于 `ProjectDirs::data_local_dir()/session/`：`session.json` 保存标签清单、光标、视图模式与 `DiskBaseline`，`drafts/<tab-id>.draft` 保存规范化 UTF-8/LF 正文。两者都使用临时文件 + rename。
+- 编辑停止 800 ms 后异步写草稿；关窗前同步 flush 所有脏标签与无标题标签。启动时按清单恢复文件、草稿、Diff 标签与无标题标签，恢复完成后删除孤儿草稿。
+- `DiskBaseline` 记录 mtime、长度与 FNV-1a 内容指纹。外部修改先比 mtime/len，再比内容哈希；仅 `touch` 未改内容不会误报。
+- 脏标签遇到外部修改时禁止自动重载，顶部冲突条提供查看 Diff、覆盖保存、放弃草稿并重载。手动关闭脏标签时才弹出「保存 / 不保存 / 取消」；关窗且 Hot Exit 开启时静默暂存。
+
+## 7. 文本 Diff
+
+- `engine::diff` 用 `similar::TextDiff::from_lines` 生成 Myers 行级 diff，并把成对替换行按拉丁词/CJK 单字切分后做二次行内 diff；结果同时产出 `side_by_side`、`unified` 与 `hunks` 三套视图。
+- 单侧上限 `10 MiB`，超限直接返回 `DiffError::TooLarge`，不分配大数组。`revert_hunk` 只替换目标块，返回 LF 文本并通过编辑器的 undoable 替换写回源标签。
+- `DiffView` 支持并排/行内切换、`F7` / `Shift+F7` 跳转、单块还原、放弃全部修改，以及独立的双文件、剪贴板和双栏自由粘贴 Diff 标签。

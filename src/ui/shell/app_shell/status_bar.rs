@@ -26,6 +26,13 @@ pub(super) struct ActiveTabMeta {
     pub image_preview_visible: bool,
     pub image_dimensions: Option<(u32, u32)>,
     pub bookmark_count: usize,
+    pub line_ending: LineEnding,
+    pub stats: TextStats,
+    pub is_editable: bool,
+    pub read_only_huge: bool,
+    pub dirty: bool,
+    pub changed_since_open: bool,
+    pub is_untitled: bool,
 }
 
 impl GmtextApp {
@@ -37,7 +44,7 @@ impl GmtextApp {
             ActiveTabMeta {
                 mode: sess.view_mode(),
                 line: sess.active_line(cx),
-                total_lines: sess.displayed_total_lines(),
+                total_lines: sess.displayed_total_lines(cx),
                 file_size: doc.file_size(),
                 enc: doc.encoding(),
                 indexed_ok: doc.is_indexing_complete(),
@@ -57,6 +64,13 @@ impl GmtextApp {
                 image_preview_visible: sess.image_preview_visible(),
                 image_dimensions: sess.image_dimensions(cx),
                 bookmark_count,
+                line_ending: sess.line_ending(),
+                stats: sess.stats(),
+                is_editable: sess.is_editable(),
+                read_only_huge: sess.is_read_only_huge(),
+                dirty: sess.is_dirty(),
+                changed_since_open: sess.changed_since_open(cx),
+                is_untitled: sess.is_untitled(),
             }
         })
     }
@@ -141,6 +155,19 @@ impl GmtextApp {
                     })),
             );
 
+            if meta.is_editable {
+                status_bar = status_bar.left(
+                    div()
+                        .px_1p5()
+                        .text_size(px(11.5))
+                        .text_color(colors.muted_foreground)
+                        .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+                        .child(format!(
+                            "{} {} · {} {}",
+                            meta.stats.words, s.status_words, meta.stats.chars, s.status_chars
+                        )),
+                );
+            }
             if !meta.indexed_ok {
                 status_bar = status_bar.left(format!(
                     "{}: {:.0}%",
@@ -186,6 +213,37 @@ impl GmtextApp {
                     MarkdownViewMode::Split => s.mode_split,
                 }
             };
+            if meta.is_editable {
+                status_bar = status_bar.right(
+                    Button::new("sb-line-ending")
+                        .xsmall()
+                        .ghost()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
+                        .cursor_pointer()
+                        .label(meta.line_ending.display_name())
+                        .tooltip(s.editor_line_ending_tip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(tab) = this.active_session().cloned() {
+                                tab.update(cx, |sess, cx| sess.toggle_line_ending(cx));
+                            }
+                        })),
+                );
+            }
+            if meta.is_editable || meta.read_only_huge {
+                status_bar = status_bar.right(
+                    div()
+                        .px_1p5()
+                        .text_size(px(11.5))
+                        .text_color(colors.muted_foreground)
+                        .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+                        .child(if meta.is_editable {
+                            s.editor_status_editable
+                        } else {
+                            s.editor_status_readonly
+                        }),
+                );
+            }
             status_bar = status_bar
                 .right(
                     Button::new("sb-bookmarks")
@@ -324,6 +382,100 @@ impl GmtextApp {
                         .child(mode_label),
                 );
             }
+        } else if let Some(diff_entity) = self.active_diff().cloned() {
+            let summary = diff_entity.read(cx).summary();
+            let diff_c = crate::ui::styles::diff_colors(&style, &colors);
+            if summary.loading {
+                status_bar = status_bar.left(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .child(s.editor_diff_loading),
+                );
+            } else {
+                status_bar = status_bar
+                    .left(
+                        div()
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+                            .child(
+                                div()
+                                    .text_color(diff_c.insert_fg)
+                                    .child(format!("+{}", summary.added)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(diff_c.delete_fg)
+                                    .child(format!("-{}", summary.deleted)),
+                            ),
+                    )
+                    .left(
+                        div()
+                            .px_1p5()
+                            .text_color(colors.muted_foreground)
+                            .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+                            .child(if summary.hunk_count > 0 {
+                                format!(
+                                    "{} {} / {}",
+                                    s.editor_diff_hunk,
+                                    summary.current_hunk + 1,
+                                    summary.hunk_count
+                                )
+                            } else if summary.editing_inputs {
+                                s.editor_diff_edit_inputs.to_owned()
+                            } else {
+                                s.editor_diff_no_changes.to_owned()
+                            }),
+                    );
+            }
+            status_bar = status_bar
+                .right(
+                    Button::new("sb-diff-wrap")
+                        .xsmall()
+                        .ghost()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
+                        .cursor_pointer()
+                        .label(if summary.word_wrap {
+                            s.status_wrap_on
+                        } else {
+                            s.status_wrap_off
+                        })
+                        .tooltip(s.editor_diff_word_wrap)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            diff_entity.update(cx, |view, cx| view.toggle_word_wrap(cx));
+                        })),
+                )
+                .right(
+                    Button::new("sb-font-size")
+                        .xsmall()
+                        .ghost()
+                        .rounded(px(style.control_radius))
+                        .when(style.mono_eyebrow, |b| b.font_family(mono_font.clone()))
+                        .cursor_pointer()
+                        .label(format!("{}px", self.config.font_size.round() as i32))
+                        .tooltip(s.open_settings)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                        })),
+                )
+                .right(
+                    div()
+                        .px_1p5()
+                        .text_color(colors.muted_foreground)
+                        .when(style.mono_eyebrow, |d| d.font_family(mono_font.clone()))
+                        .child(match summary.layout {
+                            crate::ui::document::diff_view::DiffLayoutMode::SideBySide => {
+                                s.editor_diff_side_by_side
+                            }
+                            crate::ui::document::diff_view::DiffLayoutMode::Unified => {
+                                s.editor_diff_unified
+                            }
+                        }),
+                );
         } else {
             status_bar = status_bar.left(
                 div()

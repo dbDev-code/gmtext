@@ -5,12 +5,13 @@ use gpui::{
     px,
 };
 use gpui_component::ActiveTheme as _;
+use gpui_component::Icon;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use super::*;
-use crate::ui::document::split_view::render_split_view;
+use crate::ui::document::split_view::render_split_view_with;
 use crate::ui::styles::{active_style_spec, card_shadows};
 
 impl Render for TabSession {
@@ -109,16 +110,25 @@ impl Render for TabSession {
             _ => None,
         };
         let json_error = self.json_format_error().map(ToOwned::to_owned);
+        let conflict = self.disk_conflict;
+        let read_only_huge = self.is_read_only_huge();
 
+        let source_view: gpui::AnyElement = if self.json_pretty_visible {
+            self.text_viewport.clone().into_any_element()
+        } else if let Some(editor) = &self.editor {
+            editor.clone().into_any_element()
+        } else {
+            self.text_viewport.clone().into_any_element()
+        };
         let body: gpui::AnyElement = if self.is_table() && self.table_visible {
             self.table_view.clone().into_any_element()
         } else {
             match self.view_mode {
-                MarkdownViewMode::Source => self.text_viewport.clone().into_any_element(),
+                MarkdownViewMode::Source => source_view,
                 MarkdownViewMode::Preview => self.markdown_view.clone().into_any_element(),
-                MarkdownViewMode::Split => render_split_view(
+                MarkdownViewMode::Split => render_split_view_with(
                     ("split-pane", cx.entity_id().as_u64()),
-                    &self.text_viewport,
+                    source_view,
                     &self.markdown_view,
                     window,
                     cx,
@@ -131,12 +141,139 @@ impl Render for TabSession {
             .relative()
             .flex()
             .flex_col()
+            .when_some(conflict, |d, status| {
+                let (status_text, show_diff_btn) = match status {
+                    DiskConflictStatus::ModifiedOnDisk => (s.editor_conflict_body, true),
+                    DiskConflictStatus::DeletedOnDisk => (s.editor_conflict_deleted_body, false),
+                    DiskConflictStatus::Unchanged => ("", false),
+                };
+                d.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_2()
+                        .bg(colors.warning.opacity(0.16))
+                        .border_b_1()
+                        .border_color(colors.warning.opacity(0.45))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(colors.warning)
+                                        .child(Icon::new(LucideIcon::TriangleAlert).small()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors.foreground)
+                                                .child(s.editor_conflict_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(colors.muted_foreground)
+                                                .child(status_text),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_2()
+                                .when(show_diff_btn, |row| {
+                                    row.child(
+                                        Button::new("conflict-diff")
+                                            .small()
+                                            .outline()
+                                            .rounded(px(style.control_radius))
+                                            .when(style.secondary_outline_ink, |b| {
+                                                b.border_color(colors.foreground.opacity(0.75))
+                                            })
+                                            .cursor_pointer()
+                                            .label(s.editor_conflict_view_diff)
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(TabSessionEvent::CompareWithSavedRequested);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("conflict-overwrite")
+                                        .small()
+                                        .outline()
+                                        .rounded(px(style.control_radius))
+                                        .border_color(colors.danger.opacity(0.75))
+                                        .text_color(colors.danger)
+                                        .cursor_pointer()
+                                        .label(s.editor_conflict_overwrite)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_overwriting_disk(cx);
+                                        })),
+                                )
+                                .when(show_diff_btn, |row| {
+                                    row.child(
+                                        Button::new("conflict-reload")
+                                            .small()
+                                            .ghost()
+                                            .rounded(px(style.control_radius))
+                                            .cursor_pointer()
+                                            .label(s.editor_conflict_reload)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.discard_and_reload(window, cx);
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+            })
+            .when(read_only_huge, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_2()
+                        .bg(colors.info.opacity(0.12))
+                        .border_b_1()
+                        .border_color(colors.info.opacity(0.35))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(colors.info)
+                                .child(Icon::new(LucideIcon::Info).small()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(colors.foreground)
+                                .child(s.editor_readonly_banner),
+                        ),
+                )
+            })
             .when(show_huge_banner, |d| {
                 d.child(
                     div()
                         .w_full()
                         .px_4()
-                        .py_1p5()
+                        .py_2()
                         .bg(colors.warning.opacity(0.14))
                         .border_b_1()
                         .border_color(colors.warning.opacity(0.4))
@@ -152,7 +289,7 @@ impl Render for TabSession {
                         )
                         .child(
                             Button::new("force-md-preview")
-                                .xsmall()
+                                .small()
                                 .when(style.cta_outlined, |b| {
                                     b.outline()
                                         .bg(gpui::transparent_black())
@@ -247,6 +384,13 @@ impl Render for TabSession {
                                 .right_5()
                                 .child(self.search_bar.clone()),
                         )
+                    })
+                    .when(self.editor_search_visible(cx), |d| {
+                        if let Some(search) = &self.editor_search {
+                            d.child(div().absolute().top_3().right_5().child(search.clone()))
+                        } else {
+                            d
+                        }
                     }),
             )
             .into_any_element()

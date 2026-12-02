@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · Español
 
-**Visor de escritorio de solo lectura construido en Rust y GPUI para texto enorme, registros, datos estructurados, Markdown e imágenes: pinta la primera pantalla al momento y nunca modifica el archivo origen.**
+**Lector y editor de escritorio de alto rendimiento construido en Rust y GPUI para texto enorme, registros, datos estructurados, Markdown e imágenes: pinta la primera pantalla al momento y por defecto no modifica el archivo origen.**
 
 Gmtext aísla la E/S de archivos, la indexación, la búsqueda, la inicialización de resaltado de sintaxis, el análisis de Markdown/CSV/JSON y la decodificación de imágenes en hilos en segundo plano, dejando el hilo de interfaz dedicado al diseño virtualizado y la interacción. La interfaz está en chino simplificado, English y japonés, con detección automática del idioma del sistema al primer inicio.
 
@@ -18,6 +18,9 @@ Gmtext aísla la E/S de archivos, la indexación, la búsqueda, la inicializaci�
 - **Datos estructurados.** Los archivos `.json` de hasta 5 MiB ofrecen alternancia de solo lectura `Raw` / `Pretty` en la barra superior con ajuste de línea fragmentado para líneas largas. Los archivos CSV y TSV de hasta 1 MiB se previsualizan en tabla virtualizada (truncada tras 1,000 filas o 128 columnas) con selección de celdas, rangos o filas, resaltado y salto de búsqueda `Ctrl+F` en tabla, copia TSV con `Ctrl+C` y `Ctrl+A`.
 - **Markdown e imágenes independientes.** El Markdown de hasta 10 MiB admite modos fuente, vista previa y vista dividida con sincronización bidireccional, YAML frontmatter, Mermaid, LaTeX y bloques de alerta estilo GitHub. Las imágenes independientes (raster y SVG) admiten zoom, desplazamiento y alternancia fuente/imagen para `.svg`. Las imágenes remotas `http`/`https` están desactivadas por defecto y se activan en Ajustes -> Markdown.
 - **Espacio de trabajo e integración.** Incluye pestañas curvas al estilo Chrome reordenables al arrastrar, botón Inicio en la barra superior, árbol de archivos, esquema virtualizado, paleta de comandos, modal de Ajustes de 6 secciones con búsqueda en vivo, marcadores y notas en línea por archivo (`bookmarks.json`), selección por arrastre en los números de línea, restauración de sesión y cambio rápido desde el menú superior y la paleta entre temas oscuro/claro/sistema y los 4 estilos independientes Notion / Vercel / Airbnb / SpaceX. En Windows añade bandeja del sistema, asociación de archivos en `HKCU` e instancia única por tubería con nombre.
+- **Edición y borradores.** Los archivos de texto y `.md` de hasta 10 MiB se abren en un editor Rope nativo con IME chino/japonés, deshacer/rehacer, indentación por bloques, pares automáticos, buscar y reemplazar (`Ctrl+H`), vista previa Markdown dividida en vivo y guardado fiel a la codificación y a CRLF. Los archivos mayores siguen en el motor `mmap` de solo lectura.
+- **Hot exit y protección de conflictos.** Al cerrar la ventana se conservan en silencio los borradores sin guardar (incluidas las pestañas sin título) y se restauran al siguiente inicio. Al cerrar una pestaña modificada se pregunta Guardar / No guardar / Cancelar. Si el archivo cambia en disco aparece una barra de conflicto no bloqueante con ver Diff, sobrescribir o descartar y recargar.
+- **Diff de texto.** Comparar con lo guardado admite vista en paralelo o unificada, resaltado por palabra, navegación con `F7` / `Shift+F7`, restauración de un bloque y descartar todo. Las pestañas Diff independientes comparan dos archivos locales, el portapapeles o dos paneles pegados libremente.
 
 ## Arquitectura
 
@@ -68,6 +71,10 @@ En macOS, el `Ctrl` de esta lista es `Cmd`. La lista completa está en [Atajos d
 | Atajo | Acción |
 | --- | --- |
 | `Ctrl+O` | Abrir archivo |
+| `Ctrl+N` | Nuevo borrador sin título |
+| `Ctrl+S` / `Ctrl+Shift+S` | Guardar / Guardar como |
+| `Ctrl+H` / `Alt+D` | Buscar y reemplazar / Comparar con lo guardado |
+| `F7` / `Shift+F7` | Siguiente / anterior cambio de Diff |
 | `Ctrl+F` | Buscar |
 | `Ctrl+P` / `Ctrl+Shift+P` | Apertura rápida / paleta de comandos |
 | `Alt+Z` | Alternar ajuste de línea |

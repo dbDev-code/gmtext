@@ -12,6 +12,7 @@ use anyhow::Context;
 use memmap2::Mmap;
 use parking_lot::RwLock;
 
+use crate::engine::buffer::{LineEnding, detect_line_ending, normalize_to_lf};
 use crate::engine::encoding::{
     TextEncoding, decode_line, detect_encoding, floor_char_boundary, is_likely_binary,
 };
@@ -59,8 +60,10 @@ pub struct Document {
     file_size: u64,
     is_markdown: bool,
     is_binary: bool,
+    is_untitled: bool,
     store: BackingStore,
     encoding: RwLock<TextEncoding>,
+    line_ending: RwLock<LineEnding>,
     index: Arc<RwLock<SparseLineIndex>>,
     cancel_flag: RwLock<Arc<AtomicBool>>,
 }
@@ -71,6 +74,7 @@ impl std::fmt::Debug for Document {
             .field("path", &self.path)
             .field("file_size", &self.file_size)
             .field("encoding", &self.encoding())
+            .field("line_ending", &self.line_ending())
             .field("total_lines", &self.total_lines())
             .finish()
     }
@@ -125,12 +129,38 @@ impl Document {
         doc
     }
 
+    /// Creates an in-memory, path-less document for a new untitled tab.
+    pub fn new_untitled(title: impl Into<String>, initial_text: &str) -> Arc<Self> {
+        let text = normalize_to_lf(initial_text);
+        let bytes: Arc<[u8]> = Arc::from(text.into_bytes());
+        let file_size = bytes.len() as u64;
+        let mut index = SparseLineIndex::new(file_size, 0, TextEncoding::Utf8);
+        index.advance_to(&bytes, INITIAL_SYNC_BYTES.min(bytes.len()));
+
+        let doc = Arc::new(Self {
+            path: PathBuf::new(),
+            file_name: title.into(),
+            file_size,
+            is_markdown: false,
+            is_binary: false,
+            is_untitled: true,
+            store: BackingStore::InMemory(bytes),
+            encoding: RwLock::new(TextEncoding::Utf8),
+            line_ending: RwLock::new(LineEnding::Lf),
+            index: Arc::new(RwLock::new(index)),
+            cancel_flag: RwLock::new(Arc::new(AtomicBool::new(false))),
+        });
+        doc.start_background_indexing();
+        doc
+    }
+
     fn build_with_store(path: PathBuf, store: BackingStore, encoding: TextEncoding) -> Arc<Self> {
         let bytes = store.as_bytes();
         let file_size = bytes.len() as u64;
         let bom_len = encoding.bom_len(bytes);
         let mut index = SparseLineIndex::new(file_size, bom_len, encoding);
         index.advance_to(bytes, INITIAL_SYNC_BYTES.min(bytes.len()));
+        let line_ending = detect_line_ending(&bytes[..bytes.len().min(64 * 1024)], encoding);
 
         let file_name = path
             .file_name()
@@ -146,8 +176,10 @@ impl Document {
             file_size,
             is_markdown,
             is_binary,
+            is_untitled: false,
             store,
             encoding: RwLock::new(encoding),
+            line_ending: RwLock::new(line_ending),
             index: Arc::new(RwLock::new(index)),
             cancel_flag: RwLock::new(Arc::new(AtomicBool::new(false))),
         })
@@ -234,6 +266,18 @@ impl Document {
 
     pub fn is_binary(&self) -> bool {
         self.is_binary
+    }
+
+    pub fn is_untitled(&self) -> bool {
+        self.is_untitled
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        *self.line_ending.read()
+    }
+
+    pub fn set_line_ending(&self, line_ending: LineEnding) {
+        *self.line_ending.write() = line_ending;
     }
 
     pub fn is_mapped(&self) -> bool {
@@ -603,6 +647,23 @@ mod tests {
         assert!(!mapped_file_shrank(true, 8_000_000, 8_000_000));
         assert!(!mapped_file_shrank(true, 8_000_000, 9_000_000));
         assert!(!mapped_file_shrank(false, 8_000_000, 100));
+    }
+
+    #[test]
+    fn untitled_documents_are_in_memory_and_normalize_line_endings() {
+        let doc = Document::new_untitled("Untitled 1", "first\r\nsecond\r\n");
+        doc.wait_for_indexing();
+        assert!(doc.is_untitled());
+        assert_eq!(doc.file_name(), "Untitled 1");
+        assert_eq!(doc.file_size(), 13);
+        assert_eq!(doc.total_lines(), 2);
+        assert_eq!(doc.encoding(), TextEncoding::Utf8);
+        assert_eq!(doc.line_ending(), LineEnding::Lf);
+        assert_eq!(
+            doc.full_text_if_within(64).as_deref(),
+            Some("first\nsecond\n")
+        );
+        assert!(doc.path().as_os_str().is_empty());
     }
 
     #[test]

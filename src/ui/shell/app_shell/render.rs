@@ -15,8 +15,12 @@ impl Render for GmtextApp {
         let colors = cx.theme().colors;
         let active_meta = self.active_tab_meta(cx);
 
-        let desired_title = match self.active_session() {
-            Some(tab) => format!("{} - {}", tab.read(cx).document().file_name(), s.app_name),
+        let desired_title = match self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .map(|entry| entry.title(cx))
+        {
+            Some(title) => format!("{title} - {}", s.app_name),
             None => s.app_name.to_string(),
         };
         if self.last_window_title != desired_title {
@@ -27,8 +31,8 @@ impl Render for GmtextApp {
         let header_bar = self.render_header_bar(active_meta.as_ref(), window, cx);
         let status_bar = self.render_status_bar(active_meta.as_ref(), cx);
 
-        let main_content = if let Some(tab) = self.active_session() {
-            tab.clone().into_any_element()
+        let main_content = if let Some(content) = self.active_content() {
+            content
         } else {
             render_welcome(
                 WelcomeProps {
@@ -39,6 +43,10 @@ impl Render for GmtextApp {
                     on_open_file: Box::new(|this, window, cx| this.open_file_dialog(window, cx)),
                     on_open_folder: Box::new(|this, window, cx| {
                         this.open_folder_dialog(window, cx)
+                    }),
+                    on_new_tab: Box::new(|this, window, cx| this.new_untitled_tab(window, cx)),
+                    on_new_diff: Box::new(|this, window, cx| {
+                        this.open_scratch_diff_tab(window, cx)
                     }),
                     on_open_recent: Rc::new(|this, path, window, cx| {
                         this.open_file_path(&path, window, cx)
@@ -96,10 +104,14 @@ impl Render for GmtextApp {
         let viewport_size = window.viewport_size();
         let tab_ctx_menu = self.tab_context_menu.and_then(|(ix, pos)| {
             self.tabs.get(ix).map(|t| {
+                let path = t
+                    .session()
+                    .map(|session| session.read(cx).document().path().to_path_buf())
+                    .unwrap_or_default();
                 (
                     ix,
-                    clamp_popup_origin(pos, 196.0, 190.0, viewport_size),
-                    t.session.read(cx).document().path().to_path_buf(),
+                    clamp_popup_origin(pos, 230.0, 290.0, viewport_size),
+                    path,
                 )
             })
         });
@@ -158,6 +170,12 @@ impl Render for GmtextApp {
             .on_action(cx.listener(Self::act_toggle_bookmark))
             .on_action(cx.listener(Self::act_next_bookmark))
             .on_action(cx.listener(Self::act_prev_bookmark))
+            .on_action(cx.listener(Self::act_new_tab))
+            .on_action(cx.listener(Self::act_save))
+            .on_action(cx.listener(Self::act_save_as))
+            .on_action(cx.listener(Self::act_toggle_replace))
+            .on_action(cx.listener(Self::act_compare_with_saved))
+            .on_action(cx.listener(Self::act_new_diff_tab))
             .child(header_bar)
             .child(
                 div()
@@ -174,7 +192,10 @@ impl Render for GmtextApp {
                     })
                     .when(show_goto, |d| d.child(self.goto_modal.clone()))
                     .when(show_settings, |d| d.child(self.settings_modal.clone()))
-                    .when(show_palette, |d| d.child(self.command_palette.clone())),
+                    .when(show_palette, |d| d.child(self.command_palette.clone()))
+                    .when_some(self.pending_close.clone(), |d, pending| {
+                        d.child(self.render_close_confirm(pending, cx))
+                    }),
             )
             .child(status_bar)
             .when_some(self.toast_message.clone(), |d, (toast, is_err, _)| {

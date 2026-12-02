@@ -740,6 +740,57 @@ fn apply_palette(c: &mut ThemeColor, p: &Palette, is_dark: bool) {
     c.cyan_light = rgba(p.info, 0.16);
 }
 
+/// Semantic colors for side-by-side and unified diff rendering across all four
+/// UI styles. Ensures red-delete / green-insert parity even under Vercel
+/// (whose `colors.success` is blue) and strong readability in dark and light.
+#[derive(Debug, Clone, Copy)]
+pub struct DiffColors {
+    pub delete_row_bg: Hsla,
+    pub insert_row_bg: Hsla,
+    pub delete_inline_bg: Hsla,
+    pub insert_inline_bg: Hsla,
+    pub delete_fg: Hsla,
+    pub insert_fg: Hsla,
+    pub padding_bg: Hsla,
+    pub zebra_bg: Hsla,
+    pub active_hunk_border: Hsla,
+}
+
+fn diff_semantic_fg_hex(is_dark: bool) -> (u32, u32) {
+    if is_dark {
+        (0xf87171, 0x4ade80)
+    } else {
+        (0xb91c1c, 0x15783a)
+    }
+}
+
+/// Computes unified semantic diff colors adapted to `spec` and `colors`.
+pub fn diff_colors(spec: &UiStyleSpec, colors: &ThemeColor) -> DiffColors {
+    let (delete_fg_hex, insert_fg_hex) = diff_semantic_fg_hex(spec.is_dark);
+    let (del_tint, ins_tint, row_alpha, inline_alpha) = if spec.is_dark {
+        (0xef4444u32, 0x22c55eu32, 0.13, 0.32)
+    } else {
+        (0xdc2626u32, 0x16a34au32, 0.09, 0.22)
+    };
+    let active_hunk_border = if spec.style == UiStyle::Airbnb || spec.style == UiStyle::Notion {
+        colors.foreground.opacity(0.45)
+    } else {
+        colors.primary.opacity(0.60)
+    };
+
+    DiffColors {
+        delete_row_bg: rgba(del_tint, row_alpha),
+        insert_row_bg: rgba(ins_tint, row_alpha),
+        delete_inline_bg: rgba(del_tint, inline_alpha),
+        insert_inline_bg: rgba(ins_tint, inline_alpha),
+        delete_fg: hex(delete_fg_hex),
+        insert_fg: hex(insert_fg_hex),
+        padding_bg: colors.muted.opacity(if spec.is_dark { 0.28 } else { 0.36 }),
+        zebra_bg: colors.muted.opacity(if spec.is_dark { 0.06 } else { 0.08 }),
+        active_hunk_border,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,6 +910,47 @@ mod tests {
                 light.preview.canvas, dark.preview.canvas,
                 "each style needs a separate dark canvas"
             );
+        }
+    }
+
+    #[test]
+    fn diff_colors_use_green_inserts_and_pass_contrast_across_all_styles() {
+        let mut theme_colors = ThemeColor::default();
+        for style in UiStyle::all() {
+            for is_dark in [false, true] {
+                let p = match style {
+                    UiStyle::Notion => notion::palette(is_dark),
+                    UiStyle::Vercel => vercel::palette(is_dark),
+                    UiStyle::Airbnb => airbnb::palette(is_dark),
+                    UiStyle::SpaceX => spacex::palette(is_dark),
+                };
+                apply_palette(&mut theme_colors, &p, is_dark);
+                let spec = style_spec(*style, is_dark);
+                let dc = diff_colors(&spec, &theme_colors);
+
+                let (del_hex, ins_hex) = diff_semantic_fg_hex(is_dark);
+                assert!(
+                    contrast_ratio(p.canvas, del_hex) >= 4.5,
+                    "{style:?} dark={is_dark} diff delete_fg contrast too low"
+                );
+                assert!(
+                    contrast_ratio(p.canvas, ins_hex) >= 4.5,
+                    "{style:?} dark={is_dark} diff insert_fg contrast too low"
+                );
+
+                // Insert foreground and tint must be genuinely green (hue ~120–160 deg = 0.33..0.46),
+                // never falling back to Vercel's blue accent (~0.58–0.65).
+                assert!(
+                    (0.30..=0.46).contains(&dc.insert_fg.h),
+                    "{style:?} dark={is_dark} insert_fg hue {} is not green",
+                    dc.insert_fg.h
+                );
+                assert!(
+                    (0.30..=0.46).contains(&dc.insert_row_bg.h),
+                    "{style:?} dark={is_dark} insert_row_bg hue {} is not green",
+                    dc.insert_row_bg.h
+                );
+            }
         }
     }
 }
