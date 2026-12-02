@@ -15,24 +15,26 @@ Gmtext はファイル I/O、索引生成、検索、構文強調の初期化、
 ## 主な機能
 
 - **巨大テキストとログ。** 4 MiB 以下はメモリへ読み込み、それ以上は読み取り専用 `mmap` でマップします。先頭 4 MiB を同期索引化して最初の画面を先に描き、残りはキャンセル可能な 8 MiB 単位でバックグラウンド索引化します。自動折り返しはデフォルトでオン、16 KiB を超える長大行は UTF-8 文字境界で仮想行へ分割され、文字コード自動判定とキャンセル可能なバックグラウンド検索（通常・正規表現）に対応します。
-- **構造化データ表示。** 5 MiB までの `.json` はヘッダーから読み取り専用の「原文 / 整形」を切り替えられ、長大 1 行でも分割折り返しで表示できます。1 MiB までの CSV・TSV は仮想化テーブルでプレビューでき（1,000 行・128 列超は切り詰め表示）、セル・範囲・行選択と `Ctrl+C`（TSV コピー）・`Ctrl+A` に対応します。
+- **構造化データ表示。** 5 MiB までの `.json` はヘッダーから読み取り専用の「原文 / 整形」を切り替えられ、長大 1 行でも分割折り返しで表示できます。1 MiB までの CSV・TSV は仮想化テーブルでプレビューでき（1,000 行・128 列超は切り詰め表示）、セル・範囲・行選択、表内の `Ctrl+F` 検索強調・ジャンプ、`Ctrl+C`（TSV コピー）・`Ctrl+A` に対応します。
 - **Markdown と単体画像プレビュー。** 10 MiB までの Markdown でソース・プレビュー・分割表示と双方向スクロール同期、YAML frontmatter、Mermaid、LaTeX、GitHub スタイルの警告ブロックを利用できます。単体画像（ラスター各形式と SVG）はズーム・パンと `.svg` のソース切り替えに対応し、リモート `http`/`https` 画像はデフォルトでオフ（「設定 → Markdown」で有効化）です。
-- **ワークスペースと OS 連携。** マルチタブ、ファイルツリー、仮想化アウトライン、コマンドパレット、ファイル単位の行ブックマーク・メモ（`bookmarks.json`）、行番号ドラッグ選択、セッション復元、ダーク・ライト・システム連動テーマと Notion / Vercel / Airbnb / SpaceX の 4 つの UI スタイルを搭載しています。Windows ではトレイ、`HKCU` ファイル関連付け、名前付きパイプによる単一インスタンス連携も提供します。
+- **ワークスペースと OS 連携。** Chrome 風のドラッグ並べ替え可能な曲線タブ、ヘッダーのホーム切り替え、ファイルツリー、仮想化アウトライン、コマンドパレット、リアルタイム検索付き 6 セクション設定モーダル、ファイル単位の行ブックマーク・メモ（`bookmarks.json`）、行番号ドラッグ選択、セッション復元を搭載し、ヘッダーメニューとコマンドパレットからダーク・ライト・システム連動テーマおよび Notion / Vercel / Airbnb / SpaceX の 4 つの独立した UI スタイルを切り替えられます。Windows ではトレイ、`HKCU` ファイル関連付け、名前付きパイプによる単一インスタンス連携も提供します。
 
 ## アーキテクチャ
 
-コアエンジン（`src/engine/`、`src/markdown/`）は GPUI に一切依存せずヘッドレスで単体テスト可能です。UI 層（`src/ui/shell/`、`src/ui/document/`）は非同期ワーカーから渡されるスナップショットのみを描画します。詳細は [アーキテクチャ](docs/architecture.md) を参照してください。
+コアエンジン（`src/engine/`、`src/markdown/`）は GPUI に一切依存せずヘッドレスで単体テスト可能です。UI 層（`src/ui/`）は非同期ワーカーから渡されるスナップショットのみを描画します。詳細は [アーキテクチャ](docs/architecture.md) を参照してください。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ GPUI UI Thread (src/ui/)                                             │
-│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
-│   document/ : text_viewport, markdown_view, table_view, image_view   │
+│   shell/          : GmtextApp, header, tabs, sidebar, palette, tray  │
+│   document/       : text_viewport, markdown_view, table_view, image  │
+│   settings_modal/ : 6-section settings dialog with live search       │
+│   styles/         : Notion, Vercel, Airbnb, SpaceX (light & dark)    │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ async jobs / cancellable workers
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
-│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/engine/   : mmap/in-mem, index, search, highlight, JSON/CSV    │
 │   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -67,6 +69,7 @@ macOS では、この表の `Ctrl` は `Cmd` です。一覧は [キーボード
 | --- | --- |
 | `Ctrl+O` | ファイルを開く |
 | `Ctrl+F` | 検索 |
+| `Ctrl+P` / `Ctrl+Shift+P` | クイックオープン / コマンドパレット |
 | `Alt+Z` | 自動折り返しを切り替える |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | ソース / プレビュー / 分割 |
 | `Ctrl+,` | 設定 |

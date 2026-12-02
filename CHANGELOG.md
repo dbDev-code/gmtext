@@ -2,24 +2,27 @@
 
 English | [中文](CHANGELOG.zh.md)
 
-## [0.1.3] - 2026-12-01
+## [0.1.3] - 2026-12-02
 
 ### New Features
 
 - Preview standalone images (PNG/JPG/WebP/SVG, etc.) with zoom, pan, and SVG source toggle.
 - Add a read-only `Raw` / `Pretty` toggle for JSON files up to 5 MiB, with chunked wrap for long single lines.
-- Preview CSV/TSV files up to 1 MiB as virtualized tables (truncated past 1,000 rows or 128 columns).
+- Preview CSV/TSV files up to 1 MiB as virtualized tables (truncated past 1,000 rows or 128 columns) with in-table `Ctrl+F` search highlighting and jumping.
 - Select cells, ranges, or rows in CSV/TSV tables and copy as TSV (`Ctrl+C`) or select all (`Ctrl+A`).
 - Add per-file line bookmarks (`Ctrl+F2` / `F2`) with a Bookmarks & Notes sidebar for inline notes.
 - Render Markdown YAML frontmatter as a properties panel (nested YAML falls back to a code block).
 - Drag the line-number gutter to select whole lines with edge auto-scroll.
 - Add "Open in Default App" in the header, virtualized Markdown outline, and a disk-change dot on tabs.
-- Add Welcome quick actions to reopen the last folder or session, plus first-launch OS language detection.
-- Add four independent UI styles (Notion, Vercel, Airbnb, SpaceX) with tuned light and dark palettes; legacy `color_scheme` configs migrate to Notion automatically.
+- Detect OS language automatically on first launch across Simplified Chinese, English, and Japanese.
+- Add Chrome-style curved tabs with live horizontal drag-to-reorder and a header Home button to return to the Welcome screen without closing open tabs.
+- Redesign the Settings modal with 6 sections, visual theme/style controls, and live bilingual keyword search.
+- Add four independent UI styles (Notion, Vercel, Airbnb, SpaceX) with tuned light and dark palettes, switchable from the header menu and command palette; legacy `color_scheme` configs migrate to Notion automatically.
 
 ### Improvements
 
-- Streamline the Welcome screen with a wider Recent Files list, compact shortcuts rail, and a single Settings button.
+- Streamline the Welcome screen to primary Open File and Open Folder actions with a wider Recent Files list and compact shortcuts rail, preserving sidebar recent-folder loading and startup session auto-restore.
+- Refine header utility and window controls to uniform `28x28` rounded squares with a hairline divider, aligned header menu popover, and pointer cursors on interactive controls.
 - Size the line-number gutter dynamically and show hover dots to toggle bookmarks.
 - List Dark, Light, and System themes in the header menu; add bookmark actions to context menu and command palette.
 - Turn remote `http`/`https` images off by default; enable caching in Settings → Markdown.
@@ -30,6 +33,8 @@ English | [中文](CHANGELOG.zh.md)
 
 - Fix stack-overflow crashes on deeply nested Markdown blockquotes, lists, and math.
 - Fix `Escape` not closing modals, lightboxes, or context menus when an input is focused.
+- Fix `Ctrl+F` modal awareness and input interception, search bar click/scroll occlusion, Enter-during-debounce, word-wrap match centering, Markdown search headroom, encoding-change search re-run, and cancelling search jobs on tab close.
+- Fix misleading hover fill on non-clickable Settings rows, reset Settings scroll offset when switching sections, and fix non-Windows `unused_mut` build warnings.
 - Fix scrolling lag on blank or long lines by caching highlights and prefetching wrapped lines.
 - Fix large Markdown images overflowing captions or overlapping adjacent blocks.
 - Block UNC shares, `\\?\` paths, and `file://host/` URLs in Markdown (prevents Windows NTLM leaks).

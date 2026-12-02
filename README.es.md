@@ -15,24 +15,26 @@ Gmtext aísla la E/S de archivos, la indexación, la búsqueda, la inicializaci�
 ## Capacidades
 
 - **Texto y registros enormes.** Los archivos de hasta 4 MiB se cargan en memoria y los mayores se mapean en solo lectura con `mmap`; los primeros 4 MiB se indexan síncronamente y el resto avanza en bloques cancelables de 8 MiB. El ajuste de línea está activado de forma predeterminada, las líneas de más de 16 KiB se dividen en límites UTF-8, la codificación se detecta automáticamente y la búsqueda normal o regex en segundo plano puede cancelarse.
-- **Datos estructurados.** Los archivos `.json` de hasta 5 MiB ofrecen alternancia de solo lectura `Raw` / `Pretty` en la barra superior con ajuste de línea fragmentado para líneas largas. Los archivos CSV y TSV de hasta 1 MiB se previsualizan en tabla virtualizada (truncada tras 1,000 filas o 128 columnas) con selección de celdas, rangos o filas, copia TSV con `Ctrl+C` y `Ctrl+A`.
+- **Datos estructurados.** Los archivos `.json` de hasta 5 MiB ofrecen alternancia de solo lectura `Raw` / `Pretty` en la barra superior con ajuste de línea fragmentado para líneas largas. Los archivos CSV y TSV de hasta 1 MiB se previsualizan en tabla virtualizada (truncada tras 1,000 filas o 128 columnas) con selección de celdas, rangos o filas, resaltado y salto de búsqueda `Ctrl+F` en tabla, copia TSV con `Ctrl+C` y `Ctrl+A`.
 - **Markdown e imágenes independientes.** El Markdown de hasta 10 MiB admite modos fuente, vista previa y vista dividida con sincronización bidireccional, YAML frontmatter, Mermaid, LaTeX y bloques de alerta estilo GitHub. Las imágenes independientes (raster y SVG) admiten zoom, desplazamiento y alternancia fuente/imagen para `.svg`. Las imágenes remotas `http`/`https` están desactivadas por defecto y se activan en Ajustes -> Markdown.
-- **Espacio de trabajo e integración.** Incluye pestañas múltiples, árbol de archivos, esquema virtualizado, paleta de comandos, marcadores y notas en línea por archivo (`bookmarks.json`), selección por arrastre en los números de línea, restauración de sesión, temas oscuro/claro/sistema y los estilos de interfaz Notion / Vercel / Airbnb / SpaceX. En Windows añade bandeja del sistema, asociación de archivos en `HKCU` e instancia única por tubería con nombre.
+- **Espacio de trabajo e integración.** Incluye pestañas curvas al estilo Chrome reordenables al arrastrar, botón Inicio en la barra superior, árbol de archivos, esquema virtualizado, paleta de comandos, modal de Ajustes de 6 secciones con búsqueda en vivo, marcadores y notas en línea por archivo (`bookmarks.json`), selección por arrastre en los números de línea, restauración de sesión y cambio rápido desde el menú superior y la paleta entre temas oscuro/claro/sistema y los 4 estilos independientes Notion / Vercel / Airbnb / SpaceX. En Windows añade bandeja del sistema, asociación de archivos en `HKCU` e instancia única por tubería con nombre.
 
 ## Arquitectura
 
-El motor central (`src/engine/`, `src/markdown/`) no depende de GPUI y se prueba de forma independiente; la capa de interfaz (`src/ui/shell/`, `src/ui/document/`) solo renderiza instantáneas asíncronas. Consulta [Arquitectura](docs/architecture.md) para ver todas las invariantes.
+El motor central (`src/engine/`, `src/markdown/`) no depende de GPUI y se prueba de forma independiente; la capa de interfaz (`src/ui/`) solo renderiza instantáneas asíncronas. Consulta [Arquitectura](docs/architecture.md) para ver todas las invariantes.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ GPUI UI Thread (src/ui/)                                             │
-│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
-│   document/ : text_viewport, markdown_view, table_view, image_view   │
+│   shell/          : GmtextApp, header, tabs, sidebar, palette, tray  │
+│   document/       : text_viewport, markdown_view, table_view, image  │
+│   settings_modal/ : 6-section settings dialog with live search       │
+│   styles/         : Notion, Vercel, Airbnb, SpaceX (light & dark)    │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ async jobs / cancellable workers
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
-│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/engine/   : mmap/in-mem, index, search, highlight, JSON/CSV    │
 │   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -67,6 +69,7 @@ En macOS, el `Ctrl` de esta lista es `Cmd`. La lista completa está en [Atajos d
 | --- | --- |
 | `Ctrl+O` | Abrir archivo |
 | `Ctrl+F` | Buscar |
+| `Ctrl+P` / `Ctrl+Shift+P` | Apertura rápida / paleta de comandos |
 | `Alt+Z` | Alternar ajuste de línea |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Fuente / vista previa / dividida |
 | `Ctrl+,` | Ajustes |

@@ -16,7 +16,7 @@ Thank you for your interest in contributing to **Gmtext**!
 cargo fmt --all -- --check
 
 # Lint (CI treats warnings as errors)
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings
 
 # Unit + integration tests
 cargo test --locked
@@ -53,4 +53,4 @@ Gmtext uses [semantic versions](https://semver.org/spec/v2.0.0.html). This follo
 
 1. Keep `src/engine/` and `src/markdown/` decoupled from GPUI UI types so core logic remains fast and independently testable.
 2. Add unit or integration tests for new engine/parser features and update all three locales (`ZhCn`, `En`, `Ja`) in `src/i18n.rs` for any UI text changes.
-3. Ensure `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --locked` pass before opening a PR.
+3. Ensure `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked` pass before opening a PR.

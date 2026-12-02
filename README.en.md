@@ -15,24 +15,26 @@ Gmtext isolates file I/O, indexing, search, syntax highlighter initialization, M
 ## Capabilities
 
 - **Huge text and logs.** Files up to 4 MiB load into memory and larger files map read-only via `mmap`; the first 4 MiB indexes synchronously for immediate rendering while the rest builds in cancellable 8 MiB background chunks. Word wrap is on by default, lines over 16 KiB split on UTF-8 character boundaries into scrollable virtual lines, encoding is auto-detected, and background plain/regex search can be cancelled anytime.
-- **Structured data viewing.** JSON files up to 5 MiB support a read-only `Raw` / `Pretty` header toggle with chunked wrap layout for multi-KB single lines. CSV and TSV files up to 1 MiB preview in a virtualized table (truncated past 1,000 rows or 128 columns) with spreadsheet-style cell, range, and row selection plus `Ctrl+C` (TSV) and `Ctrl+A`.
+- **Structured data viewing.** JSON files up to 5 MiB support a read-only `Raw` / `Pretty` header toggle with chunked wrap layout for multi-KB single lines. CSV and TSV files up to 1 MiB preview in a virtualized table (truncated past 1,000 rows or 128 columns) with cell, range, and row selection, in-table `Ctrl+F` search highlighting and jumping, plus `Ctrl+C` (TSV) and `Ctrl+A`.
 - **Markdown and standalone images.** Markdown up to 10 MiB supports Source, Preview, and Split modes with bidirectional scroll sync, YAML frontmatter, Mermaid, LaTeX, and GitHub-style alerts. Standalone images (raster formats and SVG) open in a zoomable, pannable viewer with `Source` / `Image` switching for `.svg`. Remote `http`/`https` images are off by default and enabled in Settings -> Markdown.
-- **Workspace and platform integration.** Includes multiple tabs, a file tree, virtualized outline, command palette, per-file line bookmarks and notes (`bookmarks.json`), gutter drag-selection, session restore, Dark/Light/System themes, and Notion / Vercel / Airbnb / SpaceX UI styles. Windows adds a system tray, `HKCU` file associations, and single-instance named-pipe coordination.
+- **Workspace and platform integration.** Includes Chrome-style draggable curved tabs, header Home toggle, a file tree, virtualized outline, command palette, a 6-section Settings modal with live search, per-file line bookmarks and notes (`bookmarks.json`), gutter drag-selection, session restore, and quick switching from the header menu and command palette across Dark/Light/System themes and Notion / Vercel / Airbnb / SpaceX UI styles. Windows adds a system tray, `HKCU` file associations, and single-instance named-pipe coordination.
 
 ## Architecture
 
-The core engine (`src/engine/`, `src/markdown/`) has zero GPUI dependencies and unit-tests headless; the UI layer (`src/ui/shell/`, `src/ui/document/`) renders asynchronous snapshots on demand. See [Architecture](docs/architecture.md) for all invariants.
+The core engine (`src/engine/`, `src/markdown/`) has zero GPUI dependencies and unit-tests headless; the UI layer (`src/ui/`) renders asynchronous snapshots on demand. See [Architecture](docs/architecture.md) for all invariants.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ GPUI UI Thread (src/ui/)                                             │
-│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
-│   document/ : text_viewport, markdown_view, table_view, image_view   │
+│   shell/          : GmtextApp, header, tabs, sidebar, palette, tray  │
+│   document/       : text_viewport, markdown_view, table_view, image  │
+│   settings_modal/ : 6-section settings dialog with live search       │
+│   styles/         : Notion, Vercel, Airbnb, SpaceX (light & dark)    │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ async jobs / cancellable workers
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
-│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/engine/   : mmap/in-mem, index, search, highlight, JSON/CSV    │
 │   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -67,6 +69,7 @@ On macOS, `Ctrl` in this list is `Cmd`. The full list is in [Keyboard shortcuts]
 | --- | --- |
 | `Ctrl+O` | Open file |
 | `Ctrl+F` | Search |
+| `Ctrl+P` / `Ctrl+Shift+P` | Quick open / command palette |
 | `Alt+Z` | Toggle word wrap |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Source / preview / split |
 | `Ctrl+,` | Settings |

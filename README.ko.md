@@ -15,24 +15,26 @@ Gmtext는 파일 I/O, 인덱싱, 검색, 구문 강조 초기화, Markdown/CSV/J
 ## 주요 기능
 
 - **초대형 파일과 로그.** 4 MiB 이하는 메모리에 적재하고 그 이상은 읽기 전용 `mmap`으로 매핑합니다. 처음 4 MiB만 동기 인덱싱해 첫 화면을 먼저 그리고 나머지는 취소 가능한 8 MiB 백그라운드 청크로 처리합니다. 자동 줄 바꿈은 기본으로 켜져 있으며, 16 KiB를 넘는 긴 한 줄은 UTF-8 문자 경계에서 가상 줄로 분할되고, 인코딩 자동 감지와 취소 가능한 백그라운드 일반/정규식 검색을 지원합니다.
-- **구조화 데이터 탐색.** 최대 5 MiB `.json` 파일은 상단 바에서 읽기 전용 `Raw` / `Pretty` 전환을 제공하며 긴 한 줄도 청크 줄 바꿈으로 표시합니다. 최대 1 MiB CSV/TSV 파일은 가상화 테이블로 미리보며(1,000행 또는 128열 초과 시 잘림 안내), 셀/영역/행 선택과 `Ctrl+C`(TSV 복사), `Ctrl+A` 전체 선택을 지원합니다.
+- **구조화 데이터 탐색.** 최대 5 MiB `.json` 파일은 상단 바에서 읽기 전용 `Raw` / `Pretty` 전환을 제공하며 긴 한 줄도 청크 줄 바꿈으로 표시합니다. 최대 1 MiB CSV/TSV 파일은 가상화 테이블로 미리보며(1,000행 또는 128열 초과 시 잘림 안내), 셀/영역/행 선택, 표 내부 `Ctrl+F` 검색 강조 및 이동, `Ctrl+C`(TSV 복사), `Ctrl+A` 전체 선택을 지원합니다.
 - **Markdown과 독립 이미지 미리보기.** 최대 10 MiB Markdown은 소스, 미리보기, 분할 보기와 양방향 스크롤 동기화, YAML frontmatter, Mermaid, LaTeX, GitHub 스타일 알림 블록을 렌더링합니다. 독립 이미지(래스터 포맷 및 SVG)는 확대/축소, 팬 이동, `.svg` 소스 전환을 지원합니다. 원격 `http`/`https` 이미지는 기본으로 꺼져 있으며 설정 → Markdown에서 켤 수 있습니다.
-- **작업 공간과 플랫폼 통합.** 다중 탭, 파일 트리, 가상화 개요, 명령 팔레트, 파일별 줄 북마크 및 인라인 메모(`bookmarks.json`), 줄 번호 드래그 선택, 세션 복원, 어두운/밝은/시스템 테마와 Notion / Vercel / Airbnb / SpaceX 4가지 UI 스타일을 제공합니다. Windows에서는 트레이, `HKCU` 파일 연결, 명명된 파이프 기반 단일 인스턴스 연동을 지원합니다.
+- **작업 공간과 플랫폼 통합.** Chrome 스타일 드래그 정렬 곡선 탭, 상단 바 홈 전환, 파일 트리, 가상화 개요, 명령 팔레트, 실시간 검색을 갖춘 6섹션 설정 창, 파일별 줄 북마크 및 인라인 메모(`bookmarks.json`), 줄 번호 드래그 선택, 세션 복원을 제공하며 상단 메뉴와 명령 팔레트에서 어두운/밝은/시스템 테마와 Notion / Vercel / Airbnb / SpaceX 4가지 독립 UI 스타일을 빠르게 전환할 수 있습니다. Windows에서는 트레이, `HKCU` 파일 연결, 명명된 파이프 기반 단일 인스턴스 연동을 지원합니다.
 
 ## 아키텍처
 
-코어 엔진(`src/engine/`, `src/markdown/`)은 GPUI 의존성이 전혀 없어 창 없이도 독립 단위 테스트가 가능하며, UI 계층(`src/ui/shell/`, `src/ui/document/`)은 비동기 워커의 스냅샷만 소비합니다. 세부 불변식은 [아키텍처](docs/architecture.md)를 참고하세요.
+코어 엔진(`src/engine/`, `src/markdown/`)은 GPUI 의존성이 전혀 없어 창 없이도 독립 단위 테스트가 가능하며, UI 계층(`src/ui/`)은 비동기 워커의 스냅샷만 소비합니다. 세부 불변식은 [아키텍처](docs/architecture.md)를 참고하세요.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ GPUI UI Thread (src/ui/)                                             │
-│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
-│   document/ : text_viewport, markdown_view, table_view, image_view   │
+│   shell/          : GmtextApp, header, tabs, sidebar, palette, tray  │
+│   document/       : text_viewport, markdown_view, table_view, image  │
+│   settings_modal/ : 6-section settings dialog with live search       │
+│   styles/         : Notion, Vercel, Airbnb, SpaceX (light & dark)    │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ async jobs / cancellable workers
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
-│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/engine/   : mmap/in-mem, index, search, highlight, JSON/CSV    │
 │   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -67,6 +69,7 @@ macOS에서는 이 표의 `Ctrl`이 `Cmd`입니다. 전체 목록은 [키보드 
 | --- | --- |
 | `Ctrl+O` | 파일 열기 |
 | `Ctrl+F` | 검색 |
+| `Ctrl+P` / `Ctrl+Shift+P` | 빠른 열기 / 명령 팔레트 |
 | `Alt+Z` | 자동 줄 바꿈 전환 |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 소스 / 미리보기 / 분할 |
 | `Ctrl+,` | 설정 |

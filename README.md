@@ -15,24 +15,26 @@ Gmtext 将文件 I/O、索引、搜索、语法高亮初始化、Markdown / CSV 
 ## 核心能力
 
 - **超大文本与日志。** 4 MiB 以内读入内存，以上采用只读 `mmap` 零拷贝映射；首屏 4 MiB 同步索引，其余内容按 8 MiB 可取消后台分块构建。默认开启自动换行，超过 16 KiB 的超长单行按 UTF-8 字符边界拆分为可滚动虚拟行；支持编码自动检测与可取消后台普通/正则搜索。
-- **结构化数据浏览。** 5 MiB 以内的 `.json` 文件支持顶栏只读「原文 / 格式化」切换，并为长单行启用分段换行排版。1 MiB 以内的 CSV/TSV 支持虚拟化表格预览（超过 1,000 行或 128 列时提示截断），支持单元格/区域/整行框选，以及 `Ctrl+C`（TSV 复制）和 `Ctrl+A` 全选。
+- **结构化数据浏览。** 5 MiB 以内的 `.json` 文件支持顶栏只读「原文 / 格式化」切换，并为长单行启用分段换行排版。1 MiB 以内的 CSV/TSV 支持虚拟化表格预览（超过 1,000 行或 128 列时提示截断），支持单元格/区域/整行框选、表内 `Ctrl+F` 搜索高亮与跳转，以及 `Ctrl+C`（TSV 复制）和 `Ctrl+A` 全选。
 - **Markdown 与独立图片预览。** 10 MiB 以内的 Markdown 支持源码、预览、分栏三模式双向同步，支持 YAML frontmatter、Mermaid、LaTeX 与 GitHub 风格提示块；独立图片预览支持常见光栅格式与 SVG 缩放/平移及 `.svg` 源码切换。远程 `http`/`https` 图片默认关闭，可在「设置 → Markdown」开启。
-- **工作区与平台集成。** 支持多标签、文件树、虚拟化大纲、命令面板、行内便签书签（`bookmarks.json`）、行号槽拖拽选行、会话恢复，以及深色/浅色/跟随系统主题与 Notion / Vercel / Airbnb / SpaceX 四套界面风格。Windows 另有系统托盘、`HKCU` 文件关联和命名管道单实例协同。
+- **工作区与平台集成。** 支持 Chrome 风格可拖拽弧形多标签、顶栏返回首页切换、文件树、虚拟化大纲、命令面板、带实时搜索的六分区设置弹窗、行内便签书签（`bookmarks.json`）、行号槽拖拽选行与会话恢复，并可在顶栏菜单和命令面板快速切换深色/浅色/跟随系统主题及 Notion / Vercel / Airbnb / SpaceX 四套独立界面风格。Windows 另有系统托盘、`HKCU` 文件关联和命名管道单实例协同。
 
 ## 架构概览
 
-核心引擎（`src/engine/`、`src/markdown/`）零 GPUI 依赖，可脱离窗口独立单测；界面层（`src/ui/shell/`、`src/ui/document/`）只通过异步任务消费引擎快照。边界不变量详见 [架构设计](docs/architecture.md)。
+核心引擎（`src/engine/`、`src/markdown/`）零 GPUI 依赖，可脱离窗口独立单测；界面层（`src/ui/`）只通过异步任务消费引擎快照。边界不变量详见 [架构设计](docs/architecture.md)。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ GPUI UI Thread (src/ui/)                                             │
-│   shell/    : GmtextApp, header, tabs, sidebar, palette, tray        │
-│   document/ : text_viewport, markdown_view, table_view, image_view   │
+│   shell/          : GmtextApp, header, tabs, sidebar, palette, tray  │
+│   document/       : text_viewport, markdown_view, table_view, image  │
+│   settings_modal/ : 6-section settings dialog with live search       │
+│   styles/         : Notion, Vercel, Airbnb, SpaceX (light & dark)    │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ async jobs / cancellable workers
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ Pure-Rust Core (no GPUI dependency, unit-tested headless)            │
-│   src/engine/   : mmap/in-mem store, sparse index, search, highlight │
+│   src/engine/   : mmap/in-mem, index, search, highlight, JSON/CSV    │
 │   src/markdown/ : pulldown-cmark, Mermaid, LaTeX, image safety gate  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -67,6 +69,7 @@ macOS 上 `Ctrl` 对应 `Cmd`。完整列表见 [快捷键一览](docs/shortcuts
 | --- | --- |
 | `Ctrl+O` | 打开文件 |
 | `Ctrl+F` | 搜索 |
+| `Ctrl+P` / `Ctrl+Shift+P` | 快速打开 / 命令面板 |
 | `Alt+Z` | 切换自动换行 |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 源码 / 预览 / 分栏 |
 | `Ctrl+,` | 设置 |
