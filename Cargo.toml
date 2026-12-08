@@ -1,6 +1,6 @@
 [package]
 name = "gmtext"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Fast native desktop text editor and huge-file Markdown viewer built with Rust, GPUI, and gpui-component"
 license = "MIT"
