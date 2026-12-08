@@ -3,21 +3,23 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, DispatchPhase, HighlightStyle, InteractiveElement as _,
-    IntoElement, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, SharedString, Styled as _, StyledText, Window, div,
-    prelude::FluentBuilder as _, px, relative, uniform_list,
+    AnyElement, Context, CursorStyle, DispatchPhase, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, SharedString, Styled as _,
+    StyledText, Window, div, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Sizable as _, ThemeColor};
+use gpui_component::{Sizable as _, ThemeColor};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use super::*;
 use crate::actions::{ZoomIn, ZoomOut};
+use crate::engine::LineSpan;
 use crate::engine::diff::{DiffHighlight, DiffLineKind, SideBySideRow, UnifiedRow};
+use crate::git::GitChangeKind;
 use crate::ui::common::virtual_scrollbar::ProportionalListScrollHandle;
 use crate::ui::styles::{DiffColors, UiStyleSpec, active_style_spec, card_shadows, diff_colors};
 
@@ -28,6 +30,8 @@ pub(super) fn render_diff_view(
 ) -> AnyElement {
     let s = strings(view.locale);
     let colors = cx.theme().colors;
+    let is_dark = cx.theme().is_dark();
+    view.refresh_syntax_for_theme(is_dark, cx);
     let spec = active_style_spec(cx);
     let diff_c = diff_colors(&spec, &colors);
     let mono_font = cx.theme().mono_font_family.clone();
@@ -238,6 +242,46 @@ pub(super) fn render_diff_view(
                                 this.discard_all(window, cx);
                             })),
                     )
+                })
+                .when_some(view.git_target.clone(), |d, gt| {
+                    let is_deleted = gt.kind == GitChangeKind::Deleted;
+                    let open_path = gt.abs_path.clone();
+                    let target_line = view
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.hunks.get(current_hunk))
+                        .map(|h| h.new_range.start);
+                    d.when(view.is_preview, |d| {
+                        d.child(
+                            Button::new("diff-pin-tab")
+                                .small()
+                                .outline()
+                                .rounded(px(spec.control_radius))
+                                .cursor_pointer()
+                                .icon(LucideIcon::Pin)
+                                .tooltip(s.git_pin_tab)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pin(cx);
+                                })),
+                        )
+                    })
+                    .when(!is_deleted, |d| {
+                        d.child(
+                            Button::new("diff-open-source")
+                                .small()
+                                .outline()
+                                .rounded(px(spec.control_radius))
+                                .cursor_pointer()
+                                .icon(LucideIcon::FileCode)
+                                .label(s.git_open_file)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(DiffViewEvent::OpenSourceFile {
+                                        path: open_path.clone(),
+                                        line: target_line,
+                                    });
+                                })),
+                        )
+                    })
                 })
                 .when(view.is_scratch(), |d| {
                     d.child(
@@ -458,6 +502,8 @@ fn render_rows(
     let diff_c = *diff_c;
     let entity = cx.entity().downgrade();
     let result = Arc::clone(result);
+    let left_syntax = Arc::clone(&view.left_syntax);
+    let right_syntax = Arc::clone(&view.right_syntax);
 
     let (row_count, side_by_side) = match layout {
         DiffLayoutMode::SideBySide => (result.side_by_side.len(), true),
@@ -466,6 +512,8 @@ fn render_rows(
 
     let render_one_row = {
         let result = Arc::clone(&result);
+        let left_syntax = Arc::clone(&left_syntax);
+        let right_syntax = Arc::clone(&right_syntax);
         let entity = entity.clone();
         let mono_font = mono_font.clone();
         move |index: usize, colors: &ThemeColor| -> AnyElement {
@@ -486,6 +534,8 @@ fn render_rows(
             if side_by_side {
                 render_side_row(
                     &result.side_by_side[index],
+                    &left_syntax,
+                    &right_syntax,
                     is_hunk_start,
                     active_hunk,
                     index,
@@ -505,6 +555,8 @@ fn render_rows(
             } else {
                 render_unified_row(
                     &result.unified[index],
+                    &left_syntax,
+                    &right_syntax,
                     is_hunk_start,
                     active_hunk,
                     index,
@@ -703,6 +755,8 @@ fn render_split_sash(view: &DiffView, cx: &mut Context<DiffView>) -> AnyElement 
 #[allow(clippy::too_many_arguments)]
 fn render_side_row(
     row: &SideBySideRow,
+    left_syntax: &[Vec<LineSpan>],
+    right_syntax: &[Vec<LineSpan>],
     is_hunk_start: bool,
     active_hunk: bool,
     index: usize,
@@ -725,6 +779,20 @@ fn render_side_row(
     } else {
         gpui::transparent_black()
     };
+    let l_spans = row
+        .left
+        .line_no
+        .and_then(|no| no.checked_sub(1))
+        .and_then(|ix| left_syntax.get(ix))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let r_spans = row
+        .right
+        .line_no
+        .and_then(|no| no.checked_sub(1))
+        .and_then(|ix| right_syntax.get(ix))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
 
     div()
         .id(("diff-row", index))
@@ -740,6 +808,7 @@ fn render_side_row(
         })
         .child(render_cell(
             &row.left,
+            l_spans,
             false,
             None,
             entity,
@@ -757,6 +826,7 @@ fn render_side_row(
         .child(div().w(px(1.0)).flex_shrink_0().bg(colors.border))
         .child(render_cell(
             &row.right,
+            r_spans,
             true,
             if is_hunk_start { row.hunk_index } else { None },
             entity,
@@ -777,6 +847,8 @@ fn render_side_row(
 #[allow(clippy::too_many_arguments)]
 fn render_unified_row(
     row: &UnifiedRow,
+    left_syntax: &[Vec<LineSpan>],
+    right_syntax: &[Vec<LineSpan>],
     is_hunk_start: bool,
     active_hunk: bool,
     index: usize,
@@ -791,6 +863,20 @@ fn render_unified_row(
     gutter_fs: f32,
     word_wrap: bool,
 ) -> AnyElement {
+    let syntax_spans = match row.kind {
+        DiffLineKind::Delete => row
+            .old_line
+            .and_then(|no| no.checked_sub(1))
+            .and_then(|ix| left_syntax.get(ix))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        _ => row
+            .new_line
+            .and_then(|no| no.checked_sub(1))
+            .and_then(|ix| right_syntax.get(ix))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+    };
     let background = match row.kind {
         DiffLineKind::Delete => diff_c.delete_row_bg,
         DiffLineKind::Insert => diff_c.insert_row_bg,
@@ -883,7 +969,12 @@ fn render_unified_row(
                 .text_size(px(font_size))
                 .line_height(px(line_h))
                 .text_color(text_color)
-                .child(render_highlighted(&row.text, &row.highlights, inline_bg)),
+                .child(render_highlighted(
+                    &row.text,
+                    syntax_spans,
+                    &row.highlights,
+                    inline_bg,
+                )),
         )
         .when_some(
             if is_hunk_start { row.hunk_index } else { None },
@@ -895,6 +986,7 @@ fn render_unified_row(
 #[allow(clippy::too_many_arguments)]
 fn render_cell(
     line: &crate::engine::diff::DiffLine,
+    syntax_spans: &[LineSpan],
     right: bool,
     hunk_index: Option<usize>,
     entity: &WeakEntity<DiffView>,
@@ -941,7 +1033,12 @@ fn render_cell(
                 .when(!word_wrap && side_h_scroll > 0.0, |d| {
                     d.ml(px(-side_h_scroll))
                 })
-                .child(render_highlighted(&line.text, &line.highlights, inline_bg)),
+                .child(render_highlighted(
+                    &line.text,
+                    syntax_spans,
+                    &line.highlights,
+                    inline_bg,
+                )),
         );
 
     div()
@@ -1009,31 +1106,138 @@ fn revert_button(
 
 fn render_highlighted(
     text: &Arc<str>,
+    syntax: &[LineSpan],
     highlights: &[DiffHighlight],
     inline_bg: Option<gpui::Hsla>,
 ) -> AnyElement {
     let shared = SharedString::from(text.as_ref().to_owned());
-    let Some(bg) = inline_bg.filter(|_| !highlights.is_empty()) else {
+    let has_diff_bg = inline_bg.is_some() && !highlights.is_empty();
+    if syntax.is_empty() && !has_diff_bg {
         return div().child(shared).into_any_element();
-    };
-    let len = text.len();
-    let style = HighlightStyle {
-        background_color: Some(bg),
-        ..Default::default()
-    };
-    let runs: Vec<_> = highlights
-        .iter()
-        .filter_map(|hl| {
-            let start = hl.byte_range.start.min(len);
-            let end = hl.byte_range.end.min(len);
-            (start < end).then_some((start..end, style))
-        })
-        .collect();
+    }
+    let runs = merge_syntax_and_diff_highlights(text, syntax, highlights, inline_bg);
     if runs.is_empty() {
         div().child(shared).into_any_element()
     } else {
         StyledText::new(shared)
             .with_highlights(runs)
             .into_any_element()
+    }
+}
+
+fn merge_syntax_and_diff_highlights(
+    text: &str,
+    syntax: &[LineSpan],
+    highlights: &[DiffHighlight],
+    inline_bg: Option<gpui::Hsla>,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let len = text.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut cuts = Vec::with_capacity(2 + syntax.len() * 2 + highlights.len() * 2);
+    cuts.push(0);
+    cuts.push(len);
+    for span in syntax {
+        let s = span.byte_range.start.min(len);
+        let e = span.byte_range.end.min(len);
+        if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+            cuts.push(s);
+            cuts.push(e);
+        }
+    }
+    if inline_bg.is_some() {
+        for hl in highlights {
+            let s = hl.byte_range.start.min(len);
+            let e = hl.byte_range.end.min(len);
+            if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+                cuts.push(s);
+                cuts.push(e);
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let mut runs = Vec::new();
+    for pair in cuts.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if start >= end {
+            continue;
+        }
+        let syn = syntax
+            .iter()
+            .find(|sp| sp.byte_range.start <= start && end <= sp.byte_range.end);
+        let has_diff = inline_bg.is_some()
+            && highlights
+                .iter()
+                .any(|hl| hl.byte_range.start <= start && end <= hl.byte_range.end);
+        if syn.is_none() && !has_diff {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        if let Some(sp) = syn {
+            style.color = Some(gpui::rgb(sp.rgb).into());
+            if sp.bold {
+                style.font_weight = Some(FontWeight::BOLD);
+            }
+            if sp.italic {
+                style.font_style = Some(FontStyle::Italic);
+            }
+        }
+        if has_diff {
+            style.background_color = inline_bg;
+        }
+        runs.push((start..end, style));
+    }
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_syntax_and_diff_highlights;
+    use crate::engine::LineSpan;
+    use crate::engine::diff::DiffHighlight;
+
+    #[test]
+    fn merge_syntax_and_diff_highlights_produces_sorted_non_overlapping_runs() {
+        let text = "let value = 42;";
+        let syntax = vec![
+            LineSpan {
+                byte_range: 0..3,
+                rgb: 0x569CD6,
+                bold: true,
+                italic: false,
+            },
+            LineSpan {
+                byte_range: 4..9,
+                rgb: 0x9CDCFE,
+                bold: false,
+                italic: false,
+            },
+        ];
+        let diff_hl = vec![DiffHighlight {
+            byte_range: 6..15,
+            emphasized: true,
+        }];
+        let bg = Some(gpui::Hsla {
+            h: 0.3,
+            s: 0.6,
+            l: 0.5,
+            a: 0.25,
+        });
+        let runs = merge_syntax_and_diff_highlights(text, &syntax, &diff_hl, bg);
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs[0].0, 0..3);
+        assert!(runs[0].1.color.is_some());
+        assert!(runs[0].1.background_color.is_none());
+        assert_eq!(runs[1].0, 4..6);
+        assert_eq!(runs[2].0, 6..9);
+        assert!(runs[2].1.color.is_some());
+        assert_eq!(runs[2].1.background_color, bg);
+        assert_eq!(runs[3].0, 9..15);
+        assert!(runs[3].1.color.is_none());
+        assert_eq!(runs[3].1.background_color, bg);
     }
 }

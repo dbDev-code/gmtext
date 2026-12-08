@@ -509,6 +509,7 @@ impl GmtextApp {
             cx,
         );
         self.save_config();
+        self.refresh_git_gutters_for_theme(cx);
         self.settings_modal
             .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
         cx.notify();
@@ -533,6 +534,7 @@ impl GmtextApp {
             cx,
         );
         self.save_config();
+        self.refresh_git_gutters_for_theme(cx);
         self.settings_modal
             .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
         cx.notify();
@@ -554,6 +556,7 @@ impl GmtextApp {
             cx,
         );
         self.save_config();
+        self.refresh_git_gutters_for_theme(cx);
         self.settings_modal
             .update(cx, |sm, cx| sm.sync_config(self.config.clone(), window, cx));
         cx.notify();

@@ -4,13 +4,34 @@ use super::*;
 
 impl GmtextApp {
     pub fn open_file_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_file_path_at(path, None, window, cx);
+        self.open_file_path_at_inner(path, None, None, window, cx);
     }
 
     pub fn open_file_path_at(
         &mut self,
         path: &Path,
         fragment: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_path_at_inner(path, fragment, None, window, cx);
+    }
+
+    pub fn open_file_path_at_line(
+        &mut self,
+        path: &Path,
+        zero_based_line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_path_at_inner(path, None, zero_based_line, window, cx);
+    }
+
+    fn open_file_path_at_inner(
+        &mut self,
+        path: &Path,
+        fragment: Option<String>,
+        jump_line: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -24,10 +45,12 @@ impl GmtextApp {
             self.language_picker_open = false;
             self.tab_context_menu = None;
             self.viewport_context_menu = None;
-            if let (Some(fragment), Some(session)) =
-                (fragment.clone(), self.tabs[existing_ix].session())
-            {
-                session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
+            if let Some(session) = self.tabs[existing_ix].session() {
+                if let Some(fragment) = fragment.clone() {
+                    session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
+                } else if let Some(line) = jump_line {
+                    session.update(cx, |sess, cx| sess.jump_to_line(line, window, cx));
+                }
             }
             self.sync_sidebar_toc(cx);
             cx.notify();
@@ -67,12 +90,14 @@ impl GmtextApp {
                     this.language_picker_open = false;
                     this.tab_context_menu = None;
                     this.viewport_context_menu = None;
-                    if let (Some(fragment), Some(session)) =
-                        (fragment_bg.clone(), this.tabs[existing_ix].session())
-                    {
-                        session.update(cx, |sess, cx| {
-                            sess.reveal_anchor(&fragment, cx);
-                        });
+                    if let Some(session) = this.tabs[existing_ix].session() {
+                        if let Some(fragment) = fragment_bg.clone() {
+                            session.update(cx, |sess, cx| {
+                                sess.reveal_anchor(&fragment, cx);
+                            });
+                        } else if let Some(line) = jump_line {
+                            session.update(cx, |sess, cx| sess.jump_to_line(line, window, cx));
+                        }
                     }
                     this.sync_sidebar_toc(cx);
                     cx.notify();
@@ -95,8 +120,11 @@ impl GmtextApp {
                         });
                         if let Some(fragment) = fragment_bg.clone() {
                             session.update(cx, |sess, cx| sess.reveal_anchor(&fragment, cx));
+                        } else if let Some(line) = jump_line {
+                            session.update(cx, |sess, cx| sess.jump_to_line(line, window, cx));
+                        } else {
+                            session.update(cx, |session, cx| session.focus_editor(window, cx));
                         }
-                        session.update(cx, |session, cx| session.focus_editor(window, cx));
                         let sub = cx.subscribe_in(&session, window, Self::on_tab_event);
                         this.tabs.push(TabEntry::document(session, sub));
                         this.active_tab = Some(this.tabs.len() - 1);
@@ -133,6 +161,7 @@ impl GmtextApp {
         self.sidebar.update(cx, |sb, cx| {
             sb.set_folder(folder, cx);
         });
+        self.refresh_git_status(cx);
         cx.notify();
     }
 
@@ -372,6 +401,37 @@ impl GmtextApp {
                     cx.notify();
                 }
             }
+            SidebarEvent::OpenGitDiff { file, pinned } => {
+                self.open_git_diff(file.clone(), *pinned, window, cx);
+            }
+            SidebarEvent::StageFile {
+                repo_root,
+                rel_path,
+            } => {
+                self.stage_git_file(repo_root.clone(), rel_path.clone(), cx);
+            }
+            SidebarEvent::UnstageFile {
+                repo_root,
+                rel_path,
+            } => {
+                self.unstage_git_file(repo_root.clone(), rel_path.clone(), cx);
+            }
+            SidebarEvent::StageAll { repo_root } => {
+                self.stage_all_git(repo_root.clone(), cx);
+            }
+            SidebarEvent::UnstageAll { repo_root } => {
+                self.unstage_all_git(repo_root.clone(), cx);
+            }
+            SidebarEvent::DiscardFile {
+                repo_root,
+                rel_path,
+                kind,
+            } => {
+                self.discard_git_file(repo_root.clone(), rel_path.clone(), *kind, cx);
+            }
+            SidebarEvent::RefreshGitRequested => {
+                self.refresh_git_status(cx);
+            }
         }
     }
 
@@ -414,6 +474,7 @@ impl GmtextApp {
                         Some(window),
                         cx,
                     );
+                    self.refresh_git_gutters_for_theme(cx);
                 }
                 self.apply_preferences_to_all(window, cx);
             }
@@ -434,6 +495,7 @@ impl GmtextApp {
                     Some(window),
                     cx,
                 );
+                self.refresh_git_gutters_for_theme(cx);
                 self.apply_preferences_to_all(window, cx);
             }
             SettingsEvent::CheckForUpdates => {
@@ -556,6 +618,7 @@ impl GmtextApp {
                     self.set_toast(format!("{}: {}", s.editor_saved, path.display()), false, cx);
                 }
                 self.finish_close_after_save(cx);
+                self.refresh_git_status(cx);
                 cx.notify();
             }
             TabSessionEvent::SaveFailed(err) => {
@@ -620,6 +683,17 @@ impl GmtextApp {
                     self.act_goto_line(&OpenGotoLine, window, cx);
                 }
                 PaletteCommand::OpenSettings => self.open_settings(window, cx),
+                PaletteCommand::ShowGitChanges => {
+                    self.config.sidebar_open = true;
+                    self.save_config();
+                    self.sidebar
+                        .update(cx, |sb, cx| sb.set_active_tab(SidebarTab::Git, cx));
+                    self.refresh_git_status(cx);
+                    cx.notify();
+                }
+                PaletteCommand::RefreshGitStatus => {
+                    self.refresh_git_status(cx);
+                }
                 PaletteCommand::CheckForUpdates => {
                     self.open_settings_section(SettingsSection::About, window, cx);
                     if matches!(

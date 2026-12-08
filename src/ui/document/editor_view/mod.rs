@@ -12,9 +12,15 @@ use gpui::{
     ScrollEvent, SharedString, Styled as _, Subscription, Task, Window, div, px, relative,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Editor, EditorState, InputEvent, RopeExt as _, TabSize};
+use gpui_component::input::{
+    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent,
+    OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, RopeExt as _,
+    TabSize,
+};
 
 use crate::actions::{ZoomIn, ZoomOut};
+use crate::git::{GutterDiffKind, GutterDiffMark};
+use crate::ui::styles::{active_style_spec, diff_colors};
 
 pub mod search;
 
@@ -48,6 +54,9 @@ pub struct EditorView {
     last_cursor: (usize, usize),
     suppress_change_event: bool,
     cursor_poll_task: Option<Task<()>>,
+    git_marks: Vec<GutterDiffMark>,
+    git_gutter: Option<GutterDecorationCollection>,
+    git_ruler: Option<OverviewRulerDecorationCollection>,
     _subs: Vec<Subscription>,
 }
 
@@ -81,6 +90,9 @@ impl EditorView {
             last_cursor: (0, 0),
             suppress_change_event: false,
             cursor_poll_task: None,
+            git_marks: Vec::new(),
+            git_gutter: None,
+            git_ruler: None,
             _subs: vec![sub],
         };
         view.last_cursor = view.cursor_position(cx);
@@ -288,6 +300,93 @@ impl EditorView {
             state.set_highlighter(language, cx);
         });
         cx.notify();
+    }
+
+    pub fn set_git_gutter_marks(&mut self, marks: Vec<GutterDiffMark>, cx: &mut Context<Self>) {
+        if self.git_marks == marks {
+            return;
+        }
+        self.git_marks = marks;
+        self.reapply_git_gutter_colors(cx);
+    }
+
+    pub fn reapply_git_gutter_colors(&mut self, cx: &mut Context<Self>) {
+        if self.git_marks.is_empty() {
+            if let Some(col) = self.git_gutter.take() {
+                col.dispose(cx);
+            }
+            if let Some(col) = self.git_ruler.take() {
+                col.dispose(cx);
+            }
+            return;
+        }
+
+        let colors = cx.theme().colors;
+        let spec = active_style_spec(cx);
+        let diff_c = diff_colors(&spec, &colors);
+
+        let (gutter_decs, ruler_decs) = {
+            let state = self.state.read(cx);
+            let text = state.text();
+            let total_len = text.len();
+            let last_line = text.lines_len().saturating_sub(1);
+            let mut gutters = Vec::with_capacity(self.git_marks.len());
+            let mut rulers = Vec::with_capacity(self.git_marks.len());
+
+            for mark in &self.git_marks {
+                let color = match mark.kind {
+                    GutterDiffKind::Added => diff_c.insert_fg,
+                    GutterDiffKind::Modified => colors.primary,
+                    GutterDiffKind::Deleted => diff_c.delete_fg,
+                };
+                let range = match mark.kind {
+                    GutterDiffKind::Deleted => {
+                        let off = if mark.start_line > last_line {
+                            total_len
+                        } else {
+                            text.line_start_offset(mark.start_line).min(total_len)
+                        };
+                        off..off
+                    }
+                    GutterDiffKind::Added | GutterDiffKind::Modified => {
+                        let start_line = mark.start_line.min(last_line);
+                        let end_line = mark
+                            .end_line
+                            .saturating_sub(1)
+                            .max(start_line)
+                            .min(last_line);
+                        let start_off = text.line_start_offset(start_line).min(total_len);
+                        let end_off = text.line_end_offset(end_line).max(start_off).min(total_len);
+                        start_off..end_off
+                    }
+                };
+                gutters.push(GutterDecoration::new(range.clone()).with_color(color));
+                rulers.push(
+                    OverviewRulerDecoration::new(range)
+                        .with_lane(OverviewRulerLane::Left)
+                        .with_color(color.opacity(0.85)),
+                );
+            }
+            (gutters, rulers)
+        };
+
+        if let Some(col) = &self.git_gutter {
+            col.set(gutter_decs, cx);
+        } else {
+            let col = self.state.update(cx, |state, cx| {
+                state.create_gutter_decorations_collection(gutter_decs, cx)
+            });
+            self.git_gutter = Some(col);
+        }
+
+        if let Some(col) = &self.git_ruler {
+            col.set(ruler_decs, cx);
+        } else {
+            let col = self.state.update(cx, |state, cx| {
+                state.create_overview_ruler_decorations_collection(ruler_decs, cx)
+            });
+            self.git_ruler = Some(col);
+        }
     }
 }
 

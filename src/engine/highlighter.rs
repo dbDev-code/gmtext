@@ -358,6 +358,46 @@ impl ViewportHighlighter {
         }
     }
 
+    /// Highlights an in-memory sequence of lines (`\n`-free strings), carrying parser state across lines.
+    pub fn highlight_lines(&self, lines: &[&str], is_dark: bool) -> Vec<Vec<LineSpan>> {
+        const MAX_LINE_BYTES: usize = 4096;
+        match self.mode {
+            HighlightMode::PlainText => vec![Vec::new(); lines.len()],
+            HighlightMode::Log => lines
+                .iter()
+                .map(|line| {
+                    if line.len() > MAX_LINE_BYTES {
+                        Vec::new()
+                    } else {
+                        highlight_log_line(line, is_dark)
+                    }
+                })
+                .collect(),
+            HighlightMode::Syntect(syntax) => {
+                let assets = &*SYNTAX_ASSETS;
+                let theme = if is_dark {
+                    &assets.dark_theme
+                } else {
+                    &assets.light_theme
+                };
+                let mut hl = HighlightLines::new(syntax, theme);
+                lines
+                    .iter()
+                    .map(|line| {
+                        if line.is_empty() || line.len() > MAX_LINE_BYTES {
+                            Vec::new()
+                        } else {
+                            match hl.highlight_line(line, &assets.syntaxes) {
+                                Ok(ranges) => convert_styles(line, &ranges),
+                                Err(_) => Vec::new(),
+                            }
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+
     /// Clears cached line spans (e.g., after encoding change).
     pub fn clear_cache(&self) {
         self.cache.lock().clear();
@@ -758,5 +798,16 @@ mod tests {
                 "log line {ix} should be cached even when blank or oversized"
             );
         }
+    }
+
+    #[test]
+    fn highlight_lines_handles_multiline_code_and_oversized_lines() {
+        let hl = ViewportHighlighter::for_path(Path::new("main.rs"));
+        let long = "x".repeat(5000);
+        let spans = hl.highlight_lines(&["fn main() {", "    let x = 42;", &long, "}"], true);
+        assert_eq!(spans.len(), 4);
+        assert!(!spans[0].is_empty());
+        assert!(!spans[1].is_empty());
+        assert!(spans[2].is_empty());
     }
 }

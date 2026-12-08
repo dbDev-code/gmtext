@@ -32,7 +32,11 @@ impl GmtextApp {
                         tabs.push(tab);
                     }
                 }
-                TabContent::Diff(view) => tabs.push(view.read(cx).persisted_tab()),
+                TabContent::Diff(view) => {
+                    if !view.read(cx).is_git_diff() {
+                        tabs.push(view.read(cx).persisted_tab());
+                    }
+                }
             }
         }
         SessionManifest {
@@ -55,7 +59,9 @@ impl GmtextApp {
                     }
                 }
                 TabContent::Diff(view) => {
-                    view.read(cx).write_drafts(&self.session_store);
+                    if !view.read(cx).is_git_diff() {
+                        view.read(cx).write_drafts(&self.session_store);
+                    }
                 }
             }
         }
@@ -70,7 +76,9 @@ impl GmtextApp {
         let manifest = self.build_manifest(cx);
         let mut diff_drafts = Vec::new();
         for entry in &self.tabs {
-            if let TabContent::Diff(view) = &entry.content {
+            if let TabContent::Diff(view) = &entry.content
+                && !view.read(cx).is_git_diff()
+            {
                 let (lid, lbody, rid, rbody) = view.read(cx).draft_bodies();
                 diff_drafts.push((lid, lbody));
                 diff_drafts.push((rid, rbody));

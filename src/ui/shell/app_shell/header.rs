@@ -363,6 +363,9 @@ impl GmtextApp {
                                     let ext_mod =
                                         sess.is_some_and(|sess| sess.is_externally_modified());
                                     let dirty = tab_entry.is_dirty(cx);
+                                    let is_preview_diff = tab_entry
+                                        .diff_view()
+                                        .is_some_and(|v| v.read(cx).is_preview());
                                     let name: SharedString = tab_entry.title(cx).into();
                                     let full_path_tip: SharedString = sess
                                         .map(|sess| sess.document().path().display().to_string())
@@ -417,6 +420,7 @@ impl GmtextApp {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_size(px(12.0))
+                                                .when(is_preview_diff, |d| d.italic())
                                                 .font_weight(if is_active {
                                                     gpui::FontWeight::MEDIUM
                                                 } else {
@@ -516,16 +520,27 @@ impl GmtextApp {
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.active_tab = Some(ix);
-                                                this.encoding_picker_open = false;
-                                                this.language_picker_open = false;
-                                                this.tab_context_menu = None;
-                                                this.viewport_context_menu = None;
-                                                this.focus_active_tab(window, cx);
-                                                this.sync_sidebar_toc(cx);
-                                                cx.notify();
-                                            }),
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    if ev.click_count >= 2
+                                                        && let Some(diff) = this
+                                                            .tabs
+                                                            .get(ix)
+                                                            .and_then(|t| t.diff_view())
+                                                            .cloned()
+                                                    {
+                                                        diff.update(cx, |v, cx| v.pin(cx));
+                                                    }
+                                                    this.active_tab = Some(ix);
+                                                    this.encoding_picker_open = false;
+                                                    this.language_picker_open = false;
+                                                    this.tab_context_menu = None;
+                                                    this.viewport_context_menu = None;
+                                                    this.focus_active_tab(window, cx);
+                                                    this.sync_sidebar_toc(cx);
+                                                    cx.notify();
+                                                },
+                                            ),
                                         )
                                         .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                                             cx.stop_propagation();

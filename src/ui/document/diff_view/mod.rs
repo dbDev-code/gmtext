@@ -1,6 +1,7 @@
 //! Text diff tab: compare with saved, two sources, or a scratch paste.
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,12 +11,13 @@ use gpui::{
     ListAlignment, ListOffset, ListState, Pixels, Render, ScrollStrategy, Task,
     UniformListScrollHandle, WeakEntity, Window, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, TextareaState};
 
 use crate::config::{AppConfig, DefaultDiffLayout};
-use crate::engine::Document;
-use crate::engine::buffer::normalize_to_lf;
 use crate::engine::diff::{DiffError, DiffResult, MAX_DIFF_BYTES, compute_diff, revert_hunk};
+use crate::engine::{Document, LineSpan, ViewportHighlighter, buffer::normalize_to_lf};
+use crate::git::{GitChangeKind, GitDiffSection, GitFileDiffPayload};
 use crate::i18n::{Locale, strings};
 use crate::session::SessionStore;
 use crate::ui::document::tab_session::TabSession;
@@ -67,7 +69,28 @@ pub enum DiffSourceKind {
     CompareWithSaved,
     TwoSources,
     ScratchPaste,
+    GitDiff,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitDiffTarget {
+    pub repo_root: PathBuf,
+    pub rel_path: String,
+    pub abs_path: PathBuf,
+    pub section: GitDiffSection,
+    pub kind: GitChangeKind,
+    pub orig_path: Option<String>,
+    pub can_revert_hunk: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum DiffViewEvent {
+    OpenSourceFile { path: PathBuf, line: Option<usize> },
+    PinRequested,
+    RevertGitHunk { abs_path: PathBuf, new_text: String },
+}
+
+impl gpui::EventEmitter<DiffViewEvent> for DiffView {}
 
 /// Presentation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -106,6 +129,13 @@ pub struct DiffView {
     left_label: String,
     right_label: String,
     target: Option<WeakEntity<TabSession>>,
+    git_target: Option<GitDiffTarget>,
+    is_preview: bool,
+    file_path: Option<PathBuf>,
+    highlighter: Option<Arc<ViewportHighlighter>>,
+    left_syntax: Arc<Vec<Vec<LineSpan>>>,
+    right_syntax: Arc<Vec<Vec<LineSpan>>>,
+    syntax_dark: bool,
     saved_text: String,
     current_text: String,
     result: Option<Arc<DiffResult>>,
@@ -181,7 +211,7 @@ impl DiffView {
         view.right_label = right_label;
         view.saved_text = normalize_to_lf(&baseline_text);
         view.current_text = normalize_to_lf(&current_text);
-        view.recompute(cx);
+        view.recompute(false, cx);
         view
     }
 
@@ -199,7 +229,20 @@ impl DiffView {
         view.right_label = right_label;
         view.saved_text = normalize_to_lf(&left_text);
         view.current_text = normalize_to_lf(&right_text);
-        view.recompute(cx);
+        view.recompute(false, cx);
+        view
+    }
+
+    pub fn new_git_diff(
+        git_target: GitDiffTarget,
+        payload: GitFileDiffPayload,
+        is_preview: bool,
+        prefs: DiffPrefs,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let title = git_target.rel_path.clone();
+        let mut view = Self::empty(title, DiffSourceKind::GitDiff, prefs, cx);
+        view.set_git_diff(git_target, payload, is_preview, false, cx);
         view
     }
 
@@ -246,7 +289,7 @@ impl DiffView {
         view.editing_inputs = !has_texts;
         view._subs = vec![left_sub, right_sub];
         if has_texts {
-            view.recompute(cx);
+            view.recompute(false, cx);
         }
         view
     }
@@ -266,6 +309,13 @@ impl DiffView {
             left_label: String::new(),
             right_label: String::new(),
             target: None,
+            git_target: None,
+            is_preview: false,
+            file_path: None,
+            highlighter: None,
+            left_syntax: Arc::new(Vec::new()),
+            right_syntax: Arc::new(Vec::new()),
+            syntax_dark: cx.theme().is_dark(),
             saved_text: String::new(),
             current_text: String::new(),
             result: None,
@@ -368,6 +418,100 @@ impl DiffView {
         self.source == DiffSourceKind::ScratchPaste
     }
 
+    pub fn is_git_diff(&self) -> bool {
+        self.source == DiffSourceKind::GitDiff
+    }
+
+    pub fn is_preview(&self) -> bool {
+        self.is_preview
+    }
+
+    pub fn pin(&mut self, cx: &mut Context<Self>) {
+        if self.is_preview {
+            self.is_preview = false;
+            cx.emit(DiffViewEvent::PinRequested);
+            cx.notify();
+        }
+    }
+
+    pub fn git_target(&self) -> Option<&GitDiffTarget> {
+        self.git_target.as_ref()
+    }
+
+    pub fn matches_git_target(
+        &self,
+        repo_root: &Path,
+        rel_path: &str,
+        section: GitDiffSection,
+    ) -> bool {
+        self.git_target.as_ref().is_some_and(|t| {
+            t.repo_root == repo_root && t.rel_path == rel_path && t.section == section
+        })
+    }
+
+    pub fn set_file_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.file_path = Some(path.clone());
+        self.highlighter = Some(Arc::new(ViewportHighlighter::for_path(&path)));
+        self.recompute(true, cx);
+    }
+
+    pub fn set_git_diff(
+        &mut self,
+        git_target: GitDiffTarget,
+        payload: GitFileDiffPayload,
+        is_preview: bool,
+        preserve_scroll: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let same_target = self.git_target.as_ref() == Some(&git_target);
+        let new_error = if payload.is_binary {
+            Some(strings(self.locale).git_binary_file.to_owned())
+        } else if payload.too_large {
+            Some(strings(self.locale).editor_diff_too_large.to_owned())
+        } else {
+            None
+        };
+        if same_target
+            && self.saved_text == payload.left_text
+            && self.current_text == payload.right_text
+            && self.left_label == payload.left_label
+            && self.right_label == payload.right_label
+            && self.error == new_error
+        {
+            if !is_preview && self.is_preview {
+                self.is_preview = false;
+                cx.emit(DiffViewEvent::PinRequested);
+                cx.notify();
+            }
+            return;
+        }
+
+        self.source = DiffSourceKind::GitDiff;
+        self.title = git_target.rel_path.clone();
+        self.file_path = Some(git_target.abs_path.clone());
+        self.highlighter = Some(Arc::new(ViewportHighlighter::for_path(
+            &git_target.abs_path,
+        )));
+        self.git_target = Some(git_target);
+        self.is_preview = is_preview;
+        self.left_label = payload.left_label;
+        self.right_label = payload.right_label;
+        self.saved_text = payload.left_text;
+        self.current_text = payload.right_text;
+        if let Some(err) = new_error {
+            self.generation = self.generation.wrapping_add(1);
+            self.loading = false;
+            self.result = None;
+            self.left_syntax = Arc::new(Vec::new());
+            self.right_syntax = Arc::new(Vec::new());
+            self.error = Some(err);
+            self.reset_scroll_states();
+            cx.notify();
+            return;
+        }
+        self.recompute(preserve_scroll, cx);
+    }
+
     pub fn set_layout(&mut self, layout: DiffLayoutMode, cx: &mut Context<Self>) {
         self.layout = layout;
         self.side_h_scroll = 0.0;
@@ -447,7 +591,9 @@ impl DiffView {
     }
 
     pub(super) fn can_revert(&self) -> bool {
-        self.source == DiffSourceKind::CompareWithSaved && self.target.is_some()
+        (self.source == DiffSourceKind::CompareWithSaved && self.target.is_some())
+            || (self.source == DiffSourceKind::GitDiff
+                && self.git_target.as_ref().is_some_and(|t| t.can_revert_hunk))
     }
 
     pub(super) fn stop_overview_drag(&mut self, cx: &mut Context<Self>) {
@@ -594,34 +740,66 @@ impl DiffView {
         }
     }
 
-    fn recompute(&mut self, cx: &mut Context<Self>) {
+    fn recompute(&mut self, preserve_scroll: bool, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.loading = true;
+        self.loading = !preserve_scroll;
         self.error = None;
         let left = self.saved_text.clone();
         let right = self.current_text.clone();
+        let highlighter = self.highlighter.clone();
+        let is_dark = cx.theme().is_dark();
+        self.syntax_dark = is_dark;
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let outcome = cx
                 .background_executor()
-                .spawn(async move { compute_diff(&left, &right) })
+                .spawn(async move {
+                    let res = compute_diff(&left, &right);
+                    let (left_hl, right_hl) = if res.is_ok()
+                        && let Some(hl) = highlighter.filter(|h| h.is_active())
+                    {
+                        let l_lines: Vec<&str> = left.lines().collect();
+                        let r_lines: Vec<&str> = right.lines().collect();
+                        (
+                            hl.highlight_lines(&l_lines, is_dark),
+                            hl.highlight_lines(&r_lines, is_dark),
+                        )
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    (res, left_hl, right_hl)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 this.loading = false;
+                let (result, left_hl, right_hl) = outcome;
                 match result {
                     Ok(result) => {
+                        let prev_scroll = this.wrap_list_state.logical_scroll_top();
+                        let max_hunk = result.hunks.len().saturating_sub(1);
                         this.result = Some(Arc::new(result));
-                        this.current_hunk = 0;
-                        this.side_h_scroll = 0.0;
+                        this.left_syntax = Arc::new(left_hl);
+                        this.right_syntax = Arc::new(right_hl);
                         this.error = None;
                         this.reset_scroll_states();
-                        this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        if preserve_scroll {
+                            this.current_hunk = this.current_hunk.min(max_hunk);
+                            if this.word_wrap {
+                                this.wrap_list_state.scroll_to(prev_scroll);
+                            }
+                        } else {
+                            this.current_hunk = 0;
+                            this.side_h_scroll = 0.0;
+                            this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        }
                     }
                     Err(DiffError::TooLarge { .. }) => {
                         this.result = None;
+                        this.left_syntax = Arc::new(Vec::new());
+                        this.right_syntax = Arc::new(Vec::new());
                         this.reset_scroll_states();
                         this.error = Some(strings(this.locale).editor_diff_too_large.to_owned());
                     }
@@ -631,6 +809,16 @@ impl DiffView {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn refresh_syntax_for_theme(&mut self, is_dark: bool, cx: &mut Context<Self>) {
+        if self.syntax_dark == is_dark {
+            return;
+        }
+        self.syntax_dark = is_dark;
+        if self.highlighter.as_ref().is_some_and(|h| h.is_active()) && self.result.is_some() {
+            self.recompute(true, cx);
+        }
     }
 
     /// Reloads the target buffer and baseline text.
@@ -664,7 +852,7 @@ impl DiffView {
                 s.editor_saved.to_owned()
             };
             self.saved_text = opened.as_ref().to_owned();
-            self.recompute(cx);
+            self.recompute(false, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -680,7 +868,7 @@ impl DiffView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(saved) = saved {
                     this.saved_text = saved;
-                    this.recompute(cx);
+                    this.recompute(false, cx);
                 } else {
                     this.loading = false;
                     this.error = Some(strings(this.locale).editor_diff_error.to_owned());
@@ -691,11 +879,8 @@ impl DiffView {
         .detach();
     }
 
-    /// Restores one hunk into the source tab, preserving that tab's undo stack.
+    /// Restores one hunk into the source tab or working-tree file, preserving undo where possible.
     pub fn revert_hunk(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.target.as_ref().and_then(|target| target.upgrade()) else {
-            return;
-        };
         let Some(result) = &self.result else {
             return;
         };
@@ -703,6 +888,19 @@ impl DiffView {
             return;
         };
         let restored = revert_hunk(&self.saved_text, &self.current_text, &hunk);
+        if let Some(git_target) = &self.git_target {
+            if !git_target.can_revert_hunk {
+                return;
+            }
+            cx.emit(DiffViewEvent::RevertGitHunk {
+                abs_path: git_target.abs_path.clone(),
+                new_text: restored,
+            });
+            return;
+        }
+        let Some(target) = self.target.as_ref().and_then(|target| target.upgrade()) else {
+            return;
+        };
         target.update(cx, |session, cx| {
             session.apply_diff_revert(restored, window, cx);
         });
@@ -744,7 +942,7 @@ impl DiffView {
         };
         self.saved_text = normalize_to_lf(left.read(cx).value().as_ref());
         self.current_text = normalize_to_lf(right.read(cx).value().as_ref());
-        self.recompute(cx);
+        self.recompute(false, cx);
     }
 
     pub fn toggle_inputs(&mut self, cx: &mut Context<Self>) {
@@ -775,7 +973,7 @@ impl DiffView {
         }
         std::mem::swap(&mut self.saved_text, &mut self.current_text);
         std::mem::swap(&mut self.left_label, &mut self.right_label);
-        self.recompute(cx);
+        self.recompute(false, cx);
     }
 
     pub fn clear_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -793,7 +991,7 @@ impl DiffView {
         });
         self.saved_text.clear();
         self.current_text.clear();
-        self.recompute(cx);
+        self.recompute(false, cx);
     }
 }
 

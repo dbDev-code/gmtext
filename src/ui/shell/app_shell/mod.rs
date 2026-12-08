@@ -41,18 +41,21 @@ use crate::session::{
     DiskConflictStatus, PersistedTab, PersistedTabKind, SessionManifest, SessionStore,
 };
 use crate::ui::common::file_icons::file_icon_and_color;
-use crate::ui::document::diff_view::{CompareBaseline, DiffPrefs, DiffView};
+use crate::ui::document::diff_view::{
+    CompareBaseline, DiffPrefs, DiffView, DiffViewEvent, GitDiffTarget,
+};
 use crate::ui::document::mermaid_view::render_mermaid_canvas;
 use crate::ui::document::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
 use crate::ui::settings_modal::{SettingsEvent, SettingsModal, SettingsSection};
 use crate::ui::shell::command_palette::{CommandPaletteModal, PaletteCommand, PaletteEvent};
 use crate::ui::shell::goto_line::{GotoLineEvent, GotoLineModal};
-use crate::ui::shell::sidebar::{Sidebar, SidebarBookmarkItem, SidebarEvent};
+use crate::ui::shell::sidebar::{Sidebar, SidebarBookmarkItem, SidebarEvent, SidebarTab};
 use crate::ui::shell::tray::{TrayCommand, TrayController, hide_window, show_and_focus_window};
 use crate::ui::shell::welcome::{
     RecentFileEntry, WelcomeHandlers, WelcomeProps, format_file_size, render_welcome,
 };
 use crate::ui::styles::{active_style_spec, apply_style, modal_shadows, popover_shadows};
+use gmtext::git::GitRepoStatus;
 use gmtext::single_instance::SingleInstanceServer;
 use gmtext::updater::{UpdateUiState, cleanup_old_binary};
 
@@ -80,6 +83,13 @@ impl TabEntry {
         Self {
             content: TabContent::Diff(view),
             _sub: None,
+        }
+    }
+
+    fn diff_with_sub(view: Entity<DiffView>, sub: gpui::Subscription) -> Self {
+        Self {
+            content: TabContent::Diff(view),
+            _sub: Some(sub),
         }
     }
 
@@ -202,6 +212,9 @@ pub struct GmtextApp {
     update_task: Option<Task<()>>,
     update_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     toast_opens_updates: bool,
+    git_status: GitRepoStatus,
+    git_refresh_in_flight: bool,
+    git_poll_task: Option<Task<()>>,
     quitting: bool,
     _subs: Vec<gpui::Subscription>,
 }
@@ -265,9 +278,12 @@ impl GmtextApp {
             Self::on_language_filter_event,
         );
         let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && this.settings_modal.read(cx).is_visible() {
-                this.settings_modal
-                    .update(cx, |modal, cx| modal.refresh_integration_status(cx));
+            if window.is_window_active() {
+                if this.settings_modal.read(cx).is_visible() {
+                    this.settings_modal
+                        .update(cx, |modal, cx| modal.refresh_integration_status(cx));
+                }
+                this.refresh_git_status(cx);
             }
         });
 
@@ -319,6 +335,9 @@ impl GmtextApp {
             update_task: None,
             update_cancel: None,
             toast_opens_updates: false,
+            git_status: GitRepoStatus::NotInRepo,
+            git_refresh_in_flight: false,
+            git_poll_task: None,
             quitting: false,
             _subs: vec![
                 sub_sidebar,
@@ -385,6 +404,8 @@ impl GmtextApp {
         });
 
         app.start_external_file_watcher(cx);
+        app.start_git_poller(cx);
+        app.refresh_git_status(cx);
         app.start_tray_poller(window, cx);
         app.start_ipc_poller(window, cx);
         app.refresh_recent_entries(cx);
@@ -707,7 +728,11 @@ impl GmtextApp {
             })
     }
 
-    fn sync_sidebar_toc(&self, cx: &mut Context<Self>) {
+    fn sync_sidebar_toc(&mut self, cx: &mut Context<Self>) {
+        let active_git_key = self
+            .active_diff()
+            .and_then(|d| d.read(cx).git_target())
+            .map(|gt| (gt.rel_path.clone(), gt.section));
         if let Some(session) = self.active_session() {
             let sess = session.read(cx);
             let doc = sess.document();
@@ -742,13 +767,16 @@ impl GmtextApp {
                 sb.set_active_source_line(physical_line, cx);
                 sb.set_bookmarks(true, bookmark_items, cx);
                 sb.set_active_file(active_path, cx);
+                sb.set_active_git_diff(active_git_key, cx);
             });
+            self.refresh_active_tab_git_gutter(cx);
         } else {
             self.sidebar.update(cx, |sb, cx| {
                 sb.set_toc(false, Vec::new(), cx);
                 sb.set_active_source_line(0, cx);
                 sb.set_bookmarks(false, Vec::new(), cx);
                 sb.set_active_file(None, cx);
+                sb.set_active_git_diff(active_git_key, cx);
             });
         }
     }
@@ -855,7 +883,7 @@ impl GmtextApp {
             && opened.as_ref() != current_text
         {
             let view = cx.new(|cx| {
-                DiffView::new_compare_with_baseline(
+                let mut v = DiffView::new_compare_with_baseline(
                     target,
                     title,
                     s.editor_opened_version.to_owned(),
@@ -865,7 +893,9 @@ impl GmtextApp {
                     CompareBaseline::SessionOpened,
                     prefs,
                     cx,
-                )
+                );
+                v.set_file_path(path.clone(), cx);
+                v
             });
             view.update(cx, |v, cx| v.focus(window, cx));
             self.tabs.push(TabEntry::diff(view));
@@ -881,6 +911,7 @@ impl GmtextApp {
             return;
         }
 
+        let path_for_hl = path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let saved = if path.as_os_str().is_empty() {
                 Some(String::new())
@@ -898,8 +929,12 @@ impl GmtextApp {
                     this.set_toast(strings(prefs.locale).editor_diff_error, true, cx);
                     return;
                 };
-                let view = cx
-                    .new(|cx| DiffView::new_compare(target, title, saved, current_text, prefs, cx));
+                let view = cx.new(|cx| {
+                    let mut v =
+                        DiffView::new_compare(target, title, saved, current_text, prefs, cx);
+                    v.set_file_path(path_for_hl, cx);
+                    v
+                });
                 view.update(cx, |v, cx| v.focus(window, cx));
                 this.tabs.push(TabEntry::diff(view));
                 this.active_tab = Some(this.tabs.len() - 1);
@@ -1282,6 +1317,7 @@ mod seq_tests {
 }
 
 mod actions;
+mod git;
 mod header;
 mod hot_exit;
 mod lightbox;

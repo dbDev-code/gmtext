@@ -124,6 +124,9 @@ impl TabSession {
                 if self.doc.is_markdown() && self.view_mode != MarkdownViewMode::Source {
                     self.schedule_markdown_live(cx);
                 }
+                if self.git_base_text.is_some() {
+                    self.recompute_git_gutter(cx);
+                }
                 cx.emit(TabSessionEvent::SessionDirty);
                 cx.emit(TabSessionEvent::TitleOrStatusChanged);
                 cx.notify();
@@ -437,9 +440,67 @@ impl TabSession {
         if self.doc.is_markdown() && self.view_mode != MarkdownViewMode::Source {
             self.schedule_markdown_live(cx);
         }
+        if self.git_base_text.is_some() {
+            self.recompute_git_gutter(cx);
+        }
         cx.emit(TabSessionEvent::SessionDirty);
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
         cx.notify();
+    }
+
+    pub fn set_git_base_text(&mut self, base: Option<Arc<String>>, cx: &mut Context<Self>) {
+        if self.git_base_text == base {
+            return;
+        }
+        self.git_base_text = base;
+        if self.git_base_text.is_none() {
+            self.git_gutter_task = None;
+            self.git_gutter_generation = self.git_gutter_generation.wrapping_add(1);
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| {
+                    editor.set_git_gutter_marks(Vec::new(), cx);
+                });
+            }
+            return;
+        }
+        self.recompute_git_gutter(cx);
+    }
+
+    pub fn recompute_git_gutter(&mut self, cx: &mut Context<Self>) {
+        let (Some(editor), Some(base)) = (&self.editor, &self.git_base_text) else {
+            return;
+        };
+        let current = normalize_to_lf(&editor.read(cx).current_text(cx));
+        let base = Arc::clone(base);
+        self.git_gutter_generation = self.git_gutter_generation.wrapping_add(1);
+        let generation = self.git_gutter_generation;
+        self.git_gutter_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let marks = cx
+                .background_executor()
+                .spawn(async move { crate::git::compute_gutter_marks(&base, &current) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git_gutter_generation != generation {
+                    return;
+                }
+                if let Some(editor) = &this.editor {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_git_gutter_marks(marks, cx);
+                    });
+                }
+            });
+        }));
+    }
+
+    pub fn refresh_git_gutter_theme(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| {
+                editor.reapply_git_gutter_colors(cx);
+            });
+        }
     }
 
     /// Discards the buffer back to the saved disk text.

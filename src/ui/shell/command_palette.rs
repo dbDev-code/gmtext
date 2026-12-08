@@ -49,6 +49,8 @@ pub enum PaletteCommand {
     ToggleTail,
     OpenGotoLine,
     OpenSettings,
+    ShowGitChanges,
+    RefreshGitStatus,
     CheckForUpdates,
     OpenLanguagePicker,
     OpenEncodingPicker,
@@ -727,6 +729,18 @@ fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
             label: s.settings_title.to_string(),
             shortcut: "Ctrl+,",
             icon: LucideIcon::Settings,
+        },
+        PaletteEntry::Command {
+            cmd: PaletteCommand::ShowGitChanges,
+            label: s.palette_show_git_changes.to_string(),
+            shortcut: "",
+            icon: LucideIcon::GitBranch,
+        },
+        PaletteEntry::Command {
+            cmd: PaletteCommand::RefreshGitStatus,
+            label: s.palette_refresh_git.to_string(),
+            shortcut: "",
+            icon: LucideIcon::RefreshCw,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::CheckForUpdates,

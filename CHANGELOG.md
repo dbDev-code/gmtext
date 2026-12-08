@@ -14,6 +14,7 @@ English | [中文](CHANGELOG.zh.md)
 - Add structured and media views: standalone raster/SVG image preview (zoom, pan, SVG source toggle), read-only JSON `Raw` / `Pretty` toggle (<= 5 MiB), virtualized CSV/TSV tables (<= 1 MiB) with selection/search/TSV copy, and Markdown YAML frontmatter property cards.
 - Add per-file line bookmarks & inline notes (`Ctrl+F2` / `F2`), bidirectional gutter drag selection, virtualized Markdown outline highlighting, "Open in Default App", and first-launch OS language detection (Simplified Chinese, English, Japanese).
 - Add GitHub Release update checking (24-hour throttled auto-check, Settings → About card, and Command Palette `Check for Updates`) and SHA-256 verified in-app online self-update with Hot Exit–safe restart.
+- Add lightweight VS Code–style Git diff workflow: Git Changes sidebar panel (branch, +/- stats, staged/unstaged groups, auto-refresh on focus and every 2s, reusable preview Diff tabs, stage/unstage/discard, per-hunk revert), file-tree M/A/U/D badges, syntax highlighting in Diff view with one-click Open File jump, and live editor gutter diff bars.
 
 ### Improvements
 
