@@ -336,6 +336,9 @@ impl TabSession {
         self.baseline = baseline;
         self.disk_conflict = conflict;
         self.refresh_stats(cx);
+        if self.git_base_text.is_some() {
+            self.recompute_git_gutter(cx);
+        }
         if let Some(mode) = view_mode
             && self.doc.is_markdown()
         {
@@ -518,6 +521,9 @@ impl TabSession {
         self.refresh_stats(cx);
         if self.doc.is_markdown() {
             self.start_markdown_parse(cx);
+        }
+        if self.git_base_text.is_some() {
+            self.recompute_git_gutter(cx);
         }
         cx.emit(TabSessionEvent::SessionDirty);
         cx.emit(TabSessionEvent::TitleOrStatusChanged);
@@ -708,6 +714,9 @@ impl TabSession {
                         });
                         if this.doc.is_markdown() {
                             this.start_markdown_parse(cx);
+                        }
+                        if this.git_base_text.is_some() {
+                            this.recompute_git_gutter(cx);
                         }
                         cx.emit(TabSessionEvent::SessionDirty);
                         cx.emit(TabSessionEvent::TitleOrStatusChanged);

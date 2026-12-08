@@ -356,7 +356,13 @@ impl EditorView {
                             .max(start_line)
                             .min(last_line);
                         let start_off = text.line_start_offset(start_line).min(total_len);
-                        let end_off = text.line_end_offset(end_line).max(start_off).min(total_len);
+                        let mut end_off =
+                            text.line_end_offset(end_line).max(start_off).min(total_len);
+                        if end_off == start_off && start_off < total_len {
+                            // Blank inserted lines have start == end before `\n`; cover the newline byte
+                            // so `GutterDecoration` paints a full-line bar instead of a deletion tick.
+                            end_off = (start_off + 1).min(total_len);
+                        }
                         start_off..end_off
                     }
                 };

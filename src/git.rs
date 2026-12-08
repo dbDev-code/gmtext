@@ -117,7 +117,12 @@ pub struct GutterDiffMark {
 pub fn badge_path_key(path: &Path) -> PathBuf {
     let normalized = normalize_lexical(path);
     if cfg!(target_os = "windows") {
-        PathBuf::from(normalized.to_string_lossy().to_ascii_lowercase())
+        PathBuf::from(
+            normalized
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase(),
+        )
     } else {
         normalized
     }
@@ -180,7 +185,12 @@ fn discover_repo_root(folder: &Path) -> DiscoverRoot {
             if text.is_empty() {
                 DiscoverRoot::NotInRepo
             } else {
-                DiscoverRoot::Found(normalize_lexical(&PathBuf::from(text)))
+                let path = if cfg!(target_os = "windows") {
+                    PathBuf::from(text.replace('/', "\\"))
+                } else {
+                    PathBuf::from(text)
+                };
+                DiscoverRoot::Found(normalize_lexical(&path))
             }
         }
         Ok(RawGitOutput::MissingBinary) => DiscoverRoot::GitMissing,
@@ -491,13 +501,24 @@ pub fn load_repo_snapshot(folder: &Path) -> GitRepoStatus {
 
     let (branch, mut staged, mut changes) = parse_porcelain_v2_z(&status_bytes, &repo_root);
 
-    let staged_stats = match run_git_raw(&repo_root, &["diff", "--cached", "--numstat", "-z"]) {
-        Ok(RawGitOutput::Ok(bytes)) => parse_numstat_z(&bytes),
-        _ => HashMap::new(),
+    let staged_stats = if staged.is_empty() {
+        HashMap::new()
+    } else {
+        match run_git_raw(&repo_root, &["diff", "--cached", "--numstat", "-z"]) {
+            Ok(RawGitOutput::Ok(bytes)) => parse_numstat_z(&bytes),
+            _ => HashMap::new(),
+        }
     };
-    let unstaged_stats = match run_git_raw(&repo_root, &["diff", "--numstat", "-z"]) {
-        Ok(RawGitOutput::Ok(bytes)) => parse_numstat_z(&bytes),
-        _ => HashMap::new(),
+    let has_tracked_unstaged = changes
+        .iter()
+        .any(|item| item.kind != GitChangeKind::Untracked);
+    let unstaged_stats = if !has_tracked_unstaged {
+        HashMap::new()
+    } else {
+        match run_git_raw(&repo_root, &["diff", "--numstat", "-z"]) {
+            Ok(RawGitOutput::Ok(bytes)) => parse_numstat_z(&bytes),
+            _ => HashMap::new(),
+        }
     };
 
     let mut total_added = 0usize;
@@ -537,47 +558,92 @@ pub fn load_repo_snapshot(folder: &Path) -> GitRepoStatus {
     })
 }
 
-fn read_git_object(repo_root: &Path, spec: &str) -> anyhow::Result<Option<Vec<u8>>> {
+enum LimitedRead {
+    Bytes(Vec<u8>),
+    Missing,
+    TooLarge,
+}
+
+fn read_git_object(repo_root: &Path, spec: &str) -> anyhow::Result<LimitedRead> {
     let mut child = new_git_command(repo_root);
     child
         .args(["cat-file", "-s", spec])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let size_out = child.output()?;
+    let size_out = match child.output() {
+        Ok(out) => out,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => bail!("git binary not found"),
+        Err(err) => return Err(err.into()),
+    };
     if !size_out.status.success() {
-        return Ok(None);
+        return Ok(LimitedRead::Missing);
     }
     let size = String::from_utf8_lossy(&size_out.stdout)
         .trim()
         .parse::<u64>()
         .unwrap_or(0);
     if size > MAX_DIFF_BYTES as u64 {
-        bail!("git object exceeds size limit");
+        return Ok(LimitedRead::TooLarge);
     }
 
     match run_git_raw(repo_root, &["show", spec])? {
-        RawGitOutput::Ok(bytes) => Ok(Some(bytes)),
-        RawGitOutput::Failed { .. } => Ok(None),
+        RawGitOutput::Ok(bytes) => {
+            if bytes.len() > MAX_DIFF_BYTES {
+                Ok(LimitedRead::TooLarge)
+            } else {
+                Ok(LimitedRead::Bytes(bytes))
+            }
+        }
+        RawGitOutput::Failed { .. } => Ok(LimitedRead::Missing),
         RawGitOutput::MissingBinary => bail!("git binary not found"),
     }
 }
 
-fn read_working_file_limited(abs_path: &Path) -> anyhow::Result<Vec<u8>> {
-    let meta =
-        fs::metadata(abs_path).with_context(|| format!("failed to stat {}", abs_path.display()))?;
-    if meta.len() > MAX_DIFF_BYTES as u64 {
-        bail!("working file exceeds size limit");
+fn read_index_or_head(repo_root: &Path, rel_path: &str) -> anyhow::Result<LimitedRead> {
+    match read_git_object(repo_root, &format!(":{rel_path}"))? {
+        LimitedRead::Missing => read_git_object(repo_root, &format!("HEAD:{rel_path}")),
+        other => Ok(other),
     }
-    let mut file = fs::File::open(abs_path)
-        .with_context(|| format!("failed to open {}", abs_path.display()))?;
+}
+
+fn read_working_file_limited(abs_path: &Path) -> anyhow::Result<LimitedRead> {
+    let meta = match fs::metadata(abs_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(LimitedRead::Missing),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to stat {}", abs_path.display()));
+        }
+    };
+    if meta.len() > MAX_DIFF_BYTES as u64 {
+        return Ok(LimitedRead::TooLarge);
+    }
+    let mut file = match fs::File::open(abs_path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(LimitedRead::Missing),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to open {}", abs_path.display()));
+        }
+    };
     let mut buf = Vec::with_capacity(meta.len() as usize);
     file.by_ref()
         .take(MAX_DIFF_BYTES as u64 + 1)
         .read_to_end(&mut buf)?;
     if buf.len() > MAX_DIFF_BYTES {
-        bail!("working file exceeds size limit");
+        return Ok(LimitedRead::TooLarge);
     }
-    Ok(buf)
+    Ok(LimitedRead::Bytes(buf))
+}
+
+fn too_large_payload(left_label: &str, right_label: &str) -> GitFileDiffPayload {
+    GitFileDiffPayload {
+        left_label: left_label.to_owned(),
+        right_label: right_label.to_owned(),
+        left_text: String::new(),
+        right_text: String::new(),
+        is_binary: false,
+        too_large: true,
+        can_revert_hunk: false,
+    }
 }
 
 fn decode_diff_bytes(bytes: &[u8]) -> (String, bool) {
@@ -613,135 +679,86 @@ pub fn load_file_diff(
 
     let abs_path = join_repo_rel(repo_root, rel_path);
 
-    let (left_label, right_label, left_raw, right_raw, can_revert_hunk) =
-        match section {
-            GitDiffSection::Staged => {
-                let head_spec = format!("HEAD:{}", orig_path.unwrap_or(rel_path));
-                let index_spec = format!(":{rel_path}");
-                let left = if kind == GitChangeKind::Added {
-                    Vec::new()
-                } else {
-                    match read_git_object(repo_root, &head_spec) {
-                        Ok(opt) => opt.unwrap_or_default(),
-                        Err(_) => {
-                            return Ok(GitFileDiffPayload {
-                                left_label: "HEAD".to_owned(),
-                                right_label: "Index".to_owned(),
-                                left_text: String::new(),
-                                right_text: String::new(),
-                                is_binary: false,
-                                too_large: true,
-                                can_revert_hunk: false,
-                            });
-                        }
+    let (left_label, right_label, left_raw, right_raw, can_revert_hunk) = match section {
+        GitDiffSection::Staged => {
+            let head_spec = format!("HEAD:{}", orig_path.unwrap_or(rel_path));
+            let index_spec = format!(":{rel_path}");
+            let left = if kind == GitChangeKind::Added {
+                Vec::new()
+            } else {
+                match read_git_object(repo_root, &head_spec)? {
+                    LimitedRead::Bytes(b) => b,
+                    LimitedRead::Missing => Vec::new(),
+                    LimitedRead::TooLarge => return Ok(too_large_payload("HEAD", "Index")),
+                }
+            };
+            let right = if kind == GitChangeKind::Deleted {
+                Vec::new()
+            } else {
+                match read_git_object(repo_root, &index_spec)? {
+                    LimitedRead::Bytes(b) => b,
+                    LimitedRead::Missing => Vec::new(),
+                    LimitedRead::TooLarge => return Ok(too_large_payload("HEAD", "Index")),
+                }
+            };
+            ("HEAD".to_owned(), "Index".to_owned(), left, right, false)
+        }
+        GitDiffSection::Unstaged => match kind {
+            GitChangeKind::Untracked => {
+                let right = match read_working_file_limited(&abs_path)? {
+                    LimitedRead::Bytes(b) => b,
+                    LimitedRead::Missing => Vec::new(),
+                    LimitedRead::TooLarge => {
+                        return Ok(too_large_payload("Empty", "Working Tree"));
                     }
                 };
-                let right = if kind == GitChangeKind::Deleted {
-                    Vec::new()
-                } else {
-                    match read_git_object(repo_root, &index_spec) {
-                        Ok(opt) => opt.unwrap_or_default(),
-                        Err(_) => {
-                            return Ok(GitFileDiffPayload {
-                                left_label: "HEAD".to_owned(),
-                                right_label: "Index".to_owned(),
-                                left_text: String::new(),
-                                right_text: String::new(),
-                                is_binary: false,
-                                too_large: true,
-                                can_revert_hunk: false,
-                            });
-                        }
-                    }
-                };
-                ("HEAD".to_owned(), "Index".to_owned(), left, right, false)
+                (
+                    "Empty".to_owned(),
+                    "Working Tree".to_owned(),
+                    Vec::new(),
+                    right,
+                    false,
+                )
             }
-            GitDiffSection::Unstaged => match kind {
-                GitChangeKind::Untracked => {
-                    let Ok(right) = read_working_file_limited(&abs_path) else {
-                        return Ok(GitFileDiffPayload {
-                            left_label: "Empty".to_owned(),
-                            right_label: "Working Tree".to_owned(),
-                            left_text: String::new(),
-                            right_text: String::new(),
-                            is_binary: false,
-                            too_large: true,
-                            can_revert_hunk: false,
-                        });
-                    };
-                    (
-                        "Empty".to_owned(),
-                        "Working Tree".to_owned(),
-                        Vec::new(),
-                        right,
-                        false,
-                    )
-                }
-                GitChangeKind::Deleted => {
-                    let index_spec = format!(":{rel_path}");
-                    let left = match read_git_object(repo_root, &index_spec) {
-                        Ok(Some(b)) => b,
-                        Ok(None) => read_git_object(repo_root, &format!("HEAD:{rel_path}"))?
-                            .unwrap_or_default(),
-                        Err(_) => {
-                            return Ok(GitFileDiffPayload {
-                                left_label: "Index".to_owned(),
-                                right_label: "Deleted".to_owned(),
-                                left_text: String::new(),
-                                right_text: String::new(),
-                                is_binary: false,
-                                too_large: true,
-                                can_revert_hunk: false,
-                            });
-                        }
-                    };
-                    (
-                        "Index".to_owned(),
-                        "Deleted".to_owned(),
-                        left,
-                        Vec::new(),
-                        false,
-                    )
-                }
-                _ => {
-                    let index_spec = format!(":{rel_path}");
-                    let left = match read_git_object(repo_root, &index_spec) {
-                        Ok(Some(b)) => b,
-                        Ok(None) => read_git_object(repo_root, &format!("HEAD:{rel_path}"))?
-                            .unwrap_or_default(),
-                        Err(_) => {
-                            return Ok(GitFileDiffPayload {
-                                left_label: "Index".to_owned(),
-                                right_label: "Working Tree".to_owned(),
-                                left_text: String::new(),
-                                right_text: String::new(),
-                                is_binary: false,
-                                too_large: true,
-                                can_revert_hunk: false,
-                            });
-                        }
-                    };
-                    let Ok(right) = read_working_file_limited(&abs_path) else {
-                        return Ok(GitFileDiffPayload {
-                            left_label: "Index".to_owned(),
-                            right_label: "Working Tree".to_owned(),
-                            left_text: String::new(),
-                            right_text: String::new(),
-                            is_binary: false,
-                            too_large: true,
-                            can_revert_hunk: false,
-                        });
-                    };
-                    (
-                        "Index".to_owned(),
-                        "Working Tree".to_owned(),
-                        left,
-                        right,
-                        true,
-                    )
-                }
-            },
-        };
+            GitChangeKind::Deleted => {
+                let left = match read_index_or_head(repo_root, rel_path)? {
+                    LimitedRead::Bytes(b) => b,
+                    LimitedRead::Missing => Vec::new(),
+                    LimitedRead::TooLarge => return Ok(too_large_payload("Index", "Deleted")),
+                };
+                (
+                    "Index".to_owned(),
+                    "Deleted".to_owned(),
+                    left,
+                    Vec::new(),
+                    false,
+                )
+            }
+            _ => {
+                let left = match read_index_or_head(repo_root, rel_path)? {
+                    LimitedRead::Bytes(b) => b,
+                    LimitedRead::Missing => Vec::new(),
+                    LimitedRead::TooLarge => {
+                        return Ok(too_large_payload("Index", "Working Tree"));
+                    }
+                };
+                let (right, can_revert) = match read_working_file_limited(&abs_path)? {
+                    LimitedRead::Bytes(b) => (b, true),
+                    LimitedRead::Missing => (Vec::new(), false),
+                    LimitedRead::TooLarge => {
+                        return Ok(too_large_payload("Index", "Working Tree"));
+                    }
+                };
+                (
+                    "Index".to_owned(),
+                    "Working Tree".to_owned(),
+                    left,
+                    right,
+                    can_revert,
+                )
+            }
+        },
+    };
 
     if left_raw.len() > MAX_DIFF_BYTES || right_raw.len() > MAX_DIFF_BYTES {
         return Ok(GitFileDiffPayload {
@@ -786,9 +803,13 @@ fn relative_posix_in_repo(repo_root: &Path, abs_path: &Path) -> Option<String> {
     let rel = if let Ok(r) = norm_file.strip_prefix(&norm_root) {
         r.to_path_buf()
     } else if cfg!(target_os = "windows") {
-        let root_s = norm_root.to_string_lossy().to_ascii_lowercase();
-        let file_s = norm_file.to_string_lossy().to_ascii_lowercase();
-        let prefix = if root_s.ends_with('\\') || root_s.ends_with('/') {
+        let root_s = norm_root
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        let file_orig = norm_file.to_string_lossy().replace('/', "\\");
+        let file_s = file_orig.to_ascii_lowercase();
+        let prefix = if root_s.ends_with('\\') {
             root_s
         } else {
             format!("{root_s}\\")
@@ -796,14 +817,13 @@ fn relative_posix_in_repo(repo_root: &Path, abs_path: &Path) -> Option<String> {
         if !file_s.starts_with(&prefix) {
             return None;
         }
-        let byte_off = norm_file
-            .to_string_lossy()
+        let byte_off = file_orig
             .chars()
             .zip(file_s.chars())
             .take(prefix.chars().count())
             .map(|(orig_c, _)| orig_c.len_utf8())
             .sum::<usize>();
-        let tail = &norm_file.to_string_lossy()[byte_off..];
+        let tail = &file_orig[byte_off..];
         PathBuf::from(tail)
     } else {
         return None;
@@ -828,14 +848,14 @@ pub fn load_head_text_for_gutter(
     let rel = relative_posix_in_repo(&repo_root, abs_path)?;
     validate_rel_path(&rel).ok()?;
 
-    let raw = read_git_object(&repo_root, &format!("HEAD:{rel}"))
-        .ok()
-        .flatten()
-        .or_else(|| {
-            read_git_object(&repo_root, &format!(":{rel}"))
-                .ok()
-                .flatten()
-        })?;
+    let raw = match read_git_object(&repo_root, &format!("HEAD:{rel}")) {
+        Ok(LimitedRead::Bytes(bytes)) => bytes,
+        Ok(LimitedRead::Missing) => match read_git_object(&repo_root, &format!(":{rel}")) {
+            Ok(LimitedRead::Bytes(bytes)) => bytes,
+            _ => return None,
+        },
+        _ => return None,
+    };
     let (text, is_bin) = decode_diff_bytes(&raw);
     (!is_bin).then_some(text)
 }
@@ -1084,5 +1104,83 @@ mod tests {
         };
         assert!(snap_clean.changes.is_empty());
         assert!(snap_clean.staged.is_empty());
+    }
+
+    #[test]
+    fn badge_path_key_normalizes_separators_and_case() {
+        let a = badge_path_key(Path::new("repo/src/./lib/../main.rs"));
+        let b = badge_path_key(Path::new("repo/src/main.rs"));
+        assert_eq!(a, b);
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                badge_path_key(Path::new("D:/Repo/src/a.rs")),
+                badge_path_key(Path::new(r"d:\repo\src\a.rs"))
+            );
+        }
+    }
+
+    #[test]
+    fn compute_gutter_marks_handles_blank_inserted_line() {
+        let marks = compute_gutter_marks("a\nb\n", "a\n\nb\n");
+        assert_eq!(
+            marks,
+            vec![GutterDiffMark {
+                start_line: 1,
+                end_line: 2,
+                kind: GutterDiffKind::Added,
+            }]
+        );
+    }
+
+    #[test]
+    fn load_file_diff_missing_working_file_is_not_too_large() {
+        let Ok(ver) = Command::new("git").arg("--version").output() else {
+            return;
+        };
+        if !ver.status.success() {
+            return;
+        }
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        run_git_checked(root, &["init"]).unwrap();
+        run_git_checked(root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git_checked(root, &["config", "user.name", "Test"]).unwrap();
+
+        let file = root.join("tracked.txt");
+        fs::write(&file, "hello\n").unwrap();
+        run_git_checked(root, &["add", "tracked.txt"]).unwrap();
+        run_git_checked(root, &["commit", "-m", "init"]).unwrap();
+
+        // Missing untracked file must not masquerade as too_large.
+        let untracked = load_file_diff(
+            root,
+            "gone-untracked.txt",
+            GitDiffSection::Unstaged,
+            GitChangeKind::Untracked,
+            None,
+        )
+        .unwrap();
+        assert!(!untracked.too_large);
+        assert!(!untracked.is_binary);
+        assert!(untracked.right_text.is_empty());
+        assert!(!untracked.can_revert_hunk);
+
+        // Deleted-on-disk modified file must not masquerade as too_large or allow hunk revert.
+        fs::remove_file(&file).unwrap();
+        let deleted = load_file_diff(
+            root,
+            "tracked.txt",
+            GitDiffSection::Unstaged,
+            GitChangeKind::Modified,
+            None,
+        )
+        .unwrap();
+        assert!(!deleted.too_large);
+        assert!(!deleted.is_binary);
+        assert_eq!(deleted.left_text, "hello\n");
+        assert!(deleted.right_text.is_empty());
+        assert!(!deleted.can_revert_hunk);
     }
 }

@@ -894,10 +894,15 @@ fn render_unified_row(
         DiffLineKind::Insert => "+",
         DiffLineKind::Equal | DiffLineKind::EmptyPadding => " ",
     };
-    let text_color = match row.kind {
+    let marker_color = match row.kind {
         DiffLineKind::Delete => diff_c.delete_fg,
         DiffLineKind::Insert => diff_c.insert_fg,
         _ => colors.foreground,
+    };
+    let text_color = if !syntax_spans.is_empty() {
+        colors.foreground
+    } else {
+        marker_color
     };
     let inline_bg = match row.kind {
         DiffLineKind::Delete => Some(diff_c.delete_inline_bg),
@@ -958,7 +963,7 @@ fn render_unified_row(
                 .flex_shrink_0()
                 .text_size(px(font_size))
                 .line_height(px(line_h))
-                .text_color(text_color)
+                .text_color(marker_color)
                 .child(marker),
         )
         .child(

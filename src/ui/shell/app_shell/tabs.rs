@@ -427,7 +427,7 @@ impl GmtextApp {
                 rel_path,
                 kind,
             } => {
-                self.discard_git_file(repo_root.clone(), rel_path.clone(), *kind, cx);
+                self.discard_git_file(repo_root.clone(), rel_path.clone(), *kind, window, cx);
             }
             SidebarEvent::RefreshGitRequested => {
                 self.refresh_git_status(cx);

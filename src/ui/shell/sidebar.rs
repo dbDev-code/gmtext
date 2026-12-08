@@ -492,7 +492,6 @@ impl Render for Sidebar {
                                     .border_color(colors.border)
                             })
                             .icon(LucideIcon::FolderOpen)
-                            .label(s.sidebar_files)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_tab = SidebarTab::Files;
                                 cx.notify();
@@ -517,11 +516,7 @@ impl Render for Sidebar {
                                     .border_color(colors.border)
                             })
                             .icon(LucideIcon::GitBranch)
-                            .label(if git_total_count == 0 {
-                                s.sidebar_git.to_string()
-                            } else {
-                                format!("{} {}", s.sidebar_git, git_total_count)
-                            })
+                            .when(git_total_count > 0, |b| b.label(git_total_count.to_string()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_tab = SidebarTab::Git;
                                 cx.notify();
@@ -546,7 +541,6 @@ impl Render for Sidebar {
                                     .border_color(colors.border)
                             })
                             .icon(LucideIcon::ListTree)
-                            .label(s.sidebar_outline)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_tab = SidebarTab::Outline;
                                 cx.notify();
@@ -571,10 +565,8 @@ impl Render for Sidebar {
                                     .border_color(colors.border)
                             })
                             .icon(LucideIcon::Bookmark)
-                            .label(if self.bookmarks.is_empty() {
-                                s.sidebar_bookmarks.to_string()
-                            } else {
-                                format!("{} {}", s.sidebar_bookmarks, self.bookmarks.len())
+                            .when(!self.bookmarks.is_empty(), |b| {
+                                b.label(self.bookmarks.len().to_string())
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_tab = SidebarTab::Bookmarks;
@@ -1545,7 +1537,7 @@ impl Sidebar {
             }))
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_0p5()
             .child(
                 div()
                     .w_full()
@@ -1571,34 +1563,19 @@ impl Sidebar {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(if is_selected {
-                                                gpui::FontWeight::SEMIBOLD
-                                            } else {
-                                                gpui::FontWeight::NORMAL
-                                            })
-                                            .text_color(if is_selected {
-                                                colors.primary
-                                            } else {
-                                                badge_color
-                                            })
-                                            .truncate()
-                                            .child(file_name),
-                                    )
-                                    .when_some(parent_rel, |d, dir| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(colors.muted_foreground)
-                                                .truncate()
-                                                .child(dir),
-                                        )
-                                    }),
+                                    .text_size(px(12.5))
+                                    .font_weight(if is_selected {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_selected {
+                                        colors.primary
+                                    } else {
+                                        badge_color
+                                    })
+                                    .truncate()
+                                    .child(file_name),
                             ),
                     )
                     .child(
@@ -1607,9 +1584,6 @@ impl Sidebar {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
                             .when_some(item.added.filter(|&a| a > 0), |d, a| {
                                 d.child(
                                     div()
@@ -1627,6 +1601,41 @@ impl Sidebar {
                                         .text_color(diff_c.delete_fg)
                                         .child(format!("-{del}")),
                                 )
+                            })
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .text_right()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(badge_color)
+                                    .child(item.kind.badge_letter()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pl_5()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().when_some(parent_rel, |d, dir| {
+                        d.text_size(px(10.5))
+                            .text_color(colors.muted_foreground)
+                            .truncate()
+                            .child(dir)
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
                             })
                             .when(!is_deleted, |d| {
                                 d.child(
@@ -1693,16 +1702,7 @@ impl Sidebar {
                                             cx.notify();
                                         })),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .text_right()
-                                    .text_size(px(10.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(badge_color)
-                                    .child(item.kind.badge_letter()),
-                            ),
+                            }),
                     ),
             )
             .when(confirming, |card| {
