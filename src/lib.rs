@@ -12,3 +12,4 @@ pub mod markdown;
 pub mod pathnorm;
 pub mod session;
 pub mod single_instance;
+pub mod updater;

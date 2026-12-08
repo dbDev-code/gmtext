@@ -13,6 +13,7 @@ English | [中文](CHANGELOG.zh.md)
 - Add Chrome-style curved draggable tabs, a header Home button that keeps tabs open while returning to Welcome, and a redesigned 6-section Settings modal (`Ctrl+,`) with live bilingual keyword search.
 - Add structured and media views: standalone raster/SVG image preview (zoom, pan, SVG source toggle), read-only JSON `Raw` / `Pretty` toggle (<= 5 MiB), virtualized CSV/TSV tables (<= 1 MiB) with selection/search/TSV copy, and Markdown YAML frontmatter property cards.
 - Add per-file line bookmarks & inline notes (`Ctrl+F2` / `F2`), bidirectional gutter drag selection, virtualized Markdown outline highlighting, "Open in Default App", and first-launch OS language detection (Simplified Chinese, English, Japanese).
+- Add GitHub Release update checking (24-hour throttled auto-check, Settings → About card, and Command Palette `Check for Updates`) and SHA-256 verified in-app online self-update with Hot Exit–safe restart.
 
 ### Improvements
 

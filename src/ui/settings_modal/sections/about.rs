@@ -3,21 +3,24 @@
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement,
     StatefulInteractiveElement as _, Styled, StyledImage as _, div, img,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
+use gpui_component::Disableable as _;
 use gpui_component::Sizable as _;
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_kit_assets::IconName as LucideIcon;
 
 use crate::i18n::{Strings, strings};
 use crate::ui::styles::{active_style_spec, card_shadows};
+use gmtext::updater::{ManualUpdateReason, UpdateUiState};
 
 use super::super::SettingsModal;
 use super::super::state::SettingsState;
+use super::super::widgets::{card_switch_row, settings_card};
 
 pub(super) fn render(
-    _state: &SettingsState,
+    state: &SettingsState,
     s: &Strings,
     cx: &mut Context<SettingsModal>,
 ) -> AnyElement {
@@ -157,6 +160,7 @@ pub(super) fn render(
                         })),
                 ),
         )
+        .child(render_update_card(state, s, cx))
         .child(
             div()
                 .p_4()
@@ -333,6 +337,269 @@ pub(super) fn render(
                 ),
         )
         .into_any_element()
+}
+
+fn render_update_card(
+    state: &SettingsState,
+    s: &Strings,
+    cx: &mut Context<SettingsModal>,
+) -> AnyElement {
+    let colors = cx.theme().colors;
+    let spec = active_style_spec(cx);
+
+    let (status_line, is_error, is_accent): (String, bool, bool) = match &state.update_state {
+        UpdateUiState::Idle => (s.about_update_desc.to_owned(), false, false),
+        UpdateUiState::Checking => (s.about_checking_updates.to_owned(), false, true),
+        UpdateUiState::UpToDate => (
+            format!("{} (v{})", s.about_up_to_date, env!("CARGO_PKG_VERSION")),
+            false,
+            false,
+        ),
+        UpdateUiState::Available(info) => (
+            format!("{}: {}", s.about_update_available, info.version),
+            false,
+            true,
+        ),
+        UpdateUiState::Downloading {
+            downloaded, total, ..
+        } => {
+            let dl_mb = *downloaded as f64 / (1024.0 * 1024.0);
+            let progress_text = match total {
+                Some(tot) if *tot > 0 => {
+                    let tot_mb = *tot as f64 / (1024.0 * 1024.0);
+                    format!("{} ({dl_mb:.1} / {tot_mb:.1} MiB)", s.about_updating)
+                }
+                _ => format!("{} ({dl_mb:.1} MiB)", s.about_updating),
+            };
+            (progress_text, false, true)
+        }
+        UpdateUiState::ReadyToRestart { version, .. } => {
+            (format!("{} ({version})", s.about_update_ready), false, true)
+        }
+        UpdateUiState::ManualRequired { reason, .. } => {
+            let detail = match reason {
+                ManualUpdateReason::DevBuild => s.about_update_reason_dev_build,
+                ManualUpdateReason::UnsupportedPlatform => {
+                    s.about_update_reason_unsupported_platform
+                }
+                ManualUpdateReason::MissingChecksum => s.about_update_reason_missing_checksum,
+                ManualUpdateReason::ReadOnlyDir => s.about_update_reason_readonly_dir,
+            };
+            (
+                format!("{} — {detail}", s.about_update_manual_hint),
+                false,
+                false,
+            )
+        }
+        UpdateUiState::Failed(err) => (format!("{}: {err}", s.about_update_failed), true, false),
+    };
+
+    let controls: AnyElement = match &state.update_state {
+        UpdateUiState::Checking => Button::new("about-check-updates")
+            .small()
+            .outline()
+            .disabled(true)
+            .icon(LucideIcon::RefreshCw)
+            .label(s.about_checking_updates)
+            .into_any_element(),
+        UpdateUiState::Available(info) => {
+            let release_url = info.release_url.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("about-open-release")
+                        .small()
+                        .outline()
+                        .cursor_pointer()
+                        .icon(LucideIcon::ExternalLink)
+                        .tooltip(s.about_open_release_page)
+                        .on_click(move |_, _, _| {
+                            let _ = open::that(&release_url);
+                        }),
+                )
+                .child(
+                    Button::new("about-start-update")
+                        .small()
+                        .primary()
+                        .cursor_pointer()
+                        .icon(LucideIcon::Download)
+                        .label(s.about_update_now)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_update(cx);
+                        })),
+                )
+                .into_any_element()
+        }
+        UpdateUiState::Downloading { .. } => Button::new("about-cancel-update")
+            .small()
+            .outline()
+            .cursor_pointer()
+            .icon(LucideIcon::Close)
+            .label(s.about_cancel_update)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cancel_update(cx);
+            }))
+            .into_any_element(),
+        UpdateUiState::ReadyToRestart { .. } => Button::new("about-restart-update")
+            .small()
+            .primary()
+            .cursor_pointer()
+            .icon(LucideIcon::RefreshCw)
+            .label(s.about_restart_now)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.restart_to_apply_update(cx);
+            }))
+            .into_any_element(),
+        UpdateUiState::ManualRequired { info, .. } => {
+            let release_url = info.release_url.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("about-recheck-manual")
+                        .small()
+                        .outline()
+                        .cursor_pointer()
+                        .icon(LucideIcon::RefreshCw)
+                        .tooltip(s.about_check_updates)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.check_for_updates(cx);
+                        })),
+                )
+                .child(
+                    Button::new("about-manual-release")
+                        .small()
+                        .primary()
+                        .cursor_pointer()
+                        .icon(LucideIcon::ExternalLink)
+                        .label(s.about_open_release_page)
+                        .on_click(move |_, _, _| {
+                            let _ = open::that(&release_url);
+                        }),
+                )
+                .into_any_element()
+        }
+        UpdateUiState::Idle | UpdateUiState::UpToDate | UpdateUiState::Failed(_) => {
+            Button::new("about-check-updates")
+                .small()
+                .outline()
+                .cursor_pointer()
+                .icon(LucideIcon::RefreshCw)
+                .label(s.about_check_updates)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.check_for_updates(cx);
+                }))
+                .into_any_element()
+        }
+    };
+
+    let progress_ratio = match &state.update_state {
+        UpdateUiState::Downloading {
+            downloaded,
+            total: Some(total),
+            ..
+        } if *total > 0 => Some((*downloaded as f32 / *total as f32).clamp(0.02, 1.0)),
+        _ => None,
+    };
+
+    let summary_text = state
+        .update_state
+        .available_info()
+        .map(|info| info.summary.trim().to_owned())
+        .filter(|text| !text.is_empty());
+
+    let top_row = div()
+        .px_4()
+        .py_3p5()
+        .flex()
+        .flex_col()
+        .gap_2p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.foreground)
+                                .child(s.about_update_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(if is_error {
+                                    colors.danger
+                                } else if is_accent {
+                                    colors.primary
+                                } else {
+                                    colors.muted_foreground
+                                })
+                                .child(status_line),
+                        ),
+                )
+                .child(div().flex_shrink_0().child(controls)),
+        )
+        .when_some(progress_ratio, |d, ratio| {
+            d.child(
+                div()
+                    .w_full()
+                    .h(px(6.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(colors.muted)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .rounded_full()
+                            .bg(colors.primary),
+                    ),
+            )
+        })
+        .when_some(summary_text, |d, text| {
+            d.child(
+                div()
+                    .p_2p5()
+                    .rounded(px(spec.control_radius))
+                    .border_1()
+                    .border_color(colors.border.opacity(0.75))
+                    .bg(colors.muted.opacity(0.6))
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
+                    .text_color(colors.foreground.opacity(0.9))
+                    .child(text),
+            )
+        })
+        .into_any_element();
+
+    let auto_row = card_switch_row(
+        "about-auto-update",
+        Some(LucideIcon::RefreshCw),
+        s.about_auto_update,
+        s.about_auto_update_desc,
+        state.config.auto_check_updates,
+        &colors,
+        &spec,
+        cx.listener(|this, checked: &bool, _, cx| {
+            let enabled = *checked;
+            this.commit(cx, |c| c.auto_check_updates = enabled);
+        }),
+    );
+
+    settings_card(None, &colors, &spec, vec![top_row, auto_row]).into_any_element()
 }
 
 #[cfg(target_os = "windows")]

@@ -30,7 +30,7 @@
 - **Diff integrado**: Vista en paralelo o unificada con resaltado por palabras, regla de resumen lateral, divisor central arrastrable, navegación `F7` / `Shift+F7` y reversión por bloques. Permite comparar frente a la versión guardada o inicial, dos archivos, portapapeles o paneles de pegado libre.
 - **Archivos gigantes al instante**: Por encima de 4 MiB cambia automáticamente a `mmap` de solo lectura sin copias, con indexación síncrona de los primeros 4 MiB, fragmentación en segundo plano cancelable de 8 MiB, segmentación UTF-8 segura para líneas > 16 KiB, detección de codificación y búsqueda literal/regex.
 - **Markdown, tablas e imágenes**: Sincronización en tiempo real entre Código, Vista previa y Dividida hasta 10 MiB (frontmatter YAML, Mermaid, LaTeX), formato JSON de solo lectura, tablas CSV/TSV virtualizadas con selección/búsqueda y visor de imágenes ráster/SVG con zoom.
-- **Escritorio nativo y 4 temas**: Pestañas arrastrables estilo Chrome, paleta de comandos, marcadores en margen, árbol de archivos y esquema, con temas claro/oscuro Notion, Vercel, Airbnb y SpaceX e interfaz en chino/inglés/japonés. Windows incluye bandeja del sistema, asociaciones `HKCU` e instancia única.
+- **Escritorio nativo y 4 temas**: Pestañas arrastrables estilo Chrome, paleta de comandos, marcadores en margen, árbol de archivos y esquema, con temas claro/oscuro Notion, Vercel, Airbnb y SpaceX e interfaz en chino/inglés/japonés, además de comprobación y actualización integrada desde GitHub Release con verificación SHA-256. Windows incluye bandeja del sistema, asociaciones `HKCU` e instancia única.
 
 ## Compilar desde el código fuente
 

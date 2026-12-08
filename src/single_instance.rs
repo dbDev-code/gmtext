@@ -93,12 +93,20 @@ impl IpcRequestWaiter {
 /// Queue owned by the primary process and awaited by the UI.
 pub struct SingleInstanceServer {
     requests: Arc<Mutex<WakeQueue<IpcOpenRequest>>>,
+    #[cfg(target_os = "windows")]
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(target_os = "windows")]
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SingleInstanceServer {
     fn new() -> Self {
         Self {
             requests: Arc::new(Mutex::new(WakeQueue::new())),
+            #[cfg(target_os = "windows")]
+            shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(target_os = "windows")]
+            thread: None,
         }
     }
 
@@ -118,6 +126,8 @@ impl SingleInstanceServer {
 impl Drop for SingleInstanceServer {
     fn drop(&mut self) {
         self.requests.lock().close();
+        #[cfg(target_os = "windows")]
+        platform::stop_server(&self.shutdown, self.thread.take());
     }
 }
 
@@ -127,6 +137,7 @@ mod platform {
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
 
@@ -199,9 +210,16 @@ mod platform {
         serde_json::from_str(text.lines().next()?).ok()
     }
 
-    fn serve(pipe_addr: usize, queue: Arc<Mutex<WakeQueue<IpcOpenRequest>>>) {
+    fn serve(
+        pipe_addr: usize,
+        queue: Arc<Mutex<WakeQueue<IpcOpenRequest>>>,
+        shutdown: Arc<AtomicBool>,
+    ) {
         let pipe = pipe_addr as HANDLE;
         loop {
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
             let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) };
             if connected == 0 {
                 let error = unsafe { GetLastError() };
@@ -209,6 +227,12 @@ mod platform {
                 if error != ERROR_PIPE_CONNECTED && error != ERROR_NO_DATA {
                     break;
                 }
+            }
+            if shutdown.load(Ordering::Acquire) {
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                }
+                break;
             }
             if let Some(request) = read_request(pipe) {
                 queue.lock().push(request);
@@ -219,6 +243,43 @@ mod platform {
         }
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(pipe);
+        }
+    }
+
+    pub(super) fn stop_server(shutdown: &Arc<AtomicBool>, handle: Option<thread::JoinHandle<()>>) {
+        shutdown.store(true, Ordering::Release);
+        let Some(join) = handle else {
+            return;
+        };
+        let name = wide(PIPE_NAME);
+        for attempt in 0..40 {
+            if join.is_finished() {
+                break;
+            }
+            let wake = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    std::ptr::null_mut(),
+                )
+            };
+            if wake != INVALID_HANDLE_VALUE {
+                unsafe {
+                    windows_sys::Win32::Foundation::CloseHandle(wake);
+                }
+            }
+            if attempt == 0 {
+                thread::yield_now();
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if join.is_finished() {
+            let _ = join.join();
         }
     }
 
@@ -304,10 +365,11 @@ mod platform {
             }
         }
 
-        let server = SingleInstanceServer::new();
+        let mut server = SingleInstanceServer::new();
         let queue = Arc::clone(&server.requests);
+        let shutdown = Arc::clone(&server.shutdown);
         let pipe_addr = pipe as usize;
-        thread::spawn(move || serve(pipe_addr, queue));
+        server.thread = Some(thread::spawn(move || serve(pipe_addr, queue, shutdown)));
         InstanceRole::Primary(server)
     }
 }

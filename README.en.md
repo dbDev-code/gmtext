@@ -30,7 +30,7 @@
 - **Built-in Text Diff**: Side-by-side and inline views with word-level highlights, overview ruler, draggable split divider, `F7` / `Shift+F7` hunk navigation, and per-hunk revert. Compare edits against disk-saved or session-opened baselines, two files, clipboard text, or scratch paste panes.
 - **Instant GB-Scale Viewing**: Files above 4 MiB switch automatically to read-only zero-copy `mmap` with synchronous 4 MiB first-screen indexing, cancellable 8 MiB background chunking, 16 KiB UTF-8-safe long-line segmentation, encoding auto-detection, and streaming plain/regex search.
 - **Markdown, Tables & Images**: Live-synced Source, Preview, and Split modes for `.md` up to 10 MiB (YAML frontmatter, Mermaid, LaTeX), read-only JSON pretty-printing, virtualized CSV/TSV selection and search, and standalone raster/SVG zoomable image preview.
-- **Native Desktop & 4 Themes**: Chrome-style draggable tabs, command palette, gutter bookmarks, file tree, and outline, paired with Notion, Vercel, Airbnb, and SpaceX light/dark themes plus Chinese/English/Japanese UI. Windows adds system tray, `HKCU` file associations, and single-instance IPC.
+- **Native Desktop & 4 Themes**: Chrome-style draggable tabs, command palette, gutter bookmarks, file tree, and outline, paired with Notion, Vercel, Airbnb, and SpaceX light/dark themes plus Chinese/English/Japanese UI. Supports GitHub Release update checks with SHA-256 verified in-app updates, and Windows adds system tray, `HKCU` file associations, and single-instance IPC.
 
 ## Build from Source
 

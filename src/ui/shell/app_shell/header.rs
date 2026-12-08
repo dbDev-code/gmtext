@@ -885,19 +885,43 @@ impl GmtextApp {
                             cx.notify();
                         }),
                     ))
-                    .child(render_header_icon_btn(
-                        "tb-settings",
-                        LucideIcon::Settings,
-                        s.open_settings,
-                        self.settings_modal.read(cx).is_visible(),
-                        header_btn_radius,
-                        strip_hover,
-                        strip_active,
-                        &colors,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_settings(window, cx);
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .child(render_header_icon_btn(
+                                "tb-settings",
+                                LucideIcon::Settings,
+                                s.open_settings,
+                                self.settings_modal.read(cx).is_visible(),
+                                header_btn_radius,
+                                strip_hover,
+                                strip_active,
+                                &colors,
+                                cx.listener(|this, _, window, cx| {
+                                    if this.has_available_update() {
+                                        this.open_settings_section(
+                                            SettingsSection::About,
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.open_settings(window, cx);
+                                    }
+                                }),
+                            ))
+                            .when(self.has_available_update(), |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(3.0))
+                                        .right(px(3.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(colors.primary),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .mx_1()

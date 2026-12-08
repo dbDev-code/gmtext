@@ -23,7 +23,7 @@ fn single_instance_handshake() {
         if let Some(request) = server.drain_requests().into_iter().next() {
             assert_eq!(request.paths, vec![path]);
             assert!(request.focus);
-            return;
+            break;
         }
         assert!(
             Instant::now() < deadline,
@@ -31,4 +31,10 @@ fn single_instance_handshake() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    drop(server);
+    let reacquired = gmtext::single_instance::acquire_or_forward(&[]);
+    assert!(matches!(
+        reacquired,
+        gmtext::single_instance::InstanceRole::Primary(_)
+    ));
 }

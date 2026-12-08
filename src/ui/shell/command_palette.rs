@@ -49,6 +49,7 @@ pub enum PaletteCommand {
     ToggleTail,
     OpenGotoLine,
     OpenSettings,
+    CheckForUpdates,
     OpenLanguagePicker,
     OpenEncodingPicker,
     ZoomIn,
@@ -726,6 +727,12 @@ fn all_commands(s: &Strings, has_active_doc: bool) -> Vec<PaletteEntry> {
             label: s.settings_title.to_string(),
             shortcut: "Ctrl+,",
             icon: LucideIcon::Settings,
+        },
+        PaletteEntry::Command {
+            cmd: PaletteCommand::CheckForUpdates,
+            label: s.palette_check_updates.to_string(),
+            shortcut: "",
+            icon: LucideIcon::RefreshCw,
         },
         PaletteEntry::Command {
             cmd: PaletteCommand::NewTab,

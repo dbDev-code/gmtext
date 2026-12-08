@@ -24,6 +24,7 @@ use gpui_component::input::{InputEvent, InputState};
 
 use crate::config::AppConfig;
 use crate::i18n::strings;
+use gmtext::updater::UpdateUiState;
 
 use state::{SettingSearchHit, SettingsState, search_settings};
 
@@ -51,6 +52,10 @@ pub enum SettingsEvent {
     ConfigChanged(Box<AppConfig>),
     ClearRecentFiles,
     ResetDefaults,
+    CheckForUpdates,
+    StartUpdate,
+    CancelUpdate,
+    RestartToApplyUpdate,
     Closed,
 }
 
@@ -102,6 +107,24 @@ impl SettingsModal {
         integration::load_status(&mut self.state);
         self.visible = true;
         cx.notify();
+    }
+
+    pub fn open_section(
+        &mut self,
+        section: SettingsSection,
+        config: AppConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = section;
+        self.open(config, window, cx);
+    }
+
+    pub fn set_update_state(&mut self, state: UpdateUiState, cx: &mut Context<Self>) {
+        if self.state.update_state != state {
+            self.state.update_state = state;
+            cx.notify();
+        }
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,6 +226,22 @@ impl SettingsModal {
         }
         cx.notify();
     }
+
+    pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::CheckForUpdates);
+    }
+
+    pub(super) fn start_update(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::StartUpdate);
+    }
+
+    pub(super) fn cancel_update(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::CancelUpdate);
+    }
+
+    pub(super) fn restart_to_apply_update(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::RestartToApplyUpdate);
+    }
 }
 
 impl Render for SettingsModal {
@@ -221,9 +260,16 @@ impl Render for SettingsModal {
             Some(search_settings(&query, s))
         };
         let content = sections::render(section, &self.state, s, cx);
+        let has_update_badge = matches!(
+            self.state.update_state,
+            UpdateUiState::Available(_)
+                | UpdateUiState::ReadyToRestart { .. }
+                | UpdateUiState::ManualRequired { .. }
+        );
         shell::render(
             section,
             feedback,
+            has_update_badge,
             &self.search_input,
             &self.form_scroll_handle,
             !query.trim().is_empty(),

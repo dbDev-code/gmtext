@@ -12,6 +12,7 @@ use gpui_kit_assets::IconName as LucideIcon;
 use crate::config::AppConfig;
 use crate::file_assoc::IntegrationStatus;
 use crate::i18n::{Strings, strings};
+use gmtext::updater::UpdateUiState;
 
 use super::SettingsSection;
 
@@ -293,6 +294,22 @@ pub(super) fn search_settings(query: &str, s: &Strings) -> Vec<SettingSearchHit>
             s.about_support_desc,
             "about version github license diagnostics 关于 版本 开源",
         ),
+        (
+            SettingsSection::About,
+            s.settings_sec_about,
+            LucideIcon::RefreshCw,
+            s.about_update_title,
+            s.about_update_desc,
+            "update upgrade check release download restart 更新 升级 下载 检查",
+        ),
+        (
+            SettingsSection::About,
+            s.settings_sec_about,
+            LucideIcon::RefreshCw,
+            s.about_auto_update,
+            s.about_auto_update_desc,
+            "auto update check startup 自动 更新 检查",
+        ),
     ];
 
     entries
@@ -330,6 +347,7 @@ pub(in crate::ui) struct SettingsState {
     pub(super) feedback: Option<SharedString>,
     pub(super) confirm_reset: bool,
     pub(super) integration_status: IntegrationStatus,
+    pub(super) update_state: UpdateUiState,
 }
 
 impl SettingsState {
@@ -340,6 +358,7 @@ impl SettingsState {
             feedback: None,
             confirm_reset: false,
             integration_status: IntegrationStatus::default(),
+            update_state: UpdateUiState::Idle,
         }
     }
 

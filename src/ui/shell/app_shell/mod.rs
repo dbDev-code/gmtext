@@ -44,7 +44,7 @@ use crate::ui::common::file_icons::file_icon_and_color;
 use crate::ui::document::diff_view::{CompareBaseline, DiffPrefs, DiffView};
 use crate::ui::document::mermaid_view::render_mermaid_canvas;
 use crate::ui::document::tab_session::{TabSession, TabSessionEvent, ViewerPrefs};
-use crate::ui::settings_modal::{SettingsEvent, SettingsModal};
+use crate::ui::settings_modal::{SettingsEvent, SettingsModal, SettingsSection};
 use crate::ui::shell::command_palette::{CommandPaletteModal, PaletteCommand, PaletteEvent};
 use crate::ui::shell::goto_line::{GotoLineEvent, GotoLineModal};
 use crate::ui::shell::sidebar::{Sidebar, SidebarBookmarkItem, SidebarEvent};
@@ -54,6 +54,7 @@ use crate::ui::shell::welcome::{
 };
 use crate::ui::styles::{active_style_spec, apply_style, modal_shadows, popover_shadows};
 use gmtext::single_instance::SingleInstanceServer;
+use gmtext::updater::{UpdateUiState, cleanup_old_binary};
 
 const HEADER_HEIGHT: f32 = 38.0;
 
@@ -197,6 +198,10 @@ pub struct GmtextApp {
     recent_generation: u64,
     tray: Option<TrayController>,
     single_instance: Option<SingleInstanceServer>,
+    update_state: UpdateUiState,
+    update_task: Option<Task<()>>,
+    update_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    toast_opens_updates: bool,
     quitting: bool,
     _subs: Vec<gpui::Subscription>,
 }
@@ -310,6 +315,10 @@ impl GmtextApp {
             recent_generation: 0,
             tray,
             single_instance,
+            update_state: UpdateUiState::Idle,
+            update_task: None,
+            update_cancel: None,
+            toast_opens_updates: false,
             quitting: false,
             _subs: vec![
                 sub_sidebar,
@@ -360,6 +369,7 @@ impl GmtextApp {
                 let hide =
                     cfg!(target_os = "windows") && this.config.close_to_tray && !this.quitting;
                 if !hide {
+                    this.cancel_background_update_download();
                     this.tray = None;
                 }
                 (hide, false)
@@ -378,6 +388,12 @@ impl GmtextApp {
         app.start_tray_poller(window, cx);
         app.start_ipc_poller(window, cx);
         app.refresh_recent_entries(cx);
+        cx.background_executor()
+            .spawn(async {
+                cleanup_old_binary();
+            })
+            .detach();
+        app.start_auto_update_check(cx);
 
         for p in initial_paths {
             if p.is_file() {
@@ -500,6 +516,7 @@ impl GmtextApp {
                                     }
                                     this.persist_window_and_session(geom, cx);
                                     this.quitting = true;
+                                    this.cancel_background_update_download();
                                     this.tray = None;
                                     cx.quit();
                                     return false;
@@ -640,18 +657,25 @@ impl GmtextApp {
     fn set_toast(&mut self, msg: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.toast_generation = self.toast_generation.wrapping_add(1);
         let expected = self.toast_generation;
+        self.toast_opens_updates = false;
         self.toast_message = Some((msg.into(), is_error, Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let _ = this.update(cx, |this, cx| {
                 if this.toast_generation == expected {
                     this.toast_message = None;
+                    this.toast_opens_updates = false;
                     cx.notify();
                 }
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn set_update_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.set_toast(msg, false, cx);
+        self.toast_opens_updates = true;
     }
 
     fn active_session(&self) -> Option<&Entity<TabSession>> {
@@ -1265,3 +1289,4 @@ mod overlays;
 mod render;
 mod status_bar;
 mod tabs;
+mod updater;

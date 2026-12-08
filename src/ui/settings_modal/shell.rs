@@ -30,6 +30,7 @@ const MOD_KEY: &str = if cfg!(target_os = "macos") {
 pub(super) fn render(
     section: SettingsSection,
     feedback: Option<SharedString>,
+    has_update_badge: bool,
     search_input: &Entity<InputState>,
     form_scroll_handle: &ScrollHandle,
     has_query: bool,
@@ -298,7 +299,7 @@ pub(super) fn render(
                                     .enumerate()
                                     .map(|(ix, (sec, ic, lbl))| {
                                         render_nav_item(
-                                            section, has_query, ix, sec, ic, lbl, &spec, cx,
+                                            section, has_query, false, ix, sec, ic, lbl, &spec, cx,
                                         )
                                     }),
                             ),
@@ -316,6 +317,7 @@ pub(super) fn render(
                                         render_nav_item(
                                             section,
                                             has_query,
+                                            has_update_badge && sec == SettingsSection::About,
                                             10 + ix,
                                             sec,
                                             ic,
@@ -750,6 +752,7 @@ fn section_meta(section: SettingsSection, s: &Strings) -> (LucideIcon, &'static 
 fn render_nav_item(
     active_section: SettingsSection,
     searching: bool,
+    show_dot: bool,
     ix: usize,
     sec: SettingsSection,
     icon: LucideIcon,
@@ -841,6 +844,8 @@ fn render_nav_item(
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_size(px(12.5))
                 .font_weight(if active {
                     gpui::FontWeight::SEMIBOLD
@@ -855,4 +860,14 @@ fn render_nav_item(
                 .truncate()
                 .child(label),
         )
+        .when(show_dot, |d| {
+            d.child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(colors.primary),
+            )
+        })
 }

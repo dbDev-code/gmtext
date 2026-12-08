@@ -436,6 +436,18 @@ impl GmtextApp {
                 );
                 self.apply_preferences_to_all(window, cx);
             }
+            SettingsEvent::CheckForUpdates => {
+                self.start_manual_update_check(cx);
+            }
+            SettingsEvent::StartUpdate => {
+                self.start_online_update(cx);
+            }
+            SettingsEvent::CancelUpdate => {
+                self.cancel_online_update(cx);
+            }
+            SettingsEvent::RestartToApplyUpdate => {
+                self.restart_to_apply_update(window, cx);
+            }
             SettingsEvent::Closed => {
                 self.focus_handle.focus(window, cx);
                 cx.notify();
@@ -608,6 +620,17 @@ impl GmtextApp {
                     self.act_goto_line(&OpenGotoLine, window, cx);
                 }
                 PaletteCommand::OpenSettings => self.open_settings(window, cx),
+                PaletteCommand::CheckForUpdates => {
+                    self.open_settings_section(SettingsSection::About, window, cx);
+                    if matches!(
+                        self.update_state,
+                        gmtext::updater::UpdateUiState::Idle
+                            | gmtext::updater::UpdateUiState::UpToDate
+                            | gmtext::updater::UpdateUiState::Failed(_)
+                    ) {
+                        self.start_manual_update_check(cx);
+                    }
+                }
                 PaletteCommand::OpenLanguagePicker => self.open_language_picker(window, cx),
                 PaletteCommand::OpenEncodingPicker => {
                     if self.active_tab.is_some() {

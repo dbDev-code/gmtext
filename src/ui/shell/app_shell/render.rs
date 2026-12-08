@@ -199,7 +199,7 @@ impl Render for GmtextApp {
             )
             .child(status_bar)
             .when_some(self.toast_message.clone(), |d, (toast, is_err, _)| {
-                d.child(self.render_toast(toast, is_err, cx))
+                d.child(self.render_toast(toast, is_err, self.toast_opens_updates, cx))
             })
             .when_some(viewport_ctx_menu, |d, (pos, has_sel, path)| {
                 d.child(self.render_viewport_context_menu(pos, has_sel, path, cx))

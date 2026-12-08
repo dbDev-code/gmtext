@@ -341,7 +341,13 @@ impl GmtextApp {
             .into_any_element()
     }
 
-    pub(super) fn render_toast(&self, toast: String, is_err: bool, cx: &App) -> gpui::AnyElement {
+    pub(super) fn render_toast(
+        &self,
+        toast: String,
+        is_err: bool,
+        opens_updates: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let colors = cx.theme().colors;
         let spec = active_style_spec(cx);
         div()
@@ -361,6 +367,15 @@ impl GmtextApp {
             })
             .bg(colors.popover)
             .when(spec.enable_shadow, |d| d.shadow(popover_shadows(&spec)))
+            .when(opens_updates && !is_err, |d| {
+                d.cursor_pointer()
+                    .hover(|st| st.border_color(colors.primary.opacity(0.6)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toast_message = None;
+                        this.toast_opens_updates = false;
+                        this.open_settings_section(SettingsSection::About, window, cx);
+                    }))
+            })
             .flex()
             .items_center()
             .gap_2()

@@ -311,6 +311,10 @@ pub struct AppConfig {
     /// Default presentation mode for newly opened diff tabs.
     pub default_diff_layout: DefaultDiffLayout,
     pub close_to_tray: bool,
+    /// Silently check for newer GitHub Releases once per 24h after startup.
+    pub auto_check_updates: bool,
+    /// Epoch seconds of the most recent update check attempt.
+    pub last_update_check: Option<u64>,
     pub md_huge_threshold_mb: u64,
     pub md_max_width: u32,
     pub recent_files: Vec<PathBuf>,
@@ -350,6 +354,8 @@ impl Default for AppConfig {
             ensure_final_newline: false,
             default_diff_layout: DefaultDiffLayout::SideBySide,
             close_to_tray: false,
+            auto_check_updates: true,
+            last_update_check: None,
             md_huge_threshold_mb: DEFAULT_MD_THRESHOLD_MB,
             md_max_width: DEFAULT_MD_MAX_WIDTH,
             recent_files: Vec::new(),
@@ -635,6 +641,8 @@ mod tests {
             ensure_final_newline: true,
             default_diff_layout: DefaultDiffLayout::Unified,
             close_to_tray: true,
+            auto_check_updates: false,
+            last_update_check: Some(123456),
             md_huge_threshold_mb: 999,
             md_max_width: 100,
             recent_files: vec![],
