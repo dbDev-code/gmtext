@@ -9,6 +9,20 @@ English | [中文](CHANGELOG.zh.md)
 - Add GitHub Release update checking (24-hour throttled auto-check, Settings → About card, and Command Palette `Check for Updates`) and SHA-256 verified in-app online self-update with Hot Exit–safe restart.
 - Add lightweight VS Code–style Git diff workflow: Git Changes sidebar panel (branch, +/- stats, staged/unstaged groups, auto-refresh on focus and every 2s, reusable preview Diff tabs, stage/unstage/discard, per-hunk revert), file-tree M/A/U/D badges, syntax highlighting in Diff view with one-click Open File jump, and live editor gutter diff bars.
 
+### Improvements
+
+- Improve dark-mode Diff row and word-level highlight contrast and keep the active dark flag in sync across all four UI styles (Notion, Vercel, Airbnb, SpaceX).
+- Harden the Windows single-instance graceful shutdown handshake so in-app self-update restarts avoid file-lock conflicts with the exiting process.
+- Add a cross-platform GitHub Actions release build workflow (`.github/workflows/release.yml`).
+
+### Bug Fixes
+
+- Fix Unified Diff rendering tinting syntax-highlighted code solid red or green; tint only the `+`/`-` marker column and preserve syntax colors in code text.
+- Fix blank inserted lines painting a deletion tick instead of a full-line green gutter bar, and recompute editor Git gutter marks after reload, edits, and hunk reverts.
+- Fix Git status and Diff background refresh races by queueing overlapping refreshes, guarding async loads with generation counters, and refreshing open tabs after discarding changes.
+- Unify size-bounded reads across working files and Git objects so missing working files are no longer misclassified as too large.
+- Normalize Windows drive casing and path separators to fix file-tree Git badge matching and Git sidebar layout issues.
+
 ## [0.1.3] - 2026-12-02
 
 ### New Features
