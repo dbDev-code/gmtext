@@ -1,11 +1,12 @@
 ## Summary
 
-<!-- Describe what this PR changes and why. -->
+<!-- What changed and why. -->
 
-## Checklist
+## Testing
 
-- [ ] `cargo fmt --all -- --check` passes
-- [ ] `cargo clippy --all-targets -- -D warnings` passes
-- [ ] `cargo test --locked` passes
-- [ ] Updated `src/i18n.rs` (`ZhCn` / `En` / `Ja`) if UI strings changed
-- [ ] Updated docs (`README.md`, `docs/`) if applicable
+<!-- CI runs fmt, clippy, and the full test suite on Windows, Linux, and macOS. -->
+
+- Commands run:
+- Result:
+- Not run (and why):
+- Platforms checked:

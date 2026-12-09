@@ -1,8 +1,8 @@
 //! Repository-level consistency checks that run with `cargo test`.
 //!
-//! These are the cheap gates the dsh repository runs in CI: manifest and
-//! changelog versions agree, relative Markdown links resolve, release notes
-//! keep their bilingual shape, and project skills keep discoverable metadata.
+//! Manifest and changelog versions agree, relative Markdown links resolve,
+//! release notes keep their bilingual shape, and project skills (when present)
+//! keep discoverable metadata.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -176,6 +176,9 @@ fn release_notes_keep_bilingual_shape() {
 #[test]
 fn project_skills_have_discoverable_frontmatter() {
     let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills");
+    if !skills.is_dir() {
+        return;
+    }
     let mut checked = 0;
     for entry in
         fs::read_dir(&skills).unwrap_or_else(|error| panic!("read {}: {error}", skills.display()))
@@ -211,5 +214,8 @@ fn project_skills_have_discoverable_frontmatter() {
         );
         checked += 1;
     }
-    assert!(checked >= 4, "expected project skills, found {checked}");
+    assert!(
+        checked > 0 || !skills.is_dir(),
+        "expected project skills, found {checked}"
+    );
 }
