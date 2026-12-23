@@ -2,6 +2,12 @@
 
 English | [中文](CHANGELOG.zh.md)
 
+## [Unreleased]
+
+### Bug Fixes
+
+- Enable the GPUI `font-kit` feature on macOS so the desktop window renders text instead of opening with blank labels.
+
 ## [0.1.4] - 2026-12-09
 
 ### New Features
