@@ -170,6 +170,10 @@ fn pinned_gpui_versions_match_the_build_contract() {
         "pin gpui-pre-platform with '=0.3.14' to match gpui"
     );
     assert!(
+        line("gpui_platform =").contains("font-kit"),
+        "enable gpui-pre-platform font-kit so macOS renders text"
+    );
+    assert!(
         line("gpui-component =").contains("version = \"0.11.0\""),
         "pin gpui-component to '0.11.0'; bumping it requires adapting the UI"
     );

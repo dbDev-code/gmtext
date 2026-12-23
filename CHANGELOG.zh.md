@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | 中文
 
+## [Unreleased]
+
+### 问题修复
+
+- 在 macOS 上启用 GPUI 的 `font-kit` 特性，修复桌面窗口能打开但文字全部空白的问题。
+
 ## [0.1.4] - 2026-12-09
 
 ### 新增功能
